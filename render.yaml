@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: spam-title-bot
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: PORT
+        value: 8080
+      - key: DB_PATH
+        value: /tmp/spam_title_bot.db
+      - key: FORWARD_MAX_AGE_SECONDS
+        value: 300
