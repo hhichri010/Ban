@@ -1,5 +1,5 @@
 """
-BanShield Bot v5 (درع التحقق + الذكاء الاصطناعي + الإدارة الذكية)
+BanShield Bot v6 (درع التحقق + السمعة + الكابتشا المتعددة + النسخ الاحتياطي)
 ================================================================
 
 الجديد في v5:
@@ -27,6 +27,8 @@ from __future__ import annotations
 import asyncio
 import html
 import inspect
+import json
+import tempfile
 import logging
 import os
 import random
@@ -79,6 +81,23 @@ MUTE_ON_SPAM_HOURS = 24
 COOLDOWN_SECONDS = 20
 AI_COOLDOWN_SECONDS = 4.0
 EXPIRE_OPTIONS_HOURS = (0, 24, 72, 168)  # 0 = دائم
+TRUST_TARGET_OPTIONS = (0, 20, 50, 100)  # 0 = معطّل
+CAPTCHA_MODE_OPTIONS = ("math", "emoji", "button")
+CAPTCHA_MAX_TRIES_OPTIONS = (3, 5, 0)  # 0 = غير محدود
+CAPTCHA_BAN_SECONDS = 3600  # ساعة حظر مؤقت عند استنفاذ المحاولات
+SHORT_LINK_PATTERN = re.compile(
+    r"(?i)(?:https?://)?(?:www\.)?(?:bit\.ly|tinyurl\.com|t\.co|goo\.gl|rb\.gy|is\.gd|cutt\.ly|ow\.ly|shorturl\.at|tiny\.cc|lnkd\.in|buff\.ly|rebrand\.ly|clck\.ru|vk\.cc|t\.me/\+|t\.me/joinchat/)[\w\-./?=&%+]*"
+)
+CAPTCHA_EMOJIS = (
+    ("🛡️", "الدرع"),
+    ("🔒", "القفل"),
+    ("🔑", "المفتاح"),
+    ("⚡", "البرق"),
+    ("⭐", "النجمة"),
+    ("🎯", "الهدف"),
+    ("🚀", "الصاروخ"),
+    ("💎", "الألماس"),
+)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
@@ -296,6 +315,13 @@ class GroupConfig:
     lock_mode: bool = False
     expire_hours: int = 0  # 0 = دائم
     log_chat_id: int = 0
+    trust_target: int = 50
+    captcha_mode: str = "math"
+    captcha_max_tries: int = 3
+    block_forwards: bool = True
+    block_short_links: bool = True
+    welcome_text: str = ""
+    last_report_day: str = ""
     max_msgs: int = FLOOD_MAX_MESSAGES
     window_sec: float = FLOOD_WINDOW_SECONDS
 
@@ -347,9 +373,16 @@ class Database:
                     welcome_enabled INTEGER NOT NULL DEFAULT 1,
                     lock_mode       INTEGER NOT NULL DEFAULT 0,
                     expire_hours    INTEGER NOT NULL DEFAULT 0,
-                    log_chat_id     INTEGER NOT NULL DEFAULT 0,
-                    max_msgs        INTEGER NOT NULL DEFAULT 5,
-                    window_sec      REAL NOT NULL DEFAULT 4.0
+                    log_chat_id       INTEGER NOT NULL DEFAULT 0,
+                    trust_target      INTEGER NOT NULL DEFAULT 50,
+                    captcha_mode      TEXT NOT NULL DEFAULT 'math',
+                    captcha_max_tries INTEGER NOT NULL DEFAULT 3,
+                    block_forwards    INTEGER NOT NULL DEFAULT 1,
+                    block_short_links INTEGER NOT NULL DEFAULT 1,
+                    welcome_text      TEXT NOT NULL DEFAULT '',
+                    last_report_day   TEXT NOT NULL DEFAULT '',
+                    max_msgs          INTEGER NOT NULL DEFAULT 5,
+                    window_sec        REAL NOT NULL DEFAULT 4.0
                 );
 
                 CREATE TABLE IF NOT EXISTS promoted_users (
@@ -416,6 +449,26 @@ class Database:
                     checked  INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, item_key)
                 );
+
+                CREATE TABLE IF NOT EXISTS whitelist (
+                    chat_id   INTEGER NOT NULL,
+                    user_id   INTEGER NOT NULL,
+                    full_name TEXT NOT NULL DEFAULT '',
+                    added_at  INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS daily_stats (
+                    chat_id        INTEGER NOT NULL,
+                    day            TEXT NOT NULL,
+                    verified       INTEGER NOT NULL DEFAULT 0,
+                    rejected       INTEGER NOT NULL DEFAULT 0,
+                    deleted        INTEGER NOT NULL DEFAULT 0,
+                    warnings       INTEGER NOT NULL DEFAULT 0,
+                    demoted        INTEGER NOT NULL DEFAULT 0,
+                    word_hits_json TEXT NOT NULL DEFAULT '{}',
+                    PRIMARY KEY (chat_id, day)
+                );
                 """
             )
             self._ensure_column("groups", "title", "TEXT NOT NULL DEFAULT ''")
@@ -423,6 +476,13 @@ class Database:
             self._ensure_column("groups", "lock_mode", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("groups", "expire_hours", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("groups", "log_chat_id", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("groups", "trust_target", "INTEGER NOT NULL DEFAULT 50")
+            self._ensure_column("groups", "captcha_mode", "TEXT NOT NULL DEFAULT 'math'")
+            self._ensure_column("groups", "captcha_max_tries", "INTEGER NOT NULL DEFAULT 3")
+            self._ensure_column("groups", "block_forwards", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column("groups", "block_short_links", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column("groups", "welcome_text", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column("groups", "last_report_day", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column("promoted_users", "warnings", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("promoted_users", "expires_at", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("promoted_users", "msg_count", "INTEGER NOT NULL DEFAULT 0")
@@ -470,6 +530,13 @@ class Database:
             lock_mode=bool(row["lock_mode"]),
             expire_hours=int(row["expire_hours"]),
             log_chat_id=int(row["log_chat_id"]),
+            trust_target=int(row["trust_target"]),
+            captcha_mode=str(row["captcha_mode"] if row["captcha_mode"] in CAPTCHA_MODE_OPTIONS else "math"),
+            captcha_max_tries=int(row["captcha_max_tries"]),
+            block_forwards=bool(row["block_forwards"]),
+            block_short_links=bool(row["block_short_links"]),
+            welcome_text=str(row["welcome_text"] or ""),
+            last_report_day=str(row["last_report_day"] or ""),
             max_msgs=int(row["max_msgs"]),
             window_sec=float(row["window_sec"]),
         )
@@ -481,7 +548,12 @@ class Database:
         ).fetchall()
 
     def update_group_flag(self, chat_id: int, field: str, value: str | int) -> None:
-        allowed = {"mode", "anti_flood", "anti_link", "welcome_enabled", "lock_mode", "expire_hours", "log_chat_id"}
+        allowed = {
+            "mode", "anti_flood", "anti_link", "welcome_enabled", "lock_mode",
+            "expire_hours", "log_chat_id", "trust_target", "captcha_mode",
+            "captcha_max_tries", "block_forwards", "block_short_links",
+            "welcome_text", "last_report_day",
+        }
         if field not in allowed:
             raise ValueError(f"Unsupported field: {field}")
         self.get_group(chat_id)
@@ -571,13 +643,21 @@ class Database:
             (now_ts,),
         ).fetchall()
 
-    def increment_msg_count(self, chat_id: int, user_id: int) -> None:
+    def increment_msg_count(self, chat_id: int, user_id: int) -> tuple[int, int]:
         with self.conn:
             self.conn.execute(
                 "UPDATE promoted_users SET msg_count = msg_count + 1 "
                 "WHERE chat_id = ? AND user_id = ?",
                 (chat_id, user_id),
             )
+            row = self.conn.execute(
+                "SELECT msg_count, warnings FROM promoted_users "
+                "WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            ).fetchone()
+        if not row:
+            return 0, 0
+        return int(row["msg_count"]), int(row["warnings"])
 
     def remove_promoted(self, chat_id: int, user_id: int, count_demote: bool = True) -> None:
         with self.conn:
@@ -725,11 +805,206 @@ class Database:
             (chat_id, limit),
         ).fetchall()
 
+    def _today_str(self) -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    def _inc_daily(self, chat_id: int, field: str, day: str | None = None, word: str | None = None) -> None:
+        d = day or self._today_str()
+        self.conn.execute(
+            "INSERT OR IGNORE INTO daily_stats (chat_id, day) VALUES (?, ?)", (chat_id, d)
+        )
+        if field in {"verified", "rejected", "deleted", "warnings", "demoted"}:
+            self.conn.execute(
+                f"UPDATE daily_stats SET {field} = {field} + 1 WHERE chat_id = ? AND day = ?",
+                (chat_id, d),
+            )
+        if word:
+            row = self.conn.execute(
+                "SELECT word_hits_json FROM daily_stats WHERE chat_id = ? AND day = ?",
+                (chat_id, d),
+            ).fetchone()
+            try:
+                hits = json.loads(row["word_hits_json"]) if row else {}
+            except (ValueError, TypeError):
+                hits = {}
+            key = word.strip().lower()[:40]
+            if key:
+                hits[key] = int(hits.get(key, 0)) + 1
+                self.conn.execute(
+                    "UPDATE daily_stats SET word_hits_json = ? WHERE chat_id = ? AND day = ?",
+                    (json.dumps(hits, ensure_ascii=False), chat_id, d),
+                )
+
+    def record_daily_event(self, chat_id: int, field: str, word: str | None = None) -> None:
+        with self.conn:
+            self._inc_daily(chat_id, field, word=word)
+
+    def get_daily_stats(self, chat_id: int, day: str | None = None) -> dict:
+        d = day or self._today_str()
+        row = self.conn.execute(
+            "SELECT * FROM daily_stats WHERE chat_id = ? AND day = ?", (chat_id, d)
+        ).fetchone()
+        if not row:
+            return {"day": d, "verified": 0, "rejected": 0, "deleted": 0, "warnings": 0, "demoted": 0, "word_hits": {}}
+        try:
+            hits = json.loads(row["word_hits_json"]) or {}
+        except (ValueError, TypeError):
+            hits = {}
+        return {
+            "day": d,
+            "verified": int(row["verified"]),
+            "rejected": int(row["rejected"]),
+            "deleted": int(row["deleted"]),
+            "warnings": int(row["warnings"]),
+            "demoted": int(row["demoted"]),
+            "word_hits": hits,
+        }
+
+    def get_groups_for_daily_report(self, target_day: str) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT chat_id, title, log_chat_id FROM groups "
+            "WHERE log_chat_id != 0 AND last_report_day < ?",
+            (target_day,),
+        ).fetchall()
+
+    def add_whitelist(self, chat_id: int, user_id: int, full_name: str = "") -> None:
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO whitelist (chat_id, user_id, full_name, added_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                    full_name = excluded.full_name,
+                    added_at = excluded.added_at
+                """,
+                (chat_id, user_id, full_name[:120], int(time.time())),
+            )
+
+    def remove_whitelist(self, chat_id: int, user_id: int) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM whitelist WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
+        return cur.rowcount > 0
+
+    def is_whitelisted(self, chat_id: int, user_id: int) -> bool:
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM whitelist WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            ).fetchone()
+            is not None
+        )
+
+    def list_whitelist(self, chat_id: int, limit: int = 50) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT user_id, full_name, added_at FROM whitelist "
+            "WHERE chat_id = ? ORDER BY added_at DESC LIMIT ?",
+            (chat_id, limit),
+        ).fetchall()
+
+    def export_backup(self, chat_ids: list[int]) -> dict:
+        if not chat_ids:
+            return {"version": 6, "exported_at": int(time.time()), "groups": []}
+        placeholders = ",".join("?" for _ in chat_ids)
+        def fetch(table: str) -> list[dict]:
+            rows = self.conn.execute(
+                f"SELECT * FROM {table} WHERE chat_id IN ({placeholders})",
+                chat_ids,
+            ).fetchall()
+            return [dict(r) for r in rows]
+        return {
+            "version": 6,
+            "exported_at": int(time.time()),
+            "groups": fetch("groups"),
+            "promoted_users": fetch("promoted_users"),
+            "banned_words": fetch("banned_words"),
+            "whitelist": fetch("whitelist"),
+            "blacklist": fetch("blacklist"),
+            "stats": fetch("stats"),
+            "daily_stats": fetch("daily_stats"),
+        }
+
+    def import_backup(self, data: dict, allowed_chat_ids: set[int]) -> dict[str, int]:
+        counts = {"groups": 0, "promoted_users": 0, "banned_words": 0, "whitelist": 0, "blacklist": 0}
+        with self.conn:
+            for g in data.get("groups", []):
+                cid = int(g.get("chat_id", 0))
+                if cid not in allowed_chat_ids:
+                    continue
+                self.conn.execute(
+                    """
+                    INSERT INTO groups (chat_id, title, mode, anti_flood, anti_link, welcome_enabled,
+                        lock_mode, expire_hours, log_chat_id, trust_target, captcha_mode,
+                        captcha_max_tries, block_forwards, block_short_links, welcome_text,
+                        last_report_day, max_msgs, window_sec)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(chat_id) DO UPDATE SET
+                        title=excluded.title, mode=excluded.mode, anti_flood=excluded.anti_flood,
+                        anti_link=excluded.anti_link, welcome_enabled=excluded.welcome_enabled,
+                        lock_mode=excluded.lock_mode, expire_hours=excluded.expire_hours,
+                        log_chat_id=excluded.log_chat_id, trust_target=excluded.trust_target,
+                        captcha_mode=excluded.captcha_mode, captcha_max_tries=excluded.captcha_max_tries,
+                        block_forwards=excluded.block_forwards, block_short_links=excluded.block_short_links,
+                        welcome_text=excluded.welcome_text, last_report_day=excluded.last_report_day,
+                        max_msgs=excluded.max_msgs, window_sec=excluded.window_sec
+                    """,
+                    (
+                        cid, str(g.get("title", "")), str(g.get("mode", "auto")),
+                        int(g.get("anti_flood", 1)), int(g.get("anti_link", 1)),
+                        int(g.get("welcome_enabled", 1)), int(g.get("lock_mode", 0)),
+                        int(g.get("expire_hours", 0)), int(g.get("log_chat_id", 0)),
+                        int(g.get("trust_target", 50)), str(g.get("captcha_mode", "math")),
+                        int(g.get("captcha_max_tries", 3)), int(g.get("block_forwards", 1)),
+                        int(g.get("block_short_links", 1)), str(g.get("welcome_text", "")),
+                        str(g.get("last_report_day", "")), int(g.get("max_msgs", 5)),
+                        float(g.get("window_sec", 4.0)),
+                    ),
+                )
+                counts["groups"] += 1
+            for p in data.get("promoted_users", []):
+                cid = int(p.get("chat_id", 0))
+                if cid not in allowed_chat_ids:
+                    continue
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO promoted_users (chat_id, user_id, full_name, promoted_at, expires_at, approved_by, warnings, msg_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (cid, int(p["user_id"]), str(p.get("full_name", "")), int(p.get("promoted_at", 0)), int(p.get("expires_at", 0)), int(p.get("approved_by", 0)), int(p.get("warnings", 0)), int(p.get("msg_count", 0))),
+                )
+                counts["promoted_users"] += 1
+            for w in data.get("banned_words", []):
+                cid = int(w.get("chat_id", 0))
+                if cid not in allowed_chat_ids:
+                    continue
+                self.conn.execute("INSERT OR IGNORE INTO banned_words (chat_id, word) VALUES (?, ?)", (cid, str(w["word"]).lower()[:60]))
+                counts["banned_words"] += 1
+            for wl in data.get("whitelist", []):
+                cid = int(wl.get("chat_id", 0))
+                if cid not in allowed_chat_ids:
+                    continue
+                self.conn.execute("INSERT OR REPLACE INTO whitelist (chat_id, user_id, full_name, added_at) VALUES (?, ?, ?, ?)", (cid, int(wl["user_id"]), str(wl.get("full_name", "")), int(wl.get("added_at", 0))))
+                counts["whitelist"] += 1
+            for b in data.get("blacklist", []):
+                cid = int(b.get("chat_id", 0))
+                if cid not in allowed_chat_ids:
+                    continue
+                self.conn.execute("INSERT OR REPLACE INTO blacklist (chat_id, user_id, reason, banned_at) VALUES (?, ?, ?, ?)", (cid, int(b["user_id"]), str(b.get("reason", "")), int(b.get("banned_at", 0))))
+                counts["blacklist"] += 1
+        return counts
+
     def _inc_stat(self, chat_id: int, field: str) -> None:
         self.conn.execute("INSERT OR IGNORE INTO stats (chat_id) VALUES (?)", (chat_id,))
         self.conn.execute(
             f"UPDATE stats SET {field} = {field} + 1 WHERE chat_id = ?", (chat_id,)
         )
+        daily_map = {
+            "total_promoted": "verified",
+            "total_rejected": "rejected",
+            "total_demoted": "demoted",
+            "total_spam": "deleted",
+        }
+        if field in daily_map:
+            self._inc_daily(chat_id, daily_map[field])
 
     def inc_stat(self, chat_id: int, field: str) -> None:
         if field in {"total_promoted", "total_rejected", "total_demoted", "total_spam"}:
@@ -836,7 +1111,63 @@ def fmt_expire_label(hours: int) -> str:
     return f"{hours}س"
 
 
-def make_captcha() -> tuple[str, int, InlineKeyboardMarkup]:
+def has_short_link(text: str) -> bool:
+    return bool(text and SHORT_LINK_PATTERN.search(text))
+
+
+def is_forwarded_message(message: Message) -> bool:
+    return getattr(message, "forward_origin", None) is not None
+
+
+def fmt_trust_label(target: int) -> str:
+    return "معطّل" if target <= 0 else f"{target} رسالة"
+
+
+def fmt_captcha_mode_label(mode: str) -> str:
+    return {"math": "حسابية ➕", "emoji": "إيموجي 🎯", "button": "زر واحد ✅"}.get(mode, "حسابية ➕")
+
+
+def fmt_captcha_tries_label(tries: int) -> str:
+    return "غير محدود" if tries <= 0 else f"{tries} محاولات"
+
+
+def format_daily_report(chat_id: int, day: str) -> str:
+    cfg = get_db().get_group(chat_id)
+    d = get_db().get_daily_stats(chat_id, day)
+    hits = d["word_hits"]
+    if hits:
+        top = sorted(hits.items(), key=lambda kv: kv[1], reverse=True)[:5]
+        words_txt = "، ".join(f"{safe_name(k)} ({v})" for k, v in top)
+    else:
+        words_txt = "لا يوجد"
+    return (
+        f"📅 <b>التقرير اليومي — {safe_name(cfg.title or str(chat_id))}</b>\n"
+        f"🗓️ التاريخ: <code>{day}</code>\n\n"
+        f"• تحقق ناجح (مقيّد حقيقي): <b>{d['verified']}</b>\n"
+        f"• مرفوض (غير مقيّد / كذب): <b>{d['rejected']}</b>\n"
+        f"• رسائل محذوفة / سبام: <b>{d['deleted']}</b>\n"
+        f"• إنذارات مسجّلة: <b>{d['warnings']}</b>\n"
+        f"• تنزيل / رفع ثقة: <b>{d['demoted']}</b>\n"
+        f"• أكثر الكلمات الممنوعة تكراراً: <b>{words_txt}</b>"
+    )
+
+
+def make_captcha(mode: str = "math") -> tuple[str, int, InlineKeyboardMarkup]:
+    if mode == "button":
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[[btn("✅ أنا إنسان حقيقي", style="success", callback_data="cap:1")]]
+        )
+        return "اضغط الزر الأخضر بالأسفل لتأكيد أنك إنسان حقيقي:", 1, keyboard
+    if mode == "emoji":
+        chosen = random.sample(CAPTCHA_EMOJIS, 4)
+        target_idx = random.randint(0, 3)
+        target_emoji, target_label = chosen[target_idx]
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [btn(chosen[i][0], style="primary", callback_data=f"cap:{i + 1}") for i in range(4)]
+            ]
+        )
+        return f"اختر رمز <b>{target_label}</b> ({target_emoji}) لتأكيد أنك إنسان:", target_idx + 1, keyboard
     a = random.randint(2, 9)
     b = random.randint(2, 9)
     answer = a + b
@@ -866,6 +1197,8 @@ ai_cooldown: dict[int, float] = {}
 verified_proofs: dict[tuple[int, int], VerifiedProof] = {}
 flood_tracker: dict[tuple[int, int], Deque[float]] = defaultdict(deque)
 request_cooldown: dict[tuple[int, int], float] = {}
+captcha_failures: dict[tuple[int, int], int] = defaultdict(int)
+captcha_ban_until: dict[tuple[int, int], float] = {}
 
 db: Database | None = None
 router = Router()
@@ -977,13 +1310,14 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     text = (
         f"⚙️ <b>لوحة تحكم {safe_name(BOT_NAME)}</b>\n"
         f"• المجموعة: <b>{safe_name(cfg.title or str(chat_id))}</b>\n\n"
-        f"• وضع القبول: <b>{mode_txt}</b>\n"
-        f"• مدة اللقب التلقائية: <b>{fmt_expire_label(cfg.expire_hours)}</b>\n"
-        f"• وضع الطوارئ (قفل اللقب): <b>{'🔒 مقفول' if cfg.lock_mode else '🔓 مفتوح'}</b>\n"
+        f"• وضع القبول: <b>{mode_txt}</b> | الثقة التلقائية: <b>{fmt_trust_label(cfg.trust_target)}</b>\n"
+        f"• الكابتشا: <b>{fmt_captcha_mode_label(cfg.captcha_mode)}</b> | الحد: <b>{fmt_captcha_tries_label(cfg.captcha_max_tries)}</b>\n"
+        f"• مدة اللقب: <b>{fmt_expire_label(cfg.expire_hours)}</b> | الطوارئ: <b>{'🔒 مقفول' if cfg.lock_mode else '🔓 مفتوح'}</b>\n"
+        f"• الروابط المختصرة: <b>{'✅' if cfg.block_short_links else '⏸️'}</b> | التحويلات: <b>{'✅' if cfg.block_forwards else '⏸️'}</b>\n"
         f"• الترحيب: <b>{'✅' if cfg.welcome_enabled else '⏸️'}</b> | "
         f"الروابط: <b>{'✅' if cfg.anti_link else '⏸️'}</b> | "
         f"التكرار: <b>{'✅' if cfg.anti_flood else '⏸️'}</b>\n"
-        f"• كلمات ممنوعة: <b>{words_cnt}</b> | قناة السجل: <b>{log_txt}</b>\n"
+        f"• كلمات ممنوعة: <b>{words_cnt}</b> | القائمة البيضاء: <b>{len(get_db().list_whitelist(chat_id))}</b> | السجل: <b>{log_txt}</b>\n"
         f"• المرفوعون حالياً: <b>{stats['active']}</b> | القائمة السوداء: <b>{stats['blacklisted']}</b>"
     )
 
@@ -1003,27 +1337,59 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
             ],
             [
                 btn(
+                    f"الثقة: {fmt_trust_label(cfg.trust_target)}",
+                    style="success" if cfg.trust_target > 0 else "primary",
+                    callback_data="pnl:trust",
+                ),
+                btn(
+                    f"الكابتشا: {fmt_captcha_mode_label(cfg.captcha_mode)}",
+                    style="primary",
+                    callback_data="pnl:capmode",
+                ),
+            ],
+            [
+                btn(
+                    f"محاولات: {fmt_captcha_tries_label(cfg.captcha_max_tries)}",
+                    style="primary",
+                    callback_data="pnl:captries",
+                ),
+                btn(
                     f"الطوارئ: {'🔒 مقفول' if cfg.lock_mode else '🔓 مفتوح'}",
                     style="danger" if cfg.lock_mode else "success",
                     callback_data="pnl:lock",
                 ),
+            ],
+            [
+                btn(
+                    f"المختصرة: {'✅' if cfg.block_short_links else '⏸️'}",
+                    style="success" if cfg.block_short_links else "danger",
+                    callback_data="pnl:shortlinks",
+                ),
+                btn(
+                    f"التحويلات: {'✅' if cfg.block_forwards else '⏸️'}",
+                    style="success" if cfg.block_forwards else "danger",
+                    callback_data="pnl:forwards",
+                ),
+            ],
+            [
                 btn(
                     f"الترحيب: {'✅' if cfg.welcome_enabled else '⏸️'}",
                     style="success" if cfg.welcome_enabled else "danger",
                     callback_data="pnl:welcome",
                 ),
-            ],
-            [
                 btn(
                     f"الروابط: {'✅' if cfg.anti_link else '⏸️'}",
                     style="success" if cfg.anti_link else "danger",
                     callback_data="pnl:antilink",
                 ),
+            ],
+            [
                 btn(
                     f"التكرار: {'✅' if cfg.anti_flood else '⏸️'}",
                     style="success" if cfg.anti_flood else "danger",
                     callback_data="pnl:antiflood",
                 ),
+                btn("📅 تقرير اليوم", style="primary", callback_data="pnl:daily"),
             ],
             [
                 btn("📋 المرفوعون", style="primary", callback_data="pnl:list"),
@@ -1236,6 +1602,13 @@ async def start_verification_session(
             return
     request_cooldown[(chat_id, user_id)] = now
 
+    ban_until = captcha_ban_until.get((chat_id, user_id), 0.0)
+    if now < ban_until:
+        rem_min = max(1, int((ban_until - now) // 60) + 1)
+        pending_retry.pop(user_id, None)
+        await reply(f"⏳ تم إيقاف التحقق مؤقتاً بعد تكرار الإجابات الخاطئة. حاول بعد <b>{rem_min} دقيقة</b>.")
+        return
+
     if get_db().is_blacklisted(chat_id, user_id):
         await cleanup_group_prompt(bot, chat_id, user_id, group_prompt_msg_id)
         pending_retry.pop(user_id, None)
@@ -1262,7 +1635,8 @@ async def start_verification_session(
         await reply("🛡️ أنت مشرف بالفعل في هذه المجموعة.")
         return
 
-    prompt, answer, keyboard = make_captcha()
+    cfg = get_db().get_group(chat_id)
+    prompt, answer, keyboard = make_captcha(cfg.captcha_mode)
     sessions[user_id] = VerifySession(
         user_id=user_id,
         chat_id=chat_id,
@@ -1297,7 +1671,11 @@ async def on_new_members(message: Message) -> None:
         return
 
     for member in message.new_chat_members or []:
-        if member.is_bot or get_db().is_blacklisted(message.chat.id, member.id):
+        if (
+            member.is_bot
+            or get_db().is_blacklisted(message.chat.id, member.id)
+            or get_db().is_whitelisted(message.chat.id, member.id)
+        ):
             continue
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -1308,13 +1686,16 @@ async def on_new_members(message: Message) -> None:
             ]
         )
         mention = f'<a href="tg://user?id={member.id}">{safe_name(member.full_name)}</a>'
-        sent = await message.answer(
-            f"أهلاً {mention} 👋\n\n"
-            "هل حسابك <b>محظور / مقيّد من تلجرام (SpamBot)</b>؟\n"
-            "• اضغط <b>الأحمر</b> للتحقق التلقائي في الخاص.\n"
-            "• اضغط <b>الأخضر</b> إذا لا، وسنحذف الرسالة فوراً.",
-            reply_markup=keyboard,
-        )
+        if cfg.welcome_text:
+            welcome_body = safe_name(cfg.welcome_text).replace("{name}", mention).replace("{title}", safe_name(CUSTOM_TITLE))
+        else:
+            welcome_body = (
+                f"أهلاً {mention} 👋\n\n"
+                "هل حسابك <b>محظور / مقيّد من تلجرام (SpamBot)</b>؟\n"
+                "• اضغط <b>الأحمر</b> للتحقق التلقائي في الخاص.\n"
+                "• اضغط <b>الأخضر</b> إذا لا، وسنحذف الرسالة فوراً."
+            )
+        sent = await message.answer(welcome_body, reply_markup=keyboard)
         get_db().set_pending_prompt(message.chat.id, member.id, sent.message_id)
 
 
@@ -1417,6 +1798,32 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
         nxt = EXPIRE_OPTIONS_HOURS[(idx + 1) % len(EXPIRE_OPTIONS_HOURS)]
         get_db().update_group_flag(chat_id, "expire_hours", nxt)
         await callback.answer(f"المدة الجديدة: {fmt_expire_label(nxt)}")
+    elif action == "trust":
+        idx = TRUST_TARGET_OPTIONS.index(cfg.trust_target) if cfg.trust_target in TRUST_TARGET_OPTIONS else 0
+        nxt = TRUST_TARGET_OPTIONS[(idx + 1) % len(TRUST_TARGET_OPTIONS)]
+        get_db().update_group_flag(chat_id, "trust_target", nxt)
+        await callback.answer(f"هدف الثقة التلقائية: {fmt_trust_label(nxt)}")
+    elif action == "capmode":
+        idx = CAPTCHA_MODE_OPTIONS.index(cfg.captcha_mode) if cfg.captcha_mode in CAPTCHA_MODE_OPTIONS else 0
+        nxt = CAPTCHA_MODE_OPTIONS[(idx + 1) % len(CAPTCHA_MODE_OPTIONS)]
+        get_db().update_group_flag(chat_id, "captcha_mode", nxt)
+        await callback.answer(f"نوع الكابتشا: {fmt_captcha_mode_label(nxt)}")
+    elif action == "captries":
+        idx = CAPTCHA_MAX_TRIES_OPTIONS.index(cfg.captcha_max_tries) if cfg.captcha_max_tries in CAPTCHA_MAX_TRIES_OPTIONS else 0
+        nxt = CAPTCHA_MAX_TRIES_OPTIONS[(idx + 1) % len(CAPTCHA_MAX_TRIES_OPTIONS)]
+        get_db().update_group_flag(chat_id, "captcha_max_tries", nxt)
+        await callback.answer(f"حد المحاولات: {fmt_captcha_tries_label(nxt)}")
+    elif action == "shortlinks":
+        get_db().update_group_flag(chat_id, "block_short_links", 0 if cfg.block_short_links else 1)
+        await callback.answer("تم تحديث حظر الروابط المختصرة.")
+    elif action == "forwards":
+        get_db().update_group_flag(chat_id, "block_forwards", 0 if cfg.block_forwards else 1)
+        await callback.answer("تم تحديث منع إعادة التوجيه.")
+    elif action == "daily":
+        await callback.answer()
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        await callback.message.edit_text(format_daily_report(chat_id, today), reply_markup=back_kb)
+        return
     elif action == "lock":
         get_db().update_group_flag(chat_id, "lock_mode", 0 if cfg.lock_mode else 1)
         await callback.answer("تم تحديث وضع الطوارئ.")
@@ -1564,6 +1971,180 @@ async def cmd_setlog(message: Message, command: CommandObject, bot: Bot) -> None
     get_db().update_group_flag(message.chat.id, "log_chat_id", log_id)
     await message.reply(f"✅ تم ضبط قناة/مجموعة السجل إلى <code>{log_id}</code>.")
 
+
+
+@router.message(Command("wl"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_wl(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    target_id: int | None = None
+    target_name = ""
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_id = message.reply_to_message.from_user.id
+        target_name = message.reply_to_message.from_user.full_name
+    elif command.args and command.args.strip().isdigit():
+        target_id = int(command.args.strip())
+        target_name = str(target_id)
+    if not target_id:
+        await message.answer("رد على رسالة العضو أو اكتب: <code>/wl 123456789</code>")
+        return
+    get_db().add_whitelist(message.chat.id, target_id, target_name)
+    get_db().log_event(message.chat.id, target_id, "قائمة بيضاء", safe_name(target_name))
+    await message.answer(f"✅ تمت إضافة <b>{safe_name(target_name)}</b> إلى القائمة البيضاء (مستثنى من الفلاتر).")
+
+
+@router.message(Command("unwl"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unwl(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    target_id: int | None = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target_id = message.reply_to_message.from_user.id
+    elif command.args and command.args.strip().isdigit():
+        target_id = int(command.args.strip())
+    if not target_id:
+        await message.answer("رد على رسالة العضو أو اكتب: <code>/unwl 123456789</code>")
+        return
+    ok = get_db().remove_whitelist(message.chat.id, target_id)
+    await message.answer("🗑️ تمت إزالته من القائمة البيضاء." if ok else "العضو غير موجود في القائمة البيضاء.")
+
+
+@router.message(Command("wllist"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_wllist(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    rows = get_db().list_whitelist(message.chat.id)
+    if not rows:
+        await message.answer("القائمة البيضاء فارغة حالياً.")
+        return
+    lines = [f"• <a href=\"tg://user?id={int(r['user_id'])}\">{safe_name(r['full_name'] or str(r['user_id']))}</a> (<code>{int(r['user_id'])}</code>)" for r in rows]
+    await message.answer(f"🤍 <b>القائمة البيضاء ({len(rows)}):</b>\n" + "\n".join(lines))
+
+
+@router.message(Command("setwelcome"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_setwelcome(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    txt = (command.args or "").strip()
+    if not txt:
+        await message.answer(
+            "الاستخدام: <code>/setwelcome أهلاً {name}، هل حسابك مقيد؟</code>\n"
+            "• <code>{name}</code> = منشن العضو\n"
+            "• <code>{title}</code> = اسم اللقب"
+        )
+        return
+    get_db().update_group_flag(message.chat.id, "welcome_text", txt[:600])
+    await message.answer("✅ تم حفظ نص الترحيب والتحقق المخصص للمجموعة.")
+
+
+@router.message(Command("resetwelcome"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_resetwelcome(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    get_db().update_group_flag(message.chat.id, "welcome_text", "")
+    await message.answer("↩️ تم إرجاع نص الترحيب الافتراضي.")
+
+
+@router.message(Command("report"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_report(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    await message.answer(format_daily_report(message.chat.id, today))
+
+
+async def _get_admin_group_ids(bot: Bot, user_id: int) -> list[int]:
+    groups = get_db().list_groups(limit=50)
+    allowed: list[int] = []
+    for row in groups:
+        cid = int(row["chat_id"])
+        try:
+            if await is_group_admin(bot, cid, user_id):
+                allowed.append(cid)
+        except TelegramAPIError:
+            pass
+    return allowed
+
+
+@router.message(Command("backup"))
+async def cmd_backup(message: Message, bot: Bot) -> None:
+    user = message.from_user
+    if not user:
+        return
+    allowed = await _get_admin_group_ids(bot, user.id)
+    if not allowed:
+        await message.answer("⚠️ هذا الأمر متاح فقط لمشرفي المجموعات المربوطة بالبوت.")
+        return
+    payload = get_db().export_backup(allowed)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+    tmp_path = Path(tempfile.gettempdir()) / f"banshield_backup_{stamp}.json"
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        doc = FSInputFile(str(tmp_path), filename=tmp_path.name)
+        await bot.send_document(
+            user.id,
+            document=doc,
+            caption=(
+                f"💾 <b>نسخة احتياطية — {safe_name(BOT_NAME)}</b>\n"
+                f"• مجموعات: <b>{len(payload.get('groups', []))}</b> | "
+                f"مرفوعون: <b>{len(payload.get('promoted_users', []))}</b> | "
+                f"كلمات: <b>{len(payload.get('banned_words', []))}</b> | "
+                f"قائمة بيضاء: <b>{len(payload.get('whitelist', []))}</b>\n"
+                "للاستعادة لاحقاً، رد على هذا الملف بالأمر <code>/restore</code>."
+            ),
+        )
+        if message.chat.type != ChatType.PRIVATE:
+            await message.answer("📩 أرسلت لك النسخة الاحتياطية في الخاص.")
+    except TelegramForbiddenError:
+        await message.answer("⚠️ افتح خاص البوت واضغط /start أولاً حتى أتمكن من إرسال ملف النسخة الاحتياطية لك.")
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+@router.message(Command("restore"), F.chat.type == ChatType.PRIVATE)
+async def cmd_restore(message: Message, bot: Bot) -> None:
+    user = message.from_user
+    if not user:
+        return
+    reply = message.reply_to_message
+    if not reply or not reply.document or not (reply.document.file_name or "").endswith(".json"):
+        await message.answer("رد على ملف النسخة الاحتياطية (<code>.json</code>) بالأمر <code>/restore</code>.")
+        return
+    allowed = set(await _get_admin_group_ids(bot, user.id))
+    if not allowed:
+        await message.answer("⚠️ لا توجد مجموعات تديرها حالياً للاستعادة.")
+        return
+    tmp_path = Path(tempfile.gettempdir()) / f"banshield_restore_{user.id}.json"
+    try:
+        file_info = await bot.get_file(reply.document.file_id)
+        if not file_info.file_path:
+            await message.answer("⚠️ تعذّر تحميل الملف.")
+            return
+        await bot.download_file(file_info.file_path, destination=tmp_path)
+        data = json.loads(tmp_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or "groups" not in data:
+            await message.answer("⚠️ ملف النسخة الاحتياطية غير صالح.")
+            return
+        counts = get_db().import_backup(data, allowed)
+        await message.answer(
+            "✅ <b>تمت الاستعادة بنجاح:</b>\n"
+            f"• مجموعات: <b>{counts['groups']}</b>\n"
+            f"• مرفوعون: <b>{counts['promoted_users']}</b>\n"
+            f"• كلمات ممنوعة: <b>{counts['banned_words']}</b>\n"
+            f"• قائمة بيضاء: <b>{counts['whitelist']}</b>\n"
+            f"• قائمة سوداء: <b>{counts['blacklist']}</b>"
+        )
+    except Exception as err:
+        logger.warning("Restore error: %s", err)
+        await message.answer("⚠️ فشل استيراد النسخة الاحتياطية. تأكد من صحة ملف JSON.")
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 @router.message(Command("clearlog"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def cmd_clearlog(message: Message, bot: Bot) -> None:
@@ -1868,8 +2449,24 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
         return
 
     if chosen != session.captcha_answer:
-        pending_retry[user.id] = (session.chat_id, session.group_prompt_msg_id)
+        cfg = get_db().get_group(session.chat_id)
+        key = (session.chat_id, user.id)
+        captcha_failures[key] += 1
+        fails = captcha_failures[key]
         sessions.pop(user.id, None)
+        if cfg.captcha_max_tries > 0 and fails >= cfg.captcha_max_tries:
+            captcha_failures.pop(key, None)
+            captcha_ban_until[key] = time.time() + CAPTCHA_BAN_SECONDS
+            pending_retry.pop(user.id, None)
+            get_db().log_event(session.chat_id, user.id, "حظر كابتشا مؤقت", f"{fails} غلطات")
+            await set_msg(
+                f"🚫 <b>تم تجاوز الحد الأقصى ({cfg.captcha_max_tries} محاولات).</b>\n"
+                "تم إيقاف التحقق لحسابك مؤقتاً لمدة <b>ساعة واحدة</b> حمايةً من السبام.",
+                None,
+            )
+            return
+        pending_retry[user.id] = (session.chat_id, session.group_prompt_msg_id)
+        rem_txt = f" (المتبقي: {cfg.captcha_max_tries - fails})" if cfg.captcha_max_tries > 0 else ""
         retry_kb = InlineKeyboardMarkup(
             inline_keyboard=[
                 [btn("🔄 إعادة المحاولة الآن", style="success", callback_data=f"retry:{session.chat_id}")],
@@ -1877,11 +2474,12 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
             ]
         )
         await set_msg(
-            "❌ <b>إجابة خاطئة!</b>\nاضغط <b>«إعادة المحاولة الآن»</b> أو أرسل <code>/start</code> وسيُعيد لك السؤال مباشرة.",
+            f"❌ <b>إجابة خاطئة!</b>{rem_txt}\nاضغط <b>«إعادة المحاولة الآن»</b> أو أرسل <code>/start</code> وسيُعيد لك السؤال مباشرة.",
             retry_kb,
         )
         return
 
+    captcha_failures.pop((session.chat_id, user.id), None)
     session.step = "forward"
     session.expires_at = time.time() + SESSION_TTL_SECONDS
     mins = max(1, FORWARD_MAX_AGE_SECONDS // 60)
@@ -2109,11 +2707,31 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
     if not user or user.is_bot:
         return
     chat_id = message.chat.id
-    if not get_db().is_promoted(chat_id, user.id):
-        return
-
     cfg = get_db().get_group(chat_id)
     raw_text = message.text or message.caption or ""
+    is_wl = get_db().is_whitelisted(chat_id, user.id)
+    is_prom = get_db().is_promoted(chat_id, user.id)
+
+    # حماية متقدمة لغير المشرفين وغير المدرجين في القائمة البيضاء (روابط مختصرة مشبوهة)
+    if not is_wl and not is_prom:
+        if cfg.block_short_links and has_short_link(raw_text):
+            if not await is_group_admin(bot, chat_id, user.id):
+                try:
+                    await message.delete()
+                except TelegramAPIError:
+                    pass
+                get_db().record_daily_event(chat_id, "deleted")
+                get_db().log_event(chat_id, user.id, "حذف رابط مختصر", short_excerpt(raw_text, 60))
+                await message.answer(f"🚫 <b>{safe_name(user.full_name)}</b>: الروابط المختصرة ممنوعة في هذه المجموعة.")
+        return
+
+    if not is_prom:
+        return
+
+    # المستثنون في القائمة البيضاء يتجاوزون الفلاتر
+    if is_wl:
+        msg_count, warns = get_db().increment_msg_count(chat_id, user.id)
+        return
 
     # 1. وضع الطوارئ (قفل مؤقت لرسائل أصحاب لقب محظور)
     if cfg.lock_mode:
@@ -2121,20 +2739,39 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
             await message.delete()
         except TelegramAPIError:
             pass
+        get_db().record_daily_event(chat_id, "deleted")
         return
 
-    # 2. روابط التصيّد/الاحتيال
-    if cfg.anti_link and analyze_suspicious_link(raw_text):
+    # 2. منع إعادة التوجيه لأصحاب لقب محظور
+    if cfg.block_forwards and is_forwarded_message(message):
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            pass
+        get_db().record_daily_event(chat_id, "deleted")
+        get_db().record_daily_event(chat_id, "warnings")
+        warns = get_db().add_warning(chat_id, user.id)
+        get_db().log_event(chat_id, user.id, "إنذار تحويل", f"{warns}/{MAX_LINK_WARNINGS}")
+        if warns >= MAX_LINK_WARNINGS:
+            await punish_spammer(bot, message, user.id, "تكرار إعادة توجيه الرسائل")
+        else:
+            await message.answer(f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: إعادة التوجيه ممنوعة لأصحاب لقب «{CUSTOM_TITLE}».")
+        return
+
+    # 3. روابط التصيّد/الاحتيال والروابط المختصرة
+    if (cfg.anti_link and analyze_suspicious_link(raw_text)) or (cfg.block_short_links and has_short_link(raw_text)):
         await punish_spammer(bot, message, user.id, "إرسال رابط تصيّد أو اختصار مشبوه")
         return
 
-    # 3. الكلمات الممنوعة
+    # 4. الكلمات الممنوعة
     bad_word = find_banned_word(raw_text, get_db().list_banned_words(chat_id))
     if bad_word:
         try:
             await message.delete()
         except TelegramAPIError:
             pass
+        get_db().record_daily_event(chat_id, "deleted", word=bad_word)
+        get_db().record_daily_event(chat_id, "warnings")
         warns = get_db().add_warning(chat_id, user.id)
         get_db().log_event(chat_id, user.id, "إنذار كلمة", f"{bad_word} ({warns}/{MAX_LINK_WARNINGS})")
         if warns >= MAX_LINK_WARNINGS:
@@ -2143,12 +2780,14 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
             await message.answer(f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: الكلمة غير مسموحة.")
         return
 
-    # 4. الروابط العادية
+    # 5. الروابط العادية
     if cfg.anti_link and has_disallowed_link(message):
         try:
             await message.delete()
         except TelegramAPIError:
             pass
+        get_db().record_daily_event(chat_id, "deleted")
+        get_db().record_daily_event(chat_id, "warnings")
         warns = get_db().add_warning(chat_id, user.id)
         get_db().log_event(chat_id, user.id, "إنذار رابط", f"{warns}/{MAX_LINK_WARNINGS}")
         if warns >= MAX_LINK_WARNINGS:
@@ -2157,7 +2796,7 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
             await message.answer(f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: ممنوع إرسال الروابط لأصحاب لقب «{CUSTOM_TITLE}».")
         return
 
-    # 5. التكرار السريع (Flood)
+    # 6. التكرار السريع (Flood)
     if cfg.anti_flood:
         now = time.monotonic()
         dq = flood_tracker[(chat_id, user.id)]
@@ -2169,8 +2808,20 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
             await punish_spammer(bot, message, user.id, "تكرار رسائل (سبام / Flood)")
             return
 
-    # 6. رسالة نظيفة -> زيادة عدّاد الثقة
-    get_db().increment_msg_count(chat_id, user.id)
+    # 7. رسالة نظيفة -> زيادة عدّاد الثقة + رفع/فك اللقب التلقائي
+    msg_count, warns = get_db().increment_msg_count(chat_id, user.id)
+    if cfg.trust_target > 0 and warns == 0 and msg_count >= cfg.trust_target:
+        ok = await demote_from_title(bot, chat_id, user.id, reason=f"ثقة تلقائية ({msg_count} رسالة نظيفة)")
+        if ok:
+            await message.answer(
+                f"🎉 مبروك <b>{safe_name(user.full_name)}</b>! "
+                f"أتممت <b>{msg_count}</b> رسالة نظيفة بدون إنذارات، وتمت إزالة لقب «{CUSTOM_TITLE}» تلقائياً."
+            )
+            await send_log_to_channel(
+                bot,
+                chat_id,
+                f"🌟 <b>إزالة لقب تلقائية (نظام الثقة):</b> {safe_name(user.full_name)} (<code>{user.id}</code>) بعد {msg_count} رسالة نظيفة.",
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -2201,6 +2852,28 @@ async def expire_watcher_loop(bot: Bot) -> None:
             logger.warning("Expire watcher error: %s", err)
 
 
+async def daily_report_loop(bot: Bot) -> None:
+    while True:
+        try:
+            await asyncio.sleep(60)
+            now_utc = datetime.now(timezone.utc)
+            yesterday = (now_utc - timedelta(days=1)).strftime("%Y-%m-%d")
+            if now_utc.hour == 0 and now_utc.minute < 5:
+                continue
+            for row in get_db().get_groups_for_daily_report(yesterday):
+                cid = int(row["chat_id"])
+                log_cid = int(row["log_chat_id"])
+                try:
+                    await bot.send_message(log_cid, format_daily_report(cid, yesterday))
+                    get_db().update_group_flag(cid, "last_report_day", yesterday)
+                except TelegramAPIError as err:
+                    logger.warning("Daily report send failed for %s -> %s: %s", cid, log_cid, err)
+        except asyncio.CancelledError:
+            break
+        except Exception as err:
+            logger.warning("Daily report loop error: %s", err)
+
+
 async def setup_bot_commands(bot: Bot) -> None:
     try:
         await bot.set_my_commands(
@@ -2208,6 +2881,8 @@ async def setup_bot_commands(bot: Bot) -> None:
                 BotCommand(command="start", description="القائمة الرئيسية والخدمات"),
                 BotCommand(command="ai", description="سؤال مساعد الحماية الذكي"),
                 BotCommand(command="help", description="شرح طريقة الاستخدام"),
+                BotCommand(command="backup", description="نسخة احتياطية لإعدادات مجموعاتك"),
+                BotCommand(command="restore", description="استعادة نسخة احتياطية (بالرد على الملف)"),
                 BotCommand(command="cancel", description="إلغاء العملية الحالية"),
             ],
             scope=BotCommandScopeAllPrivateChats(),
@@ -2220,6 +2895,12 @@ async def setup_bot_commands(bot: Bot) -> None:
                 BotCommand(command="delword", description="حذف كلمة ممنوعة"),
                 BotCommand(command="words", description="عرض الكلمات الممنوعة"),
                 BotCommand(command="setlog", description="تحديد قناة سجل العمليات"),
+                BotCommand(command="report", description="عرض تقرير اليوم"),
+                BotCommand(command="wl", description="إضافة عضو للقائمة البيضاء"),
+                BotCommand(command="unwl", description="إزالة عضو من القائمة البيضاء"),
+                BotCommand(command="wllist", description="عرض القائمة البيضاء"),
+                BotCommand(command="setwelcome", description="تعديل رسالة الترحيب والتحقق"),
+                BotCommand(command="backup", description="إرسال نسخة احتياطية للخاص"),
                 BotCommand(command="untitle", description="تنزيل عضو من لقب محظور (بالرد)"),
                 BotCommand(command="banreq", description="منع عضو من طلب اللقب (بالرد)"),
             ],
@@ -2241,12 +2922,14 @@ async def main() -> None:
     dp.include_router(router)
     await setup_bot_commands(bot)
     watcher = asyncio.create_task(expire_watcher_loop(bot))
+    reporter = asyncio.create_task(daily_report_loop(bot))
 
-    logger.info("Starting %s v5 (button_style=%s, ai_gemini=%s)...", BOT_NAME, _SUPPORTS_BUTTON_STYLE, bool(GEMINI_API_KEY))
+    logger.info("Starting %s v6 (button_style=%s, ai_gemini=%s)...", BOT_NAME, _SUPPORTS_BUTTON_STYLE, bool(GEMINI_API_KEY))
     try:
         await dp.start_polling(bot)
     finally:
         watcher.cancel()
+        reporter.cancel()
         db.close()
         await bot.session.close()
 
