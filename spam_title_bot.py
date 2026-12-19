@@ -1,26 +1,25 @@
 """
-BanShield Bot v4 (درع التحقق + الذكاء الاصطناعي الأمني)
-========================================================
+BanShield Bot v5 (درع التحقق + الذكاء الاصطناعي + الإدارة الذكية)
+================================================================
 
-الجديد في v4:
-    1. مساعد حماية ذكي بالذكاء الاصطناعي (Gemini API مع بديل محلي ذكي):
-       - محصور تماماً في مواضيع: حماية حساب تلجرام، التحقق بخطوتين (2FA)،
-         فحص الجلسات النشطة، التصيّد والروابط المشبوهة، وفك قيود @SpamBot.
-       - يرفض بلطف أي سؤال خارج نطاق الحماية والأمان الرقمي.
-       - يعمل فوراً حتى بدون GEMINI_API_KEY عبر قاعدة معرفة أمنية مدمجة،
-         ويصبح أذكى وأشمل فور إضافة متغير البيئة GEMINI_API_KEY.
-    2. فحص أمان الحساب التفاعلي (Security Checklist) بأزرار صح/خطأ ونسبة مئوية.
-    3. مولّد رسالة التماس رسمية جاهزة للنسخ لفك قيد @SpamBot بالإنجليزية.
-    4. فاحص ذكي للروابط المشبوهة / التصيّد داخل المجموعات (Phishing Shield).
-    5. كل ميزات v3: الأزرار الملوّنة، صورة الترحيب، ترحيب الأعضاء الجدد (إيه/لا)،
-       التحقق والرفع التلقائي بلقب «محظور» بالدليل الرسمي، لوحة /panel، سجل العمليات،
-       الإحصائيات، نظام الإنذارات للروابط، والحماية الفورية من الفلود.
-
-التشغيل:
-    pip install "aiogram>=3.25,<4.0"
-    export BOT_TOKEN="YOUR_TELEGRAM_BOT_TOKEN"
-    export GEMINI_API_KEY="OPTIONAL_GEMINI_API_KEY"
-    python3 spam_title_bot.py
+الجديد في v5:
+    1. حل جذري لمشكلة إعادة المحاولة (/start):
+       - يفرّق البوت بين /start العادي (القائمة الرئيسية) و/start بعد فشل الكابتشا
+         أو انتهاء الجلسة (يعيد لك الكابتشا لنفس المجموعة فوراً!).
+       - زر ملوّن [🔄 إعادة المحاولة الآن] يظهر مباشرة عند فشل الكابتشا أو الإلغاء.
+    2. تنظيف تلقائي لرسائل التحقق داخل المجموعة:
+       - يحفظ البوت معرّف رسالة الترحيب/التحقق الخاصة بالعضو (في SQLite) ويمسحها
+         تلقائياً من المجموعة فور انتهاء التحقق (سواء نجح الرفع أو رُفض لأن الحساب غير مقيّد).
+    3. مدة مؤقتة تلقائية للقب «محظور» (Auto-Expire):
+       - مهمة خلفية تفحص المرفوعين وتنزّل المنتهية مدتهم تلقائياً مع تنبيه خاص.
+       - قابلة للتغيير من /panel: دائم | 24 ساعة | 3 أيام | 7 أيام.
+    4. وضع الطوارئ / قفل الدردشة (Lock Mode):
+       - زر واحد في /panel يقفل أو يفتح رسائل أصحاب لقب «محظور» فوراً وقت السبام.
+    5. فلتر الكلمات الممنوعة (/addword, /delword, /words).
+    6. قناة/مجموعة سجل خارجية للأدمن (/setlog <chat_id> و /clearlog).
+    7. عدّاد التفاعل النظيف (Trust Messages) للمرفوعين في قائمة /panel.
+    8. جميع ميزات v4: الأزرار الملوّنة، صورة الترحيب، مساعد الحماية الذكي AI،
+       فحص أمان الحساب، مولّد التماس @SpamBot، ودرع التصيّد والفلود.
 """
 
 from __future__ import annotations
@@ -77,25 +76,24 @@ FLOOD_MAX_MESSAGES = 5
 FLOOD_WINDOW_SECONDS = 4.0
 MAX_LINK_WARNINGS = 2
 MUTE_ON_SPAM_HOURS = 24
-COOLDOWN_SECONDS = 30
+COOLDOWN_SECONDS = 20
 AI_COOLDOWN_SECONDS = 4.0
+EXPIRE_OPTIONS_HOURS = (0, 24, 72, 168)  # 0 = دائم
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
 AI_SYSTEM_PROMPT = (
     "أنت «درع التحقق AI»، مساعد أمني عربي متخصص حصرياً في:\n"
-    "1. حماية حساب تلجرام من الاختراق والتصيد (Phishing) والهندسة الاجتماعية.\n"
+    "1. حماية حساب تلجرام من الاختراق والتصيد (Phishing).\n"
     "2. التحقق بخطوتين (2FA)، كلمة مرور السحابة، فحص الجلسات النشطة، والخصوصية.\n"
     "3. فهم قيود @SpamBot الرسمية وطريقة كتابة التماس (Appeal) مهذب لفك القيد.\n"
     "4. أمان المجموعات: كشف الروابط المشبوهة، السبام، البوتات الضارة، وصلاحيات المشرفين.\n"
     "قواعد صارمة:\n"
-    "- أجب باللغة العربية الواضحة وبأسلوب مختصر ومفيد (أقل من 180 كلمة).\n"
-    "- إذا سأل المستخدم عن أي موضوع خارج حماية الحساب أو الأمان الرقمي أو تلجرام "
-    "(مثل كرة القدم، الطبخ، الواجبات المدرسية، السياسة، البرمجة العامة، الدردشة)، "
-    "ارفض بلطف في جملة واحدة فقط: «أنا مساعد أمني مخصص فقط لحماية حسابات تلجرام، فك قيود @SpamBot، والخصوصية الرقمية.»\n"
-    "- لا تطلب أبداً من المستخدم إرسال كلمة السر أو كود الدخول أو رقم البطاقة أو التوكن.\n"
-    "- لا تقدّم أي طرق للاختراق أو تجاوز الأمان."
+    "- أجب بالعربية الواضحة وباختصار (أقل من 180 كلمة).\n"
+    "- إذا سأل المستخدم عن أي موضوع خارج حماية الحساب أو الأمان الرقمي أو تلجرام، "
+    "ارفض بلطف في جملة واحدة: «أنا مساعد أمني مخصص فقط لحماية حسابات تلجرام، فك قيود @SpamBot، والخصوصية الرقمية.»\n"
+    "- لا تطلب أبداً كلمة السر أو كود الدخول أو رقم البطاقة أو التوكن."
 )
 
 _SUPPORTS_BUTTON_STYLE = "style" in inspect.signature(InlineKeyboardButton).parameters
@@ -119,45 +117,18 @@ PHISHING_PATTERNS = (
 PHISHING_RE = re.compile("|".join(PHISHING_PATTERNS), re.IGNORECASE)
 
 FREE_MARKERS = (
-    "good news",
-    "no limits",
-    "free as a bird",
-    "no restrictions",
-    "أخبار سارة",
-    "لا توجد قيود",
-    "لا يوجد أي قيود",
-    "غير مقيد",
-    "غير مقيّد",
-    "حر كالطائر",
-    "bonne nouvelle",
-    "aucune limite",
-    "libre comme un oiseau",
-    "pas de limite",
+    "good news", "no limits", "free as a bird", "no restrictions",
+    "أخبار سارة", "لا توجد قيود", "لا يوجد أي قيود", "غير مقيد", "غير مقيّد", "حر كالطائر",
+    "bonne nouvelle", "aucune limite", "libre comme un oiseau", "pas de limite",
 )
 
 LIMITED_MARKERS = (
-    "account is limited",
-    "account was limited",
-    "temporarily limited",
-    "can only send messages to mutual",
-    "while the account is limited",
-    "some users are restricted",
-    "released on",
-    "unfortunately",
-    "حسابك مقيّد",
-    "حسابك مقيد",
-    "تم تقييد",
-    "حسابك محظور",
-    "مقيّد مؤقت",
-    "مقيد مؤقت",
-    "يمكنك فقط إرسال الرسائل",
-    "جهات الاتصال المتبادلة",
-    "للأسف",
-    "votre compte est limité",
-    "compte limité",
-    "limité temporairement",
-    "contacts mutuels",
-    "malheureusement",
+    "account is limited", "account was limited", "temporarily limited",
+    "can only send messages to mutual", "while the account is limited",
+    "some users are restricted", "released on", "unfortunately",
+    "حسابك مقيّد", "حسابك مقيد", "تم تقييد", "حسابك محظور",
+    "مقيّد مؤقت", "مقيد مؤقت", "يمكنك فقط إرسال الرسائل", "جهات الاتصال المتبادلة", "للأسف",
+    "votre compte est limité", "compte limité", "limité temporairement", "contacts mutuels", "malheureusement",
 )
 
 SECURITY_CHECKLIST_ITEMS: tuple[tuple[str, str], ...] = (
@@ -169,7 +140,6 @@ SECURITY_CHECKLIST_ITEMS: tuple[tuple[str, str], ...] = (
     ("email", "إضافة إيميل استرداد موثوق"),
 )
 
-# قاعدة معرفة محلية احتياطية عندما لا يكون GEMINI_API_KEY مضافاً
 SECURITY_TOPIC_KEYWORDS = (
     "حساب", "حماية", "أمان", "امان", "تهكير", "اختراق", "مسروق", "كود",
     "تحقق", "باسورد", "كلمة سر", "جلسة", "جلسات", "جهاز", "أجهزة", "رابط",
@@ -199,7 +169,6 @@ def btn(
     callback_data: str | None = None,
     url: str | None = None,
 ) -> InlineKeyboardButton:
-    """ينشئ زر Inline ملوّن (primary/success/danger) مع توافق تلقائي."""
     kwargs: dict[str, object] = {"text": text}
     if callback_data is not None:
         kwargs["callback_data"] = callback_data
@@ -210,8 +179,24 @@ def btn(
     return InlineKeyboardButton(**kwargs)  # type: ignore[arg-type]
 
 
+def parse_verify_payload(payload: str) -> tuple[int, int | None] | None:
+    """يحلل payload مثل verify_-100123456 أو verify_-100123456_78."""
+    if not payload.startswith("verify_"):
+        return None
+    raw = payload.removeprefix("verify_")
+    parts = raw.split("_")
+    try:
+        if len(parts) == 1:
+            return int(parts[0]), None
+        if len(parts) == 2:
+            return int(parts[0]), int(parts[1])
+    except ValueError:
+        return None
+    return None
+
+
 # ---------------------------------------------------------------------------
-# مساعد الحماية الذكي (AI Security Assistant)
+# مساعد الحماية الذكي (AI)
 # ---------------------------------------------------------------------------
 
 def is_security_related(question: str) -> bool:
@@ -231,53 +216,37 @@ def offline_security_answer(question: str) -> str:
             "🔓 <b>نصائح فك قيد @SpamBot:</b>\n"
             "• لا تبعث رسائل لأشخاص غير محفوظين أثناء فترة القيد.\n"
             "• افتح <b>@SpamBot</b> واضغط <code>/start</code> لمعرفة موعد انتهاء القيد.\n"
-            "• إذا كان القيد بالخطأ، اضغط زر <b>«📝 نموذج فك القيد»</b> من القائمة الرئيسية "
-            "وارسل الرسالة الإنجليزية بأدب."
+            "• استخدم زر <b>«📝 نموذج فك القيد»</b> من القائمة الرئيسية لإرسال التماس إنجليزي مهذب."
         )
     if any(k in q for k in ("اختراق", "تهكير", "مسروق", "جلس", "جهاز", "hack", "session", "كود")):
         return (
             "🚨 <b>لو تشك أن حسابك مخترق أو فيه جهاز غريب:</b>\n"
-            "1. افتح <b>الإعدادات ← الأجهزة (Devices)</b> وانهِ كل الجلسات غير المعروفة فوراً.\n"
+            "1. افتح <b>الإعدادات ← الأجهزة (Devices)</b> وانهِ كل الجلسات الغريبة فوراً.\n"
             "2. فعّل <b>التحقق بخطوتين (2FA)</b> بكلمة مرور قوية.\n"
-            "3. لا تعطي كود الدخول المكون من 5 أرقام لأي شخص أو بوت أبداً!"
+            "3. لا تعطي كود الدخول لأي شخص أو بوت أبداً!"
         )
     if any(k in q for k in ("رابط", "تصيد", "نصب", "احتيال", "phish", "scam", "link")):
         return (
             "🔍 <b>كيف تكتشف الروابط المزيّفة؟</b>\n"
-            "• تجاهل روابط «تلجرام بريميوم مجاني» أو «هدايا نجوم» أو «تأكيد حسابك».\n"
+            "• تجاهل روابط «بريميوم مجاني» أو «هدايا نجوم» أو «تأكيد حسابك».\n"
             "• الروابط المختصرة (<code>bit.ly</code> / <code>tinyurl</code>) قد تخفي صفحات سرقة.\n"
-            "• تلجرام الرسمي لا يطلب أبداً كود الدخول عبر موقع خارجي."
-        )
-    if any(k in q for k in ("2fa", "باسورد", "كلمة سر", "خصوص", "رقم", "هاتف", "privacy")):
-        return (
-            "🔐 <b>أهم 3 خطوات لحماية حسابك:</b>\n"
-            "1. <b>التحقق بخطوتين:</b> الإعدادات ← الخصوصية والأمان ← Two-Step Verification.\n"
-            "2. <b>رقم الهاتف:</b> اجعل رؤيته <b>لا أحد (Nobody)</b>.\n"
-            "3. <b>المجموعات:</b> اجعل الإضافة لـ <b>جهات الاتصال فقط</b>.\n"
-            "استخدم زر <b>«🔐 فحص أمان حسابي»</b> لتتبع كل الخطوات!"
+            "• تلجرام الرسمي لا يطلب كود الدخول عبر موقع خارجي أبداً."
         )
     return (
-        "🛡️ لحماية حسابك في تلجرام:\n"
-        "• فعّل <b>التحقق بخطوتين (2FA)</b> مع إيميل استرداد.\n"
-        "• راقب <b>الأجهزة النشطة</b> أسبوعياً.\n"
-        "• لا تضغط روابط مجهولة ولا تشارك كود الدخول أبداً.\n"
-        "يمكنك سؤالي عن: <i>فك قيد SpamBot، تأمين الحساب، كشف الروابط المزيّفة، أو جلسات الأجهزة.</i>"
+        "🛡️ لحماية حسابك في تلجرام: فعّل <b>2FA</b> مع إيميل استرداد، "
+        "أخفِ رقم هاتفك، وراقب <b>الأجهزة النشطة</b> أسبوعياً."
     )
 
 
 async def ask_security_ai(question: str) -> str:
-    """يجيب عن أسئلة الحماية فقط عبر Gemini API، مع بديل محلي فوري عند الغياب."""
     cleaned = " ".join(question.strip().split())[:500]
     if not cleaned:
         return "اكتب سؤالك عن حماية حساب تلجرام أو فك قيد @SpamBot."
-
-    # فلتر محلي سريع لمنع استهلاك الـ API في أسئلة خارج التخصص
     if not is_security_related(cleaned):
         return (
             "🛡️ أنا مساعد أمني مخصص فقط لحماية حسابات تلجرام، فك قيود @SpamBot، "
             "والخصوصية الرقمية."
         )
-
     if not GEMINI_API_KEY:
         return offline_security_answer(cleaned)
 
@@ -291,12 +260,9 @@ async def ask_security_ai(question: str) -> str:
         "generationConfig": {"temperature": 0.35, "maxOutputTokens": 350},
     }
     try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=15)
-        ) as http:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
             async with http.post(url, json=payload) as resp:
                 if resp.status != 200:
-                    logger.warning("Gemini API returned status %s", resp.status)
                     return offline_security_answer(cleaned)
                 data = await resp.json()
                 candidates = data.get("candidates") or []
@@ -304,11 +270,8 @@ async def ask_security_ai(question: str) -> str:
                     return offline_security_answer(cleaned)
                 parts = (candidates[0].get("content") or {}).get("parts") or []
                 text = "".join(p.get("text", "") for p in parts).strip()
-                if not text:
-                    return offline_security_answer(cleaned)
-                return html.escape(text[:1500])
-    except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError) as err:
-        logger.warning("AI call failed, falling back offline: %s", err)
+                return html.escape(text[:1500]) if text else offline_security_answer(cleaned)
+    except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError):
         return offline_security_answer(cleaned)
 
 
@@ -330,6 +293,9 @@ class GroupConfig:
     anti_flood: bool = True
     anti_link: bool = True
     welcome_enabled: bool = True
+    lock_mode: bool = False
+    expire_hours: int = 0  # 0 = دائم
+    log_chat_id: int = 0
     max_msgs: int = FLOOD_MAX_MESSAGES
     window_sec: float = FLOOD_WINDOW_SECONDS
 
@@ -341,6 +307,7 @@ class VerifySession:
     step: Literal["captcha", "forward"]
     captcha_answer: int
     expires_at: float
+    group_prompt_msg_id: int | None = None
 
 
 @dataclass
@@ -356,7 +323,7 @@ class VerifiedProof:
 
 
 # ---------------------------------------------------------------------------
-# قاعدة البيانات (SQLite)
+# قاعدة البيانات (SQLite) مع ترحيل تلقائي
 # ---------------------------------------------------------------------------
 
 class Database:
@@ -378,6 +345,9 @@ class Database:
                     anti_flood      INTEGER NOT NULL DEFAULT 1,
                     anti_link       INTEGER NOT NULL DEFAULT 1,
                     welcome_enabled INTEGER NOT NULL DEFAULT 1,
+                    lock_mode       INTEGER NOT NULL DEFAULT 0,
+                    expire_hours    INTEGER NOT NULL DEFAULT 0,
+                    log_chat_id     INTEGER NOT NULL DEFAULT 0,
                     max_msgs        INTEGER NOT NULL DEFAULT 5,
                     window_sec      REAL NOT NULL DEFAULT 4.0
                 );
@@ -387,9 +357,25 @@ class Database:
                     user_id     INTEGER NOT NULL,
                     full_name   TEXT NOT NULL DEFAULT '',
                     promoted_at INTEGER NOT NULL,
+                    expires_at  INTEGER NOT NULL DEFAULT 0,
                     approved_by INTEGER NOT NULL DEFAULT 0,
                     warnings    INTEGER NOT NULL DEFAULT 0,
+                    msg_count   INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (chat_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS pending_prompts (
+                    chat_id    INTEGER NOT NULL,
+                    user_id    INTEGER NOT NULL,
+                    message_id INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS banned_words (
+                    chat_id INTEGER NOT NULL,
+                    word    TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, word)
                 );
 
                 CREATE TABLE IF NOT EXISTS blacklist (
@@ -434,7 +420,12 @@ class Database:
             )
             self._ensure_column("groups", "title", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column("groups", "welcome_enabled", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column("groups", "lock_mode", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("groups", "expire_hours", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("groups", "log_chat_id", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("promoted_users", "warnings", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("promoted_users", "expires_at", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("promoted_users", "msg_count", "INTEGER NOT NULL DEFAULT 0")
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         cols = {
@@ -476,6 +467,9 @@ class Database:
             anti_flood=bool(row["anti_flood"]),
             anti_link=bool(row["anti_link"]),
             welcome_enabled=bool(row["welcome_enabled"]),
+            lock_mode=bool(row["lock_mode"]),
+            expire_hours=int(row["expire_hours"]),
+            log_chat_id=int(row["log_chat_id"]),
             max_msgs=int(row["max_msgs"]),
             window_sec=float(row["window_sec"]),
         )
@@ -487,7 +481,7 @@ class Database:
         ).fetchall()
 
     def update_group_flag(self, chat_id: int, field: str, value: str | int) -> None:
-        allowed = {"mode", "anti_flood", "anti_link", "welcome_enabled"}
+        allowed = {"mode", "anti_flood", "anti_link", "welcome_enabled", "lock_mode", "expire_hours", "log_chat_id"}
         if field not in allowed:
             raise ValueError(f"Unsupported field: {field}")
         self.get_group(chat_id)
@@ -496,23 +490,94 @@ class Database:
                 f"UPDATE groups SET {field} = ? WHERE chat_id = ?", (value, chat_id)
             )
 
-    def add_promoted(
-        self, chat_id: int, user_id: int, full_name: str, approved_by: int
-    ) -> None:
+    def set_pending_prompt(self, chat_id: int, user_id: int, message_id: int) -> None:
         with self.conn:
             self.conn.execute(
                 """
-                INSERT INTO promoted_users (chat_id, user_id, full_name, promoted_at, approved_by, warnings)
-                VALUES (?, ?, ?, ?, ?, 0)
+                INSERT INTO pending_prompts (chat_id, user_id, message_id, created_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                    message_id = excluded.message_id,
+                    created_at = excluded.created_at
+                """,
+                (chat_id, user_id, message_id, int(time.time())),
+            )
+
+    def pop_pending_prompt(self, chat_id: int, user_id: int) -> int | None:
+        row = self.conn.execute(
+            "SELECT message_id FROM pending_prompts WHERE chat_id = ? AND user_id = ?",
+            (chat_id, user_id),
+        ).fetchone()
+        if not row:
+            return None
+        with self.conn:
+            self.conn.execute(
+                "DELETE FROM pending_prompts WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
+        return int(row["message_id"])
+
+    def add_banned_word(self, chat_id: int, word: str) -> None:
+        clean = word.strip().lower()[:60]
+        if not clean:
+            return
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO banned_words (chat_id, word) VALUES (?, ?)",
+                (chat_id, clean),
+            )
+
+    def remove_banned_word(self, chat_id: int, word: str) -> bool:
+        with self.conn:
+            cur = self.conn.execute(
+                "DELETE FROM banned_words WHERE chat_id = ? AND word = ?",
+                (chat_id, word.strip().lower()),
+            )
+        return cur.rowcount > 0
+
+    def list_banned_words(self, chat_id: int) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT word FROM banned_words WHERE chat_id = ? ORDER BY word",
+            (chat_id,),
+        ).fetchall()
+        return [str(r["word"]) for r in rows]
+
+    def add_promoted(
+        self, chat_id: int, user_id: int, full_name: str, approved_by: int, expire_hours: int
+    ) -> None:
+        now_ts = int(time.time())
+        expires_at = (now_ts + expire_hours * 3600) if expire_hours > 0 else 0
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO promoted_users (chat_id, user_id, full_name, promoted_at, expires_at, approved_by, warnings, msg_count)
+                VALUES (?, ?, ?, ?, ?, ?, 0, 0)
                 ON CONFLICT(chat_id, user_id) DO UPDATE SET
                     full_name = excluded.full_name,
                     promoted_at = excluded.promoted_at,
+                    expires_at = excluded.expires_at,
                     approved_by = excluded.approved_by,
-                    warnings = 0
+                    warnings = 0,
+                    msg_count = 0
                 """,
-                (chat_id, user_id, full_name[:120], int(time.time()), approved_by),
+                (chat_id, user_id, full_name[:120], now_ts, expires_at, approved_by),
             )
             self._inc_stat(chat_id, "total_promoted")
+
+    def get_expired_promotions(self, now_ts: int) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT chat_id, user_id, full_name FROM promoted_users "
+            "WHERE expires_at > 0 AND expires_at <= ?",
+            (now_ts,),
+        ).fetchall()
+
+    def increment_msg_count(self, chat_id: int, user_id: int) -> None:
+        with self.conn:
+            self.conn.execute(
+                "UPDATE promoted_users SET msg_count = msg_count + 1 "
+                "WHERE chat_id = ? AND user_id = ?",
+                (chat_id, user_id),
+            )
 
     def remove_promoted(self, chat_id: int, user_id: int, count_demote: bool = True) -> None:
         with self.conn:
@@ -547,8 +612,8 @@ class Database:
 
     def list_promoted(self, chat_id: int, limit: int = 30) -> list[sqlite3.Row]:
         return self.conn.execute(
-            "SELECT user_id, full_name, promoted_at, warnings FROM promoted_users "
-            "WHERE chat_id = ? ORDER BY promoted_at DESC LIMIT ?",
+            "SELECT user_id, full_name, promoted_at, expires_at, warnings, msg_count "
+            "FROM promoted_users WHERE chat_id = ? ORDER BY promoted_at DESC LIMIT ?",
             (chat_id, limit),
         ).fetchall()
 
@@ -563,10 +628,15 @@ class Database:
         banned_cnt = self.conn.execute(
             "SELECT COUNT(*) AS c FROM blacklist WHERE user_id = ?", (user_id,)
         ).fetchone()["c"]
+        msg_sum = self.conn.execute(
+            "SELECT COALESCE(SUM(msg_count), 0) AS m FROM promoted_users WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()["m"]
         return {
             "promoted_groups": int(promoted_cnt),
             "warnings": int(warnings_sum),
             "blacklisted_groups": int(banned_cnt),
+            "clean_messages": int(msg_sum),
         }
 
     def toggle_checklist_item(self, user_id: int, item_key: str) -> bool:
@@ -724,6 +794,16 @@ def has_disallowed_link(message: Message) -> bool:
     )
 
 
+def find_banned_word(text: str, words: list[str]) -> str | None:
+    if not text or not words:
+        return None
+    low = text.lower()
+    for w in words:
+        if w in low:
+            return w
+    return None
+
+
 def safe_name(name: str) -> str:
     return html.escape(name or "عضو")
 
@@ -742,6 +822,18 @@ def fmt_time_ago(ts: int) -> str:
     if diff < 86400:
         return f"منذ {diff // 3600}س"
     return f"منذ {diff // 86400}ي"
+
+
+def fmt_expire_label(hours: int) -> str:
+    if hours <= 0:
+        return "دائم ♾️"
+    if hours == 24:
+        return "24 ساعة"
+    if hours == 72:
+        return "3 أيام"
+    if hours == 168:
+        return "7 أيام"
+    return f"{hours}س"
 
 
 def make_captcha() -> tuple[str, int, InlineKeyboardMarkup]:
@@ -764,10 +856,11 @@ def make_captcha() -> tuple[str, int, InlineKeyboardMarkup]:
 
 
 # ---------------------------------------------------------------------------
-# الحالة المؤقتة
+# الحالة المؤقتة في الذاكرة
 # ---------------------------------------------------------------------------
 
 sessions: dict[int, VerifySession] = {}
+pending_retry: dict[int, tuple[int, int | None]] = {}  # user_id -> (chat_id, msg_id)
 ai_chat_users: set[int] = set()
 ai_cooldown: dict[int, float] = {}
 verified_proofs: dict[tuple[int, int], VerifiedProof] = {}
@@ -784,12 +877,38 @@ def get_db() -> Database:
     return db
 
 
+async def cleanup_group_prompt(
+    bot: Bot, chat_id: int, user_id: int, fallback_msg_id: int | None = None
+) -> None:
+    """يحذف رسالة الترحيب/التحقق الخاصة بالعضو من المجموعة تلقائياً."""
+    msg_id = get_db().pop_pending_prompt(chat_id, user_id) or fallback_msg_id
+    if not msg_id:
+        return
+    try:
+        await bot.delete_message(chat_id=chat_id, message_id=msg_id)
+    except TelegramAPIError:
+        pass
+
+
+async def send_log_to_channel(bot: Bot, chat_id: int, text: str) -> None:
+    cfg = get_db().get_group(chat_id)
+    if not cfg.log_chat_id:
+        return
+    try:
+        await bot.send_message(
+            cfg.log_chat_id,
+            f"🛡️ <b>[{safe_name(cfg.title or str(chat_id))}]</b>\n{text}",
+        )
+    except TelegramAPIError as err:
+        logger.warning("Failed sending to log chat %s: %s", cfg.log_chat_id, err)
+
+
 # ---------------------------------------------------------------------------
 # القوائم والأزرار الملوّنة
 # ---------------------------------------------------------------------------
 
 def build_home_caption(user_name: str) -> str:
-    ai_badge = "مفعّل بـ Gemini" if GEMINI_API_KEY else "الوضع الذكي المدمج"
+    ai_badge = "Gemini AI" if GEMINI_API_KEY else "الوضع الذكي المدمج"
     return (
         f"🛡️ <b>مرحباً {safe_name(user_name)} في {safe_name(BOT_NAME)}!</b>\n\n"
         "حارس مجموعتك ومستشارك الشخصي لـ <b>حماية حساب تلجرام</b> و<b>التحقق التلقائي من @SpamBot</b>.\n\n"
@@ -805,12 +924,8 @@ def build_home_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                btn("🚀 ابدأ التحقق التلقائي الآن", style="success", callback_data="home:pick_group"),
-            ],
-            [
-                btn("🤖 مساعد الحماية الذكي (AI)", style="primary", callback_data="home:ai"),
-            ],
+            [btn("🚀 ابدأ التحقق التلقائي الآن", style="success", callback_data="home:pick_group")],
+            [btn("🤖 مساعد الحماية الذكي (AI)", style="primary", callback_data="home:ai")],
             [
                 btn("🔐 فحص أمان حسابي", style="primary", callback_data="home:checklist"),
                 btn("📝 نموذج فك القيد", style="primary", callback_data="home:appeal"),
@@ -833,24 +948,21 @@ def build_checklist_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     done = sum(1 for key, _ in SECURITY_CHECKLIST_ITEMS if key in checked)
     pct = int((done / total) * 100) if total else 0
     level = "ممتاز 🔥" if pct >= 85 else ("جيد 👍" if pct >= 50 else "يحتاج تحسين ⚠️")
-
     text = (
         "🔐 <b>فحص أمان حسابك في تلجرام</b>\n\n"
         f"• التقييم الحالي: <b>{done}/{total} ({pct}%) — {level}</b>\n\n"
         "اضغط على كل خطوة بعد تنفيذها لتحديث نقاط أمان حسابك:"
     )
-    rows: list[list[InlineKeyboardButton]] = []
-    for key, label in SECURITY_CHECKLIST_ITEMS:
-        is_on = key in checked
-        rows.append(
-            [
-                btn(
-                    f"{'✅' if is_on else '⬜'} {label}",
-                    style="success" if is_on else "primary",
-                    callback_data=f"chk:{key}",
-                )
-            ]
-        )
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            btn(
+                f"{'✅' if key in checked else '⬜'} {label}",
+                style="success" if key in checked else "primary",
+                callback_data=f"chk:{key}",
+            )
+        ]
+        for key, label in SECURITY_CHECKLIST_ITEMS
+    ]
     rows.append([btn("⬅️ رجوع للرئيسية", style="primary", callback_data="home:back")])
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -858,15 +970,20 @@ def build_checklist_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
 def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     cfg = get_db().get_group(chat_id)
     stats = get_db().get_stats(chat_id)
+    words_cnt = len(get_db().list_banned_words(chat_id))
     mode_txt = "⚡ تلقائي بعد الدليل" if cfg.mode == "auto" else "🛡️ بموافقة أدمن"
+    log_txt = f"مضبوط ({cfg.log_chat_id})" if cfg.log_chat_id else "غير مضبوط"
 
     text = (
         f"⚙️ <b>لوحة تحكم {safe_name(BOT_NAME)}</b>\n"
         f"• المجموعة: <b>{safe_name(cfg.title or str(chat_id))}</b>\n\n"
         f"• وضع القبول: <b>{mode_txt}</b>\n"
-        f"• ترحيب الأعضاء الجدد: <b>{'✅ مفعّل' if cfg.welcome_enabled else '⏸️ متوقف'}</b>\n"
-        f"• منع الروابط والتصيد: <b>{'✅ مفعّل' if cfg.anti_link else '⏸️ متوقف'}</b>\n"
-        f"• منع التكرار (Flood): <b>{'✅ مفعّل' if cfg.anti_flood else '⏸️ متوقف'}</b>\n"
+        f"• مدة اللقب التلقائية: <b>{fmt_expire_label(cfg.expire_hours)}</b>\n"
+        f"• وضع الطوارئ (قفل اللقب): <b>{'🔒 مقفول' if cfg.lock_mode else '🔓 مفتوح'}</b>\n"
+        f"• الترحيب: <b>{'✅' if cfg.welcome_enabled else '⏸️'}</b> | "
+        f"الروابط: <b>{'✅' if cfg.anti_link else '⏸️'}</b> | "
+        f"التكرار: <b>{'✅' if cfg.anti_flood else '⏸️'}</b>\n"
+        f"• كلمات ممنوعة: <b>{words_cnt}</b> | قناة السجل: <b>{log_txt}</b>\n"
         f"• المرفوعون حالياً: <b>{stats['active']}</b> | القائمة السوداء: <b>{stats['blacklisted']}</b>"
     )
 
@@ -877,6 +994,18 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
                     f"الوضع: {'تلقائي ⚡' if cfg.mode == 'auto' else 'أدمن 🛡️'}",
                     style="success" if cfg.mode == "auto" else "primary",
                     callback_data="pnl:mode",
+                ),
+                btn(
+                    f"المدة: {fmt_expire_label(cfg.expire_hours)}",
+                    style="primary",
+                    callback_data="pnl:expire",
+                ),
+            ],
+            [
+                btn(
+                    f"الطوارئ: {'🔒 مقفول' if cfg.lock_mode else '🔓 مفتوح'}",
+                    style="danger" if cfg.lock_mode else "success",
+                    callback_data="pnl:lock",
                 ),
                 btn(
                     f"الترحيب: {'✅' if cfg.welcome_enabled else '⏸️'}",
@@ -910,8 +1039,11 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
     return text, keyboard
 
 
-def build_verify_button_markup(bot_username: str, chat_id: int) -> InlineKeyboardMarkup:
-    deep_link = f"https://t.me/{bot_username}?start=verify_{chat_id}"
+def build_verify_button_markup(
+    bot_username: str, chat_id: int, group_msg_id: int | None = None
+) -> InlineKeyboardMarkup:
+    suffix = f"{chat_id}_{group_msg_id}" if group_msg_id else str(chat_id)
+    deep_link = f"https://t.me/{bot_username}?start=verify_{suffix}"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -944,7 +1076,6 @@ async def check_bot_permissions(bot: Bot, chat_id: int) -> list[str]:
         member = await bot.get_chat_member(chat_id, me.id)
     except TelegramAPIError:
         return ["تعذر قراءة صلاحيات البوت في المجموعة"]
-
     if member.status != ChatMemberStatus.ADMINISTRATOR:
         return ["يجب رفع البوت كمشرف (Admin) أولاً"]
     if not getattr(member, "can_promote_members", False):
@@ -986,21 +1117,21 @@ async def promote_with_banned_title(
             can_manage_topics=False,
         )
         await bot.set_chat_administrator_custom_title(
-            chat_id=chat_id,
-            user_id=user_id,
-            custom_title=CUSTOM_TITLE,
+            chat_id=chat_id, user_id=user_id, custom_title=CUSTOM_TITLE
         )
     except TelegramBadRequest as err:
         logger.warning("Failed to promote %s in %s: %s", user_id, chat_id, err)
         return False, "تعذر الرفع. تأكد أن البوت مشرف وله صلاحية «إضافة مشرفين جدد»."
-    except TelegramForbiddenError as err:
-        logger.warning("Forbidden promoting %s in %s: %s", user_id, chat_id, err)
+    except TelegramForbiddenError:
         return False, "تم طرد البوت أو سُحبت منه الصلاحيات."
 
-    get_db().add_promoted(chat_id, user_id, full_name, approved_by)
+    cfg = get_db().get_group(chat_id)
+    get_db().add_promoted(chat_id, user_id, full_name, approved_by, cfg.expire_hours)
     who = "تلقائي" if approved_by == 0 else f"بواسطة مشرف ({approved_by})"
-    get_db().log_event(chat_id, user_id, "رفع لقب", f"{full_name} ({who})")
-    return True, f"تم التحقق بنجاح ورفعك بلقب «{CUSTOM_TITLE}» (بدون صلاحيات خطيرة)!"
+    detail = f"{full_name} ({who} | {fmt_expire_label(cfg.expire_hours)})"
+    get_db().log_event(chat_id, user_id, "رفع لقب", detail)
+    await send_log_to_channel(bot, chat_id, f"✅ رفع <b>{safe_name(full_name)}</b> — {who}")
+    return True, f"تم التحقق بنجاح ورفعك بلقب «{CUSTOM_TITLE}» ({fmt_expire_label(cfg.expire_hours)})!"
 
 
 async def demote_from_title(
@@ -1024,27 +1155,25 @@ async def demote_from_title(
             can_pin_messages=False,
             can_manage_topics=False,
         )
-    except TelegramAPIError as err:
-        logger.warning("Failed to demote %s in %s: %s", user_id, chat_id, err)
+    except TelegramAPIError:
         return False
     get_db().remove_promoted(chat_id, user_id, count_demote=True)
     get_db().log_event(chat_id, user_id, "تنزيل لقب", reason)
+    await send_log_to_channel(bot, chat_id, f"⬇️ تنزيل <code>{user_id}</code> — {safe_name(reason)}")
     return True
 
 
-async def punish_spammer(
-    bot: Bot, message: Message, user_id: int, reason: str
-) -> None:
+async def punish_spammer(bot: Bot, message: Message, user_id: int, reason: str) -> None:
     chat_id = message.chat.id
     try:
         await message.delete()
     except TelegramAPIError:
         pass
-
     await demote_from_title(bot, chat_id, user_id, reason=reason)
     get_db().add_blacklist(chat_id, user_id, reason)
     get_db().inc_stat(chat_id, "total_spam")
     get_db().log_event(chat_id, user_id, "حظر سبام", reason)
+    await send_log_to_channel(bot, chat_id, f"🚫 حظر سبام <code>{user_id}</code> — {safe_name(reason)}")
 
     until = datetime.now(timezone.utc) + timedelta(hours=MUTE_ON_SPAM_HOURS)
     try:
@@ -1061,8 +1190,7 @@ async def punish_spammer(
     try:
         await bot.send_message(
             chat_id,
-            f"🚫 تم تنزيل <b>{name}</b> من لقب «{CUSTOM_TITLE}» "
-            f"وتقييده {MUTE_ON_SPAM_HOURS} ساعة.\nالسبب: {reason}",
+            f"🚫 تم تنزيل <b>{name}</b> من لقب «{CUSTOM_TITLE}» وتقييده {MUTE_ON_SPAM_HOURS} ساعة.\nالسبب: {safe_name(reason)}",
         )
     except TelegramAPIError:
         pass
@@ -1073,10 +1201,11 @@ async def start_verification_session(
     bot: Bot,
     user_id: int,
     chat_id: int,
+    group_prompt_msg_id: int | None = None,
+    bypass_cooldown: bool = False,
 ) -> None:
     ai_chat_users.discard(user_id)
     now = time.time()
-    last_req = request_cooldown.get((chat_id, user_id), 0.0)
     target_msg = (
         message_or_cb.message
         if isinstance(message_or_cb, CallbackQuery)
@@ -1099,17 +1228,23 @@ async def start_verification_session(
                 pass
         await target_msg.answer(text=text, reply_markup=reply_markup)
 
-    if now - last_req < COOLDOWN_SECONDS:
-        wait = int(COOLDOWN_SECONDS - (now - last_req))
-        await reply(f"⏳ يرجى الانتظار <b>{wait} ثانية</b> قبل إعادة المحاولة.")
-        return
+    if not bypass_cooldown:
+        last_req = request_cooldown.get((chat_id, user_id), 0.0)
+        if now - last_req < COOLDOWN_SECONDS:
+            wait = int(COOLDOWN_SECONDS - (now - last_req))
+            await reply(f"⏳ يرجى الانتظار <b>{wait} ثانية</b> قبل إعادة المحاولة.")
+            return
     request_cooldown[(chat_id, user_id)] = now
 
     if get_db().is_blacklisted(chat_id, user_id):
+        await cleanup_group_prompt(bot, chat_id, user_id, group_prompt_msg_id)
+        pending_retry.pop(user_id, None)
         await reply("🚫 لا يمكنك طلب اللقب في هذه المجموعة لأنك في القائمة السوداء.")
         return
 
     if get_db().is_promoted(chat_id, user_id):
+        await cleanup_group_prompt(bot, chat_id, user_id, group_prompt_msg_id)
+        pending_retry.pop(user_id, None)
         await reply(f"✅ لديك بالفعل لقب «{CUSTOM_TITLE}» في هذه المجموعة!")
         return
 
@@ -1123,6 +1258,7 @@ async def start_verification_session(
         await reply("⚠️ يجب أن تكون عضواً داخل المجموعة أولاً ثم أعد المحاولة.")
         return
     if member.status in {ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}:
+        await cleanup_group_prompt(bot, chat_id, user_id, group_prompt_msg_id)
         await reply("🛡️ أنت مشرف بالفعل في هذه المجموعة.")
         return
 
@@ -1133,7 +1269,9 @@ async def start_verification_session(
         step="captcha",
         captcha_answer=answer,
         expires_at=now + SESSION_TTL_SECONDS,
+        group_prompt_msg_id=group_prompt_msg_id,
     )
+    pending_retry.pop(user_id, None)
     cfg = get_db().get_group(chat_id)
     grp_label = safe_name(cfg.title or str(chat_id))
     await reply(
@@ -1144,7 +1282,7 @@ async def start_verification_session(
 
 
 # ---------------------------------------------------------------------------
-# الترحيب بكل عضو جديد في المجموعة
+# الترحيب بالأعضاء الجدد
 # ---------------------------------------------------------------------------
 
 @router.message(
@@ -1170,13 +1308,14 @@ async def on_new_members(message: Message) -> None:
             ]
         )
         mention = f'<a href="tg://user?id={member.id}">{safe_name(member.full_name)}</a>'
-        await message.answer(
+        sent = await message.answer(
             f"أهلاً {mention} 👋\n\n"
             "هل حسابك <b>محظور / مقيّد من تلجرام (SpamBot)</b>؟\n"
-            "• اضغط <b>الأحمر</b> إذا محظور للتحقق التلقائي في الخاص.\n"
+            "• اضغط <b>الأحمر</b> للتحقق التلقائي في الخاص.\n"
             "• اضغط <b>الأخضر</b> إذا لا، وسنحذف الرسالة فوراً.",
             reply_markup=keyboard,
         )
+        get_db().set_pending_prompt(message.chat.id, member.id, sent.message_id)
 
 
 @router.callback_query(F.data.startswith(("wyes:", "wno:")))
@@ -1200,27 +1339,24 @@ async def on_welcome_choice(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     chat_id = callback.message.chat.id
+    msg_id = callback.message.message_id
     if action == "wno":
         await callback.answer("مرحباً بك معنا!")
-        try:
-            await callback.message.delete()
-        except TelegramAPIError:
-            pass
+        await cleanup_group_prompt(bot, chat_id, target_id, msg_id)
         return
 
     await callback.answer("افتح الخاص وسيتم التحقق ورفعك تلقائياً!")
     if get_db().is_blacklisted(chat_id, target_id):
-        await callback.message.edit_text(
-            "🚫 لا يمكنك طلب اللقب في هذه المجموعة لأنك في القائمة السوداء."
-        )
+        await cleanup_group_prompt(bot, chat_id, target_id, msg_id)
         return
 
+    get_db().set_pending_prompt(chat_id, target_id, msg_id)
     me = await bot.get_me()
-    markup = build_verify_button_markup(me.username or "", chat_id)
+    markup = build_verify_button_markup(me.username or "", chat_id, msg_id)
     mention = f'<a href="tg://user?id={target_id}">{safe_name(callback.from_user.full_name)}</a>'
     await callback.message.edit_text(
         f"⚡ {mention}، اضغط الزر بالأسفل لفتح خاص <b>{safe_name(BOT_NAME)}</b>.\n"
-        f"سيتحقق البوت من دليلك الرسمي (<b>@SpamBot</b>) ويرفعك <b>تلقائياً</b> بلقب «{CUSTOM_TITLE}»!",
+        f"بعد التحقق من <b>@SpamBot</b> ستحذف هذه الرسالة تلقائياً وتُرفع بلقب «{CUSTOM_TITLE}»!",
         reply_markup=markup,
     )
 
@@ -1236,18 +1372,13 @@ async def on_welcome_choice(callback: CallbackQuery, bot: Bot) -> None:
 async def cmd_panel(message: Message, bot: Bot) -> None:
     if message.chat.title:
         get_db().upsert_group_title(message.chat.id, message.chat.title)
-    if not message.from_user or not await is_group_admin(
-        bot, message.chat.id, message.from_user.id
-    ):
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
         await message.reply("هذا الأمر مخصص لمشرفي المجموعة فقط.")
         return
-
     missing = await check_bot_permissions(bot, message.chat.id)
     if missing:
-        items = "\n".join(f"• {m}" for m in missing)
-        await message.reply(f"⚠️ يرجى منح البوت الصلاحيات التالية أولاً:\n{items}")
+        await message.reply("⚠️ يرجى منح البوت الصلاحيات التالية أولاً:\n" + "\n".join(f"• {m}" for m in missing))
         return
-
     text, keyboard = build_panel_view(message.chat.id)
     await message.answer(text, reply_markup=keyboard)
 
@@ -1281,9 +1412,17 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
     if action == "mode":
         get_db().update_group_flag(chat_id, "mode", "approval" if cfg.mode == "auto" else "auto")
         await callback.answer("تم تحديث وضع القبول.")
+    elif action == "expire":
+        idx = EXPIRE_OPTIONS_HOURS.index(cfg.expire_hours) if cfg.expire_hours in EXPIRE_OPTIONS_HOURS else 0
+        nxt = EXPIRE_OPTIONS_HOURS[(idx + 1) % len(EXPIRE_OPTIONS_HOURS)]
+        get_db().update_group_flag(chat_id, "expire_hours", nxt)
+        await callback.answer(f"المدة الجديدة: {fmt_expire_label(nxt)}")
+    elif action == "lock":
+        get_db().update_group_flag(chat_id, "lock_mode", 0 if cfg.lock_mode else 1)
+        await callback.answer("تم تحديث وضع الطوارئ.")
     elif action == "welcome":
         get_db().update_group_flag(chat_id, "welcome_enabled", 0 if cfg.welcome_enabled else 1)
-        await callback.answer("تم تحديث الترحيب التلقائي.")
+        await callback.answer("تم تحديث الترحيب.")
     elif action == "antilink":
         get_db().update_group_flag(chat_id, "anti_link", 0 if cfg.anti_link else 1)
         await callback.answer("تم تحديث منع الروابط.")
@@ -1296,7 +1435,7 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
             chat_id,
             f"🛡️ <b>نظام التحقق والرفع التلقائي — {safe_name(BOT_NAME)}</b>\n\n"
             f"إذا كان حسابك مقيّداً من <b>@SpamBot</b>، اضغط الزر الأخضر بالأسفل.\n"
-            f"البوت يتحقق من الدليل ويرفعك <b>تلقائياً</b> بلقب «{CUSTOM_TITLE}» بدون انتظار مشرفين!",
+            f"البوت يتحقق من الدليل ويرفعك <b>تلقائياً</b> بلقب «{CUSTOM_TITLE}»!",
             reply_markup=build_verify_button_markup(me.username or "", chat_id),
         )
         await callback.answer("تم نشر زر التحقق في المجموعة.")
@@ -1321,11 +1460,10 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
         if not logs:
             txt = "📜 <b>سجل العمليات:</b> لا توجد عمليات مسجلة بعد."
         else:
-            lines = [
+            txt = "📜 <b>آخر 10 عمليات:</b>\n\n" + "\n".join(
                 f"• <b>{safe_name(r['action'])}</b> — {safe_name(r['detail'])} ({fmt_time_ago(int(r['created_at']))})"
                 for r in logs
-            ]
-            txt = "📜 <b>آخر 10 عمليات:</b>\n\n" + "\n".join(lines)
+            )
         await callback.message.edit_text(txt, reply_markup=back_kb)
         return
     elif action == "list":
@@ -1340,23 +1478,12 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
                 uid = int(r["user_id"])
                 nm = safe_name(r["full_name"] or str(uid))
                 warns = int(r["warnings"])
-                lines.append(
-                    f"• <a href=\"tg://user?id={uid}\">{nm}</a> (إنذارات: {warns}/{MAX_LINK_WARNINGS})"
-                )
-                buttons.append(
-                    [
-                        btn(
-                            f"⬇️ تنزيل {(r['full_name'] or str(uid))[:18]}",
-                            style="danger",
-                            callback_data=f"dem:{chat_id}:{uid}",
-                        )
-                    ]
-                )
+                msgs = int(r["msg_count"])
+                lines.append(f"• <a href=\"tg://user?id={uid}\">{nm}</a> — رسائل: {msgs} | إنذارات: {warns}/{MAX_LINK_WARNINGS}")
+                buttons.append([btn(f"⬇️ تنزيل {(r['full_name'] or str(uid))[:18]}", style="danger", callback_data=f"dem:{chat_id}:{uid}")])
             txt = f"📋 <b>المرفوعون بلقب «{CUSTOM_TITLE}» ({len(rows)}):</b>\n" + "\n".join(lines)
         buttons.append([btn("⬅️ رجوع للوحة", style="primary", callback_data="pnl:back")])
-        await callback.message.edit_text(
-            txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
-        )
+        await callback.message.edit_text(txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
         return
     elif action == "back":
         await callback.answer()
@@ -1379,9 +1506,7 @@ async def on_quick_demote(callback: CallbackQuery, bot: Bot) -> None:
     if not await is_group_admin(bot, chat_id, callback.from_user.id):
         await callback.answer("هذا الزر للمشرفين فقط.", show_alert=True)
         return
-    ok = await demote_from_title(
-        bot, chat_id, target_id, reason=f"تنزيل بواسطة {callback.from_user.full_name}"
-    )
+    ok = await demote_from_title(bot, chat_id, target_id, reason=f"تنزيل بواسطة {callback.from_user.full_name}")
     await callback.answer("✅ تم تنزيل العضو." if ok else "⚠️ تعذر التنزيل.", show_alert=True)
     if callback.message:
         text, keyboard = build_panel_view(chat_id)
@@ -1391,32 +1516,79 @@ async def on_quick_demote(callback: CallbackQuery, bot: Bot) -> None:
             pass
 
 
+@router.message(Command("addword"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_addword(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    word = (command.args or "").strip()
+    if not word:
+        await message.reply("اكتب الكلمة بعد الأمر: <code>/addword كلمة</code>")
+        return
+    get_db().add_banned_word(message.chat.id, word)
+    await message.reply(f"✅ تمت إضافة الكلمة <code>{safe_name(word)}</code> لقائمة المنع.")
+
+
+@router.message(Command("delword"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_delword(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    word = (command.args or "").strip()
+    if not word:
+        await message.reply("اكتب الكلمة بعد الأمر: <code>/delword كلمة</code>")
+        return
+    ok = get_db().remove_banned_word(message.chat.id, word)
+    await message.reply("✅ تم حذف الكلمة." if ok else "الكلمة غير موجودة.")
+
+
+@router.message(Command("words"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_words(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    words = get_db().list_banned_words(message.chat.id)
+    if not words:
+        await message.reply("قائمة الكلمات الممنوعة فارغة.")
+        return
+    await message.reply("🚫 <b>الكلمات الممنوعة:</b>\n" + "\n".join(f"• <code>{safe_name(w)}</code>" for w in words))
+
+
+@router.message(Command("setlog"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_setlog(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    raw = (command.args or "").strip()
+    try:
+        log_id = int(raw)
+    except ValueError:
+        await message.reply("استعمل: <code>/setlog -100XXXXXXXXXX</code> (تأكد أن البوت مشرف في قناة السجل).")
+        return
+    get_db().update_group_flag(message.chat.id, "log_chat_id", log_id)
+    await message.reply(f"✅ تم ضبط قناة/مجموعة السجل إلى <code>{log_id}</code>.")
+
+
+@router.message(Command("clearlog"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_clearlog(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    get_db().update_group_flag(message.chat.id, "log_chat_id", 0)
+    await message.reply("✅ تم إيقاف إرسال السجل لقناة خارجية.")
+
+
 @router.message(Command("untitle"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def cmd_untitle(message: Message, bot: Bot) -> None:
-    if not message.from_user or not await is_group_admin(
-        bot, message.chat.id, message.from_user.id
-    ):
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
         await message.reply("هذا الأمر مخصص لمشرفي المجموعة فقط.")
         return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
         await message.reply("يرجى الرد على رسالة العضو بأمر /untitle.")
         return
-    ok = await demote_from_title(
-        bot, message.chat.id, target.id, reason=f"تنزيل بواسطة {message.from_user.full_name}"
-    )
-    if ok:
-        await message.reply(f"✅ تم تنزيل <b>{safe_name(target.full_name)}</b> من لقب «{CUSTOM_TITLE}».")
-    else:
-        await message.reply("⚠️ تعذر التنزيل (قد لا يكون البوت هو من رفعه).")
+    ok = await demote_from_title(bot, message.chat.id, target.id, reason=f"تنزيل بواسطة {message.from_user.full_name}")
+    await message.reply(f"✅ تم تنزيل <b>{safe_name(target.full_name)}</b>." if ok else "⚠️ تعذر التنزيل.")
 
 
 @router.message(Command("banreq"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def cmd_banreq(message: Message, bot: Bot) -> None:
-    if not message.from_user or not await is_group_admin(
-        bot, message.chat.id, message.from_user.id
-    ):
-        await message.reply("هذا الأمر مخصص لمشرفي المجموعة فقط.")
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
         return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
@@ -1424,28 +1596,19 @@ async def cmd_banreq(message: Message, bot: Bot) -> None:
         return
     await demote_from_title(bot, message.chat.id, target.id, reason="حظر من طلب اللقب")
     get_db().add_blacklist(message.chat.id, target.id, "حظر يدوي من الأدمن")
-    get_db().log_event(message.chat.id, target.id, "قائمة سوداء", f"بواسطة {message.from_user.full_name}")
-    await message.reply(
-        f"🚫 تم منع <b>{safe_name(target.full_name)}</b> من طلب لقب «{CUSTOM_TITLE}» مجدداً."
-    )
+    await message.reply(f"🚫 تم منع <b>{safe_name(target.full_name)}</b> من طلب لقب «{CUSTOM_TITLE}».")
 
 
 @router.message(Command("unbanreq"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def cmd_unbanreq(message: Message, bot: Bot) -> None:
-    if not message.from_user or not await is_group_admin(
-        bot, message.chat.id, message.from_user.id
-    ):
-        await message.reply("هذا الأمر مخصص لمشرفي المجموعة فقط.")
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
         return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
         await message.reply("يرجى الرد على رسالة العضو بأمر /unbanreq.")
         return
     removed = get_db().remove_blacklist(message.chat.id, target.id)
-    if removed:
-        await message.reply(f"✅ تمت إزالة <b>{safe_name(target.full_name)}</b> من القائمة السوداء.")
-    else:
-        await message.reply("هذا العضو ليس في القائمة السوداء.")
+    await message.reply(f"✅ تمت إزالة <b>{safe_name(target.full_name)}</b> من القائمة السوداء." if removed else "ليس في القائمة السوداء.")
 
 
 @router.message(Command("ai"))
@@ -1458,36 +1621,29 @@ async def cmd_ai(message: Message, command: CommandObject) -> None:
         await message.reply("⏳ انتظر ثوانٍ قليلة قبل السؤال التالي.")
         return
     ai_cooldown[user.id] = now
-
     question = (command.args or "").strip()
     if not question:
-        await message.reply(
-            "🤖 <b>مساعد الحماية الذكي</b>\n"
-            "اكتب سؤالك بعد الأمر، مثال:\n"
-            "<code>/ai كيف أفك قيد حسابي من SpamBot؟</code>\n"
-            "<code>/ai كيف أحمي حسابي من الاختراق؟</code>"
-        )
+        await message.reply("🤖 اكتب سؤالك بعد الأمر:\n<code>/ai كيف أفك قيد حسابي من SpamBot؟</code>")
         return
-    answer = await ask_security_ai(question)
-    await message.reply(answer)
+    await message.reply(await ask_security_ai(question))
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     await message.reply(
         f"<b>أوامر {safe_name(BOT_NAME)}:</b>\n"
-        "/start — القائمة الرئيسية وجميع الخدمات\n"
-        "/ai — سؤال مساعد الحماية الذكي (أمان حساب / SpamBot فقط)\n"
-        "/panel أو /setup — لوحة تحكم المشرفين داخل المجموعة\n"
-        "/untitle — (بالرد) تنزيل عضو من لقب «محظور»\n"
-        "/banreq — (بالرد) منع عضو من طلب اللقب\n"
-        "/unbanreq — (بالرد) إزالة المنع\n"
-        "/cancel — إلغاء التحقق أو وضع المحادثة مع المساعد"
+        "/start — القائمة الرئيسية\n"
+        "/ai — سؤال مساعد الحماية الذكي\n"
+        "/panel أو /setup — لوحة التحكم\n"
+        "/addword | /delword | /words — فلتر الكلمات الممنوعة\n"
+        "/setlog | /clearlog — قناة سجل العمليات\n"
+        "/untitle | /banreq | /unbanreq — إدارة المرفوعين\n"
+        "/cancel — إلغاء العملية الحالية"
     )
 
 
 # ---------------------------------------------------------------------------
-# مسار /start والقائمة التفاعلية والمساعد الذكي
+# /start (يفرّق بين بداية عادية وإعادة محاولة تحقق!)
 # ---------------------------------------------------------------------------
 
 @router.message(Command("cancel"), F.chat.type == ChatType.PRIVATE)
@@ -1497,10 +1653,8 @@ async def cmd_cancel(message: Message) -> None:
     s = sessions.pop(message.from_user.id, None)
     was_ai = message.from_user.id in ai_chat_users
     ai_chat_users.discard(message.from_user.id)
-    if s or was_ai:
-        await message.reply("تم إلغاء العملية الحالية.")
-    else:
-        await message.reply("لا توجد عملية نشطة حالياً.")
+    pending_retry.pop(message.from_user.id, None)
+    await message.reply("تم إلغاء العملية الحالية." if (s or was_ai) else "لا توجد عملية نشطة حالياً.")
 
 
 @router.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
@@ -1511,29 +1665,32 @@ async def cmd_start_dm(message: Message, command: CommandObject, bot: Bot) -> No
     ai_chat_users.discard(user.id)
 
     payload = command.args or ""
-    if payload.startswith("verify_"):
-        try:
-            chat_id = int(payload.removeprefix("verify_"))
-        except ValueError:
-            await message.reply("الرابط غير صالح.")
-            return
-        await start_verification_session(message, bot, user.id, chat_id)
+    parsed = parse_verify_payload(payload)
+    if parsed is not None:
+        chat_id, msg_id = parsed
+        await start_verification_session(message, bot, user.id, chat_id, msg_id)
         return
 
+    # ✅ التمييز الذكي: إذا جاء /start بعد فشل كابتشا أو انتهاء جلسة -> أعد المحاولة فوراً!
+    retry_ctx = pending_retry.pop(user.id, None)
+    if retry_ctx is not None:
+        chat_id, msg_id = retry_ctx
+        await start_verification_session(
+            message, bot, user.id, chat_id, msg_id, bypass_cooldown=True
+        )
+        return
+
+    # بداية عادية -> الترحيب وصورة البوت والقائمة الرئيسية
     me = await bot.get_me()
     caption = build_home_caption(user.full_name)
     keyboard = build_home_keyboard(me.username or "")
     if BANNER_PATH.exists():
-        await message.answer_photo(
-            photo=FSInputFile(BANNER_PATH),
-            caption=caption,
-            reply_markup=keyboard,
-        )
+        await message.answer_photo(photo=FSInputFile(BANNER_PATH), caption=caption, reply_markup=keyboard)
     else:
         await message.answer(caption, reply_markup=keyboard)
 
 
-@router.callback_query(F.data.startswith(("home:", "chk:")))
+@router.callback_query(F.data.startswith(("home:", "chk:", "retry:")))
 async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer()
     if not callback.message:
@@ -1552,6 +1709,18 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         except TelegramBadRequest:
             pass
 
+    if data.startswith("retry:"):
+        try:
+            chat_id = int(data.split(":", 1)[1])
+        except ValueError:
+            return
+        retry_ctx = pending_retry.pop(callback.from_user.id, None)
+        msg_id = retry_ctx[1] if (retry_ctx and retry_ctx[0] == chat_id) else None
+        await start_verification_session(
+            callback, bot, callback.from_user.id, chat_id, msg_id, bypass_cooldown=True
+        )
+        return
+
     if data.startswith("chk:"):
         item_key = data.split(":", 1)[1]
         if any(k == item_key for k, _ in SECURITY_CHECKLIST_ITEMS):
@@ -1567,10 +1736,8 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
 
     if action == "back":
         ai_chat_users.discard(callback.from_user.id)
-        await edit_body(
-            build_home_caption(callback.from_user.full_name),
-            build_home_keyboard(me.username or ""),
-        )
+        pending_retry.pop(callback.from_user.id, None)
+        await edit_body(build_home_caption(callback.from_user.full_name), build_home_keyboard(me.username or ""))
         return
 
     if action == "checklist":
@@ -1589,7 +1756,6 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         )
         await edit_body(
             "📝 <b>نموذج التماس رسمي لفك قيد @SpamBot:</b>\n\n"
-            "انسخ النص الإنجليزي التالي وأرسله لـ <b>@SpamBot</b> (بعد اختيار خيار الاعتراض/Mistake):\n\n"
             "<code>Hello Telegram team, I believe my account was limited by mistake. "
             "I do not send spam or unwanted messages. Please review my account and remove the restriction. Thank you!</code>",
             appeal_kb,
@@ -1599,16 +1765,9 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
     if action == "ai":
         sessions.pop(callback.from_user.id, None)
         ai_chat_users.add(callback.from_user.id)
-        mode_note = "مدعوم بـ Gemini AI" if GEMINI_API_KEY else "الوضع الذكي المدمج"
         await edit_body(
-            f"🤖 <b>مساعد الحماية الذكي ({mode_note})</b>\n\n"
-            "أجب على كل أسئلتك حول:\n"
-            "• حماية حساب تلجرام والـ 2FA\n"
-            "• كشف الروابط المشبوهة والتصيّد\n"
-            "• فحص الأجهزة والجلسات النشطة\n"
-            "• فك قيود <b>@SpamBot</b>\n\n"
-            "👇 <b>أرسل سؤالك الآن مباشرة في رسالة نصية!</b>\n"
-            "<i>(أرسل /cancel أو اضغط رجوع للخروج من وضع المساعد.)</i>",
+            "🤖 <b>مساعد الحماية الذكي</b>\n\n"
+            "أرسل سؤالك الآن حول: حماية الحساب، 2FA، كشف الروابط المزيّفة، أو فك قيد @SpamBot.",
             back_kb,
         )
         return
@@ -1618,10 +1777,9 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         await edit_body(
             f"❓ <b>كيف يشتغل {safe_name(BOT_NAME)}؟</b>\n\n"
             "1️⃣ اضغط <b>«ابدأ التحقق التلقائي»</b> واختر المجموعة.\n"
-            "2️⃣ حلّ الكابتشا البسيطة ضد البوتات الوهمية.\n"
-            "3️⃣ افتح <b>@SpamBot</b> الرسمي واضغط <code>/start</code>.\n"
-            "4️⃣ اعمل <b>تحويل (Forward)</b> لرد @SpamBot مباشرة هنا.\n\n"
-            f"⚡ <b>يتحقق البوت وحده ويرفعك تلقائياً بلقب «{CUSTOM_TITLE}» خلال ثوانٍ!</b>",
+            "2️⃣ حلّ الكابتشا البسيطة.\n"
+            "3️⃣ حوّل (Forward) رد <b>@SpamBot</b> الرسمي الجديد هنا.\n"
+            f"⚡ يتحقق البوت وحده ويرفعك بلقب «{CUSTOM_TITLE}» ويحذف رسالة الترحيب من المجموعة تلقائياً!",
             back_kb,
         )
         return
@@ -1632,11 +1790,10 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         checked = len(get_db().get_checklist(callback.from_user.id))
         await edit_body(
             f"📊 <b>ملفك الشخصي — {safe_name(callback.from_user.full_name)}</b>\n\n"
-            f"• المعرّف الرقمي: <code>{callback.from_user.id}</code>\n"
-            f"• المجموعات المرفوع فيها بلقب «{CUSTOM_TITLE}»: <b>{s['promoted_groups']}</b>\n"
-            f"• إجمالي الإنذارات: <b>{s['warnings']}</b>\n"
-            f"• نقاط أمان الحساب: <b>{checked}/{len(SECURITY_CHECKLIST_ITEMS)}</b>\n"
-            f"• محظور في قائمة سوداء: <b>{s['blacklisted_groups']}</b> مجموعة",
+            f"• المعرّف: <code>{callback.from_user.id}</code>\n"
+            f"• المجموعات المرفوع فيها: <b>{s['promoted_groups']}</b>\n"
+            f"• رسائل التفاعل النظيف: <b>{s['clean_messages']}</b>\n"
+            f"• الإنذارات: <b>{s['warnings']}</b> | نقاط الأمان: <b>{checked}/{len(SECURITY_CHECKLIST_ITEMS)}</b>",
             back_kb,
         )
         return
@@ -1658,18 +1815,13 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
 
         if not buttons:
             await edit_body(
-                "⚠️ لم أجد مجموعات مشتركة جاهزة حالياً.\n\n"
-                "تأكد أن البوت مضاف في المجموعة وأن المشرف شغّل <code>/panel</code> مرة واحدة على الأقل، "
-                "أو اضغط زر <b>«إيه، محظور»</b> داخل المجموعة مباشرة.",
+                "⚠️ لم أجد مجموعات مشتركة جاهزة حالياً. تأكد أن المشرف شغّل <code>/panel</code> داخل المجموعة.",
                 back_kb,
             )
             return
 
         buttons.append([btn("⬅️ رجوع للرئيسية", style="primary", callback_data="home:back")])
-        await edit_body(
-            "👇 <b>اختر المجموعة التي تريد التحقق فيها:</b>",
-            InlineKeyboardMarkup(inline_keyboard=buttons),
-        )
+        await edit_body("👇 <b>اختر المجموعة التي تريد التحقق فيها:</b>", InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 @router.callback_query(F.data.startswith("pick:"))
@@ -1687,21 +1839,6 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
     await callback.answer()
     user = callback.from_user
     session = sessions.get(user.id)
-    if not session or time.time() > session.expires_at:
-        sessions.pop(user.id, None)
-        if callback.message:
-            try:
-                await callback.message.edit_caption(caption="⌛ انتهت صلاحية الجلسة. اضغط /start مجدداً.")
-            except TelegramBadRequest:
-                await callback.message.edit_text("⌛ انتهت صلاحية الجلسة. اضغط /start مجدداً.")
-        return
-
-    if session.step != "captcha":
-        return
-    try:
-        chosen = int((callback.data or "").split(":", 1)[1])
-    except ValueError:
-        return
 
     async def set_msg(text: str, kb: InlineKeyboardMarkup | None = None) -> None:
         if not callback.message:
@@ -1711,9 +1848,38 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
         except TelegramBadRequest:
             await callback.message.edit_text(text=text, reply_markup=kb)
 
-    if chosen != session.captcha_answer:
+    if not session or time.time() > session.expires_at:
+        if session:
+            pending_retry[user.id] = (session.chat_id, session.group_prompt_msg_id)
+            retry_kb = InlineKeyboardMarkup(
+                inline_keyboard=[[btn("🔄 إعادة المحاولة الآن", style="success", callback_data=f"retry:{session.chat_id}")]]
+            )
+        else:
+            retry_kb = None
         sessions.pop(user.id, None)
-        await set_msg("❌ إجابة خاطئة. اضغط /start لإعادة المحاولة.")
+        await set_msg("⌛ انتهت صلاحية الجلسة. اضغط الزر بالأسفل أو أرسل /start لإعادة المحاولة.", retry_kb)
+        return
+
+    if session.step != "captcha":
+        return
+    try:
+        chosen = int((callback.data or "").split(":", 1)[1])
+    except ValueError:
+        return
+
+    if chosen != session.captcha_answer:
+        pending_retry[user.id] = (session.chat_id, session.group_prompt_msg_id)
+        sessions.pop(user.id, None)
+        retry_kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [btn("🔄 إعادة المحاولة الآن", style="success", callback_data=f"retry:{session.chat_id}")],
+                [btn("🏠 القائمة الرئيسية", style="primary", callback_data="home:back")],
+            ]
+        )
+        await set_msg(
+            "❌ <b>إجابة خاطئة!</b>\nاضغط <b>«إعادة المحاولة الآن»</b> أو أرسل <code>/start</code> وسيُعيد لك السؤال مباشرة.",
+            retry_kb,
+        )
         return
 
     session.step = "forward"
@@ -1728,10 +1894,10 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
     await set_msg(
         "✅ <b>نجحت في الكابتشا!</b>\n\n"
         "<b>الخطوة 2 من 2 — أرسل الدليل ليتم رفعك تلقائياً:</b>\n"
-        "1. اضغط زر <b>فتح @SpamBot</b> بالأسفل واضغط <code>/start</code>.\n"
-        "2. اعمل <b>تحويل (Forward)</b> لرد @SpamBot مباشرة إلى هنا.\n\n"
-        f"⏱️ يجب أن تكون الرسالة جديدة (خلال آخر <b>{mins} دقائق</b>).",
-        kb=spambot_kb,
+        "1. افتح <b>@SpamBot</b> واضغط <code>/start</code>.\n"
+        "2. اعمل <b>تحويل (Forward)</b> لرد @SpamBot مباشرة إلى هنا.\n"
+        f"⏱️ خلال آخر <b>{mins} دقائق</b>.",
+        spambot_kb,
     )
 
 
@@ -1739,6 +1905,7 @@ async def on_captcha_answer(callback: CallbackQuery) -> None:
 async def on_cancel_button(callback: CallbackQuery) -> None:
     await callback.answer("تم الإلغاء.")
     sessions.pop(callback.from_user.id, None)
+    pending_retry.pop(callback.from_user.id, None)
     if callback.message:
         try:
             await callback.message.edit_caption(caption="تم إلغاء عملية التحقق.")
@@ -1752,21 +1919,19 @@ async def on_private_message(message: Message, bot: Bot) -> None:
     if not user:
         return
 
-    # 1. أولاً: إذا المستخدم في جلسة تحقق @SpamBot
     session = sessions.get(user.id)
     if session:
         if time.time() > session.expires_at:
+            pending_retry[user.id] = (session.chat_id, session.group_prompt_msg_id)
             sessions.pop(user.id, None)
-            await message.reply("⌛ انتهت صلاحية الجلسة. اضغط /start للبدء مجدداً.")
+            await message.reply("⌛ انتهت صلاحية الجلسة. أرسل /start لإعادة المحاولة فوراً.")
             return
         if session.step != "forward":
             return
 
         origin = message.forward_origin
         if not isinstance(origin, MessageOriginUser):
-            await message.reply(
-                "⚠️ هذا ليس تحويلاً رسمياً! يرجى عمل <b>تحويل (Forward)</b> لرسالة @SpamBot وليس نسخها."
-            )
+            await message.reply("⚠️ هذا ليس تحويلاً رسمياً! اعمل <b>Forward</b> لرسالة @SpamBot وليس نسخها.")
             return
 
         sender = origin.sender_user
@@ -1780,36 +1945,52 @@ async def on_private_message(message: Message, bot: Bot) -> None:
         age_sec = int((datetime.now(timezone.utc) - origin_dt).total_seconds())
         if age_sec > FORWARD_MAX_AGE_SECONDS:
             mins = max(1, FORWARD_MAX_AGE_SECONDS // 60)
-            await message.reply(
-                f"⚠️ هذه الرسالة قديمة ({age_sec // 60} دقيقة). افتح @SpamBot واضغط /start وحوّل الرد الجديد (آخر {mins} دقائق)."
-            )
+            await message.reply(f"⚠️ هذه الرسالة قديمة. افتح @SpamBot واضغط /start وحوّل الرد الجديد (آخر {mins} دقائق).")
             return
 
         origin_ts = int(origin_dt.timestamp())
         chat_id = session.chat_id
+        msg_id = session.group_prompt_msg_id
         if get_db().is_proof_used(chat_id, user.id, origin_ts):
-            await message.reply("⚠️ تم استخدام هذه الرسالة من قبل. يرجى طلب رد جديد من @SpamBot.")
+            await message.reply("⚠️ تم استخدام هذه الرسالة من قبل. اطلب رداً جديداً من @SpamBot.")
             return
 
         raw_text = message.text or ""
         verdict = analyze_spambot_text(raw_text)
         if verdict == "free":
+            # ❌ كذب / غير مقيد -> احذف رسالة التحقق من المجموعة أيضاً!
             sessions.pop(user.id, None)
+            pending_retry.pop(user.id, None)
             get_db().inc_stat(chat_id, "total_rejected")
             get_db().log_event(chat_id, user.id, "رفض تلقائي", "الحساب غير مقيد")
-            await message.reply(
-                "ℹ️ بحسب رد @SpamBot، حسابك <b>غير مقيّد</b>، لذلك لا تحتاج إلى لقب «محظور»."
-            )
+            await cleanup_group_prompt(bot, chat_id, user.id, msg_id)
+            await message.reply("ℹ️ بحسب رد @SpamBot، حسابك <b>غير مقيّد</b>. تم رفض الطلب وحذف رسالة التحقق من المجموعة.")
             return
         if verdict == "unknown":
-            await message.reply(
-                "⚠️ لم أتمكن من قراءة حالة الحساب. يرجى تحويل أول رد يصلك من @SpamBot بعد أمر /start."
-            )
+            await message.reply("⚠️ لم أتمكن من قراءة حالة الحساب. حوّل أول رد يصلك من @SpamBot بعد /start.")
             return
 
+        # ✅ حقيقي ومقيّد -> احذف رسالة التحقق من المجموعة ونفّذ الرفع/الطلب!
         get_db().mark_proof_used(chat_id, user.id, origin_ts)
         sessions.pop(user.id, None)
+        pending_retry.pop(user.id, None)
+        await cleanup_group_prompt(bot, chat_id, user.id, msg_id)
         cfg = get_db().get_group(chat_id)
+
+        if cfg.mode == "auto":
+            ok, info = await promote_with_banned_title(bot, chat_id, user.id, user.full_name, approved_by=0)
+            await message.reply(f"{'🎉' if ok else '⚠️'} {info}")
+            if ok:
+                try:
+                    await bot.send_message(
+                        chat_id,
+                        f"⚡ تم التحقق التلقائي من <a href=\"tg://user?id={user.id}\">{safe_name(user.full_name)}</a> "
+                        f"عبر <b>@SpamBot</b> (منذ {max(0, age_sec)}ث) ورفعه بلقب «{CUSTOM_TITLE}»!",
+                    )
+                except TelegramAPIError:
+                    pass
+            return
+
         proof = VerifiedProof(
             chat_id=chat_id,
             user_id=user.id,
@@ -1820,23 +2001,6 @@ async def on_private_message(message: Message, bot: Bot) -> None:
             origin_ts=origin_ts,
             created_at=time.time(),
         )
-
-        if cfg.mode == "auto":
-            ok, info = await promote_with_banned_title(
-                bot, chat_id, user.id, user.full_name, approved_by=0
-            )
-            await message.reply(f"{'🎉' if ok else '⚠️'} {info}")
-            if ok:
-                try:
-                    await bot.send_message(
-                        chat_id,
-                        f"⚡ تم التحقق التلقائي من <a href=\"tg://user?id={user.id}\">{safe_name(user.full_name)}</a> "
-                        f"عبر <b>@SpamBot</b> (منذ {proof.age_seconds}ث) ورفعه بلقب «{CUSTOM_TITLE}» بدون صلاحيات خطيرة!",
-                    )
-                except TelegramAPIError:
-                    pass
-            return
-
         verified_proofs[(chat_id, user.id)] = proof
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
@@ -1850,37 +2014,28 @@ async def on_private_message(message: Message, bot: Bot) -> None:
         try:
             await bot.send_message(
                 chat_id,
-                f"📩 <b>طلب جديد للقب «{CUSTOM_TITLE}» (بدليل رسمي ✅)</b>\n\n"
-                f"• العضو: <a href=\"tg://user?id={user.id}\">{safe_name(user.full_name)}</a> ({safe_name(proof.username)})\n"
-                f"• المصدر: <b>@SpamBot الرسمي</b> (منذ <b>{proof.age_seconds}ث</b>)\n"
-                f"• مقتطف الرد:\n<blockquote>{safe_name(proof.excerpt)}</blockquote>",
+                f"📩 <b>طلب جديد للقب «{CUSTOM_TITLE}» (بدليل رسمي ✅)</b>\n"
+                f"• العضو: <a href=\"tg://user?id={user.id}\">{safe_name(user.full_name)}</a>\n"
+                f"• منذ: <b>{proof.age_seconds}ث</b>\n<blockquote>{safe_name(proof.excerpt)}</blockquote>",
                 reply_markup=keyboard,
             )
-            await message.reply("✅ تم التحقق من دليلك الرسمي وإرسال الطلب لمشرفي المجموعة.")
+            await message.reply("✅ تم التحقق وإرسال الطلب لمشرفي المجموعة.")
         except TelegramAPIError:
             await message.reply("⚠️ تعذر إرسال الطلب إلى المجموعة.")
         return
 
-    # 2. ثانياً: إذا المستخدم في وضع المحادثة مع مساعد الحماية الذكي
     if user.id in ai_chat_users and message.text:
         now = time.monotonic()
         if now - ai_cooldown.get(user.id, 0.0) < AI_COOLDOWN_SECONDS:
             await message.reply("⏳ انتظر ثوانٍ قليلة قبل السؤال التالي.")
             return
         ai_cooldown[user.id] = now
-
-        # فحص سريع لو أرسل المستخدم رابطاً مشبوهاً مباشرة
         phishing_note = analyze_suspicious_link(message.text)
         if phishing_note:
-            await message.reply(
-                f"🚨 <b>تحذير أمني:</b> {phishing_note}!\n"
-                "لا تضغط على هذا الرابط ولا تدخل أي بيانات أو كود دخول."
-            )
+            await message.reply(f"🚨 <b>تحذير أمني:</b> {phishing_note}!")
             return
-
-        answer = await ask_security_ai(message.text)
         await message.reply(
-            answer,
+            await ask_security_ai(message.text),
             reply_markup=InlineKeyboardMarkup(
                 inline_keyboard=[[btn("⬅️ رجوع للقائمة الرئيسية", style="primary", callback_data="home:back")]]
             ),
@@ -1888,7 +2043,7 @@ async def on_private_message(message: Message, bot: Bot) -> None:
 
 
 # ---------------------------------------------------------------------------
-# قرار الأدمن (عند تفعيل وضع الموافقة اليدوية)
+# قرار الأدمن
 # ---------------------------------------------------------------------------
 
 @router.callback_query(F.data.startswith(("appr:", "rejc:", "blck:")))
@@ -1899,9 +2054,8 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
         return
     action, chat_id_str, user_id_str = parts
     chat_id, target_user_id = int(chat_id_str), int(user_id_str)
-
     if not await is_group_admin(bot, chat_id, callback.from_user.id):
-        await callback.answer("هذه الأزرار لمشرفي المجموعة فقط.", show_alert=True)
+        await callback.answer("هذه الأزرار للمشرفين فقط.", show_alert=True)
         return
     await callback.answer()
     admin_name = safe_name(callback.from_user.full_name)
@@ -1909,7 +2063,6 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
     if action == "rejc":
         verified_proofs.pop((chat_id, target_user_id), None)
         get_db().inc_stat(chat_id, "total_rejected")
-        get_db().log_event(chat_id, target_user_id, "رفض أدمن", f"بواسطة {callback.from_user.full_name}")
         if callback.message:
             await callback.message.edit_text(f"❌ تم رفض الطلب بواسطة <b>{admin_name}</b>.")
         return
@@ -1918,7 +2071,6 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
         verified_proofs.pop((chat_id, target_user_id), None)
         get_db().inc_stat(chat_id, "total_rejected")
         get_db().add_blacklist(chat_id, target_user_id, f"رفض وحظر بواسطة {callback.from_user.full_name}")
-        get_db().log_event(chat_id, target_user_id, "قائمة سوداء", f"بواسطة {callback.from_user.full_name}")
         if callback.message:
             await callback.message.edit_text(f"🚫 تم رفض الطلب وحظر العضو بواسطة <b>{admin_name}</b>.")
         return
@@ -1926,7 +2078,7 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
     proof = verified_proofs.pop((chat_id, target_user_id), None)
     if proof is None:
         if callback.message:
-            await callback.message.edit_text("⚠️ تمت معالجة هذا الطلب مسبقاً أو انتهت صلاحيته.")
+            await callback.message.edit_text("⚠️ تمت معالجة هذا الطلب مسبقاً.")
         return
 
     try:
@@ -1937,45 +2089,61 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
             await callback.message.edit_text("⚠️ تعذر الوصول لبيانات العضو.")
         return
 
-    ok, info = await promote_with_banned_title(
-        bot, chat_id, target_user_id, target_name, approved_by=callback.from_user.id
-    )
+    ok, info = await promote_with_banned_title(bot, chat_id, target_user_id, target_name, approved_by=callback.from_user.id)
     if callback.message:
-        if ok:
-            await callback.message.edit_text(
-                f"✅ تمت الموافقة على <a href=\"tg://user?id={target_user_id}\">{safe_name(target_name)}</a> "
-                f"ورفعه بلقب «{CUSTOM_TITLE}» بواسطة <b>{admin_name}</b>."
-            )
-        else:
-            await callback.message.edit_text(f"⚠️ {info}")
+        await callback.message.edit_text(
+            f"✅ تمت الموافقة على <a href=\"tg://user?id={target_user_id}\">{safe_name(target_name)}</a> بواسطة <b>{admin_name}</b>."
+            if ok else f"⚠️ {info}"
+        )
 
 
 # ---------------------------------------------------------------------------
-# المراقبة التلقائية ضد السبام والتصيّد بعد الرفع
+# المراقبة التلقائية + وضع الطوارئ + فلتر الكلمات + عداد الثقة
 # ---------------------------------------------------------------------------
 
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
     if message.chat.title:
         get_db().upsert_group_title(message.chat.id, message.chat.title)
-
     user = message.from_user
     if not user or user.is_bot:
         return
     chat_id = message.chat.id
-
     if not get_db().is_promoted(chat_id, user.id):
         return
 
     cfg = get_db().get_group(chat_id)
     raw_text = message.text or message.caption or ""
 
-    # 1. كشف روابط التصيّد/الاحتيال -> تنزيل فوري
+    # 1. وضع الطوارئ (قفل مؤقت لرسائل أصحاب لقب محظور)
+    if cfg.lock_mode:
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            pass
+        return
+
+    # 2. روابط التصيّد/الاحتيال
     if cfg.anti_link and analyze_suspicious_link(raw_text):
         await punish_spammer(bot, message, user.id, "إرسال رابط تصيّد أو اختصار مشبوه")
         return
 
-    # 2. الروابط العادية -> إنذار 1/2 ثم تنزيل
+    # 3. الكلمات الممنوعة
+    bad_word = find_banned_word(raw_text, get_db().list_banned_words(chat_id))
+    if bad_word:
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            pass
+        warns = get_db().add_warning(chat_id, user.id)
+        get_db().log_event(chat_id, user.id, "إنذار كلمة", f"{bad_word} ({warns}/{MAX_LINK_WARNINGS})")
+        if warns >= MAX_LINK_WARNINGS:
+            await punish_spammer(bot, message, user.id, f"استخدام كلمة ممنوعة: {bad_word}")
+        else:
+            await message.answer(f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: الكلمة غير مسموحة.")
+        return
+
+    # 4. الروابط العادية
     if cfg.anti_link and has_disallowed_link(message):
         try:
             await message.delete()
@@ -1986,13 +2154,10 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         if warns >= MAX_LINK_WARNINGS:
             await punish_spammer(bot, message, user.id, "تكرار إرسال روابط أو معرّفات ممنوعة")
         else:
-            await message.answer(
-                f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: "
-                f"ممنوع إرسال الروابط أو المعرّفات لأصحاب لقب «{CUSTOM_TITLE}»."
-            )
+            await message.answer(f"⚠️ تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: ممنوع إرسال الروابط لأصحاب لقب «{CUSTOM_TITLE}».")
         return
 
-    # 3. التكرار السريع (Flood)
+    # 5. التكرار السريع (Flood)
     if cfg.anti_flood:
         now = time.monotonic()
         dq = flood_tracker[(chat_id, user.id)]
@@ -2002,11 +2167,39 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         if len(dq) >= cfg.max_msgs:
             dq.clear()
             await punish_spammer(bot, message, user.id, "تكرار رسائل (سبام / Flood)")
+            return
+
+    # 6. رسالة نظيفة -> زيادة عدّاد الثقة
+    get_db().increment_msg_count(chat_id, user.id)
 
 
 # ---------------------------------------------------------------------------
-# ضبط أوامر تلجرام ونقطة الدخول
+# مهمة خلفية: تنزيل اللقب تلقائياً عند انتهاء المدة
 # ---------------------------------------------------------------------------
+
+async def expire_watcher_loop(bot: Bot) -> None:
+    while True:
+        try:
+            await asyncio.sleep(60)
+            expired = get_db().get_expired_promotions(int(time.time()))
+            for row in expired:
+                cid = int(row["chat_id"])
+                uid = int(row["user_id"])
+                ok = await demote_from_title(bot, cid, uid, reason="انتهاء المدة المؤقتة")
+                if ok:
+                    try:
+                        await bot.send_message(
+                            uid,
+                            f"⌛ انتهت مدة لقب «{CUSTOM_TITLE}» المؤقت. "
+                            "تحقق من حسابك في @SpamBot، وإذا ما زال مقيّداً يمكنك طلب التجديد من المجموعة.",
+                        )
+                    except TelegramAPIError:
+                        pass
+        except asyncio.CancelledError:
+            break
+        except Exception as err:
+            logger.warning("Expire watcher error: %s", err)
+
 
 async def setup_bot_commands(bot: Bot) -> None:
     try:
@@ -2023,10 +2216,12 @@ async def setup_bot_commands(bot: Bot) -> None:
             [
                 BotCommand(command="panel", description="لوحة تحكم المشرفين بالأزرار"),
                 BotCommand(command="setup", description="إعداد وتفعيل البوت في المجموعة"),
-                BotCommand(command="ai", description="مساعد الحماية والأمان الرقمي"),
+                BotCommand(command="addword", description="إضافة كلمة ممنوعة"),
+                BotCommand(command="delword", description="حذف كلمة ممنوعة"),
+                BotCommand(command="words", description="عرض الكلمات الممنوعة"),
+                BotCommand(command="setlog", description="تحديد قناة سجل العمليات"),
                 BotCommand(command="untitle", description="تنزيل عضو من لقب محظور (بالرد)"),
                 BotCommand(command="banreq", description="منع عضو من طلب اللقب (بالرد)"),
-                BotCommand(command="unbanreq", description="إزالة عضو من القائمة السوداء"),
             ],
             scope=BotCommandScopeAllGroupChats(),
         )
@@ -2038,30 +2233,20 @@ async def main() -> None:
     global db
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
-        raise RuntimeError(
-            "BOT_TOKEN غير موجود. عيّنه قبل التشغيل:\n"
-            "  export BOT_TOKEN='YOUR_TOKEN_HERE'"
-        )
+        raise RuntimeError("BOT_TOKEN غير موجود. عيّنه قبل التشغيل.")
 
     db = Database(DB_PATH)
-    bot = Bot(
-        token=token,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
-    )
+    bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     dp = Dispatcher()
     dp.include_router(router)
     await setup_bot_commands(bot)
+    watcher = asyncio.create_task(expire_watcher_loop(bot))
 
-    logger.info(
-        "Starting %s v4 (button_style=%s, ai_gemini=%s, banner=%s)...",
-        BOT_NAME,
-        _SUPPORTS_BUTTON_STYLE,
-        bool(GEMINI_API_KEY),
-        BANNER_PATH.exists(),
-    )
+    logger.info("Starting %s v5 (button_style=%s, ai_gemini=%s)...", BOT_NAME, _SUPPORTS_BUTTON_STYLE, bool(GEMINI_API_KEY))
     try:
         await dp.start_polling(bot)
     finally:
+        watcher.cancel()
         db.close()
         await bot.session.close()
 
