@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
 import html
 import json
 import logging
@@ -110,8 +111,17 @@ _RUNTIME_COOKIES_PATH: str | None = None
 
 
 def _resolve_cookies_file() -> str | None:
-    """Resolve YouTube cookies file from env vars or local untracked file."""
+    """Resolve YouTube cookies file from persistent /data file or env vars."""
     global _RUNTIME_COOKIES_PATH
+    for candidate in (
+        Path("/data/m.youtube.com_cookies.txt"),
+        Path("m.youtube.com_cookies.txt"),
+        Path("cookies.txt"),
+    ):
+        if candidate.exists() and candidate.stat().st_size > 50:
+            _RUNTIME_COOKIES_PATH = str(candidate)
+            return _RUNTIME_COOKIES_PATH
+
     if _RUNTIME_COOKIES_PATH and Path(_RUNTIME_COOKIES_PATH).exists():
         return _RUNTIME_COOKIES_PATH
 
@@ -119,6 +129,26 @@ def _resolve_cookies_file() -> str | None:
     if env_path and Path(env_path).exists():
         _RUNTIME_COOKIES_PATH = env_path
         return env_path
+
+    env_raw = os.getenv("YT_COOKIES_RAW", "").strip()
+    if env_raw:
+        tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
+        tmp.write_text(env_raw + "\n", encoding="utf-8")
+        tmp.chmod(0o600)
+        _RUNTIME_COOKIES_PATH = str(tmp)
+        return _RUNTIME_COOKIES_PATH
+
+    env_gz = os.getenv("YT_COOKIES_GZ_B64", "").strip()
+    if env_gz:
+        try:
+            decoded = gzip.decompress(base64.b64decode(env_gz))
+            tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
+            tmp.write_bytes(decoded)
+            tmp.chmod(0o600)
+            _RUNTIME_COOKIES_PATH = str(tmp)
+            return _RUNTIME_COOKIES_PATH
+        except Exception as err:
+            logger.warning("Failed to decode YT_COOKIES_GZ_B64: %s", err)
 
     env_b64 = os.getenv("YT_COOKIES_B64", "").strip()
     if env_b64:
@@ -131,17 +161,7 @@ def _resolve_cookies_file() -> str | None:
             return _RUNTIME_COOKIES_PATH
         except Exception as err:
             logger.warning("Failed to decode YT_COOKIES_B64: %s", err)
-
-    for candidate in (
-        Path("/data/m.youtube.com_cookies.txt"),
-        Path("m.youtube.com_cookies.txt"),
-        Path("cookies.txt"),
-    ):
-        if candidate.exists():
-            _RUNTIME_COOKIES_PATH = str(candidate)
-            return _RUNTIME_COOKIES_PATH
     return None
-
 
 def _fmt_dur(seconds: int) -> str:
     s = max(0, int(seconds))
@@ -497,3 +517,30 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 caption=caption,
                 reply_markup=_strip_kb(kb),
             )
+
+
+@music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/setcookies\b"))
+async def cmd_setcookies(message: Message, bot: Bot) -> None:
+    global _RUNTIME_COOKIES_PATH
+    dev_id = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
+    if not message.from_user or message.from_user.id != dev_id:
+        return
+    reply = message.reply_to_message
+    if not reply or not reply.document or not (reply.document.file_name or "").endswith(".txt"):
+        await message.reply("ردّ على ملف <code>cookies.txt</code> في الخاص بالأمر <code>/setcookies</code>.")
+        return
+    target = Path("/data/m.youtube.com_cookies.txt") if Path("/data").exists() else Path("m.youtube.com_cookies.txt")
+    try:
+        fi = await bot.get_file(reply.document.file_id)
+        if not fi.file_path:
+            return
+        await bot.download_file(fi.file_path, destination=target)
+        try:
+            target.chmod(0o600)
+        except OSError:
+            pass
+        _RUNTIME_COOKIES_PATH = str(target)
+        await message.reply(f"✅ تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).")
+    except Exception as err:
+        logger.warning("setcookies failed: %s", err)
+        await message.reply("❌ فشل حفظ ملف الكوكيز.")

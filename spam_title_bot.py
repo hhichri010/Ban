@@ -154,7 +154,7 @@ CE: dict[str, tuple[str, str]] = {
     "telegram": ("5355319293166763440", "✈️"),
     "vip": ("5354995255064147148", "🎉"),
     "clock": ("6030590591362931723", "⏱️"),
-    # --- New TajalyanEmoji pack additions (v17) ---
+    # --- New TajalyanEmoji pack additions (v18) ---
     "check_blue": ("5972185809300753162", "✅"),
     "laptop": ("5971818172985117571", "💻"),
     "dev_coder": ("5971831809506282660", "🧑‍💻"),
@@ -2463,7 +2463,7 @@ async def main() -> None:
     await setup_bot_commands(bot)
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
-    logger.info("Starting %s v17 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v18 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
