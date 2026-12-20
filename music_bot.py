@@ -1,15 +1,13 @@
-"""Hidden group-only YouTube music search & audio player for BanShield AI v17.
+"""Hidden group-only YouTube music search & full-audio player for BanShield AI v21.
 
-UI matches the clean stacked title-button picker (max 5 songs, 1 per row):
-  • نتائج البحث ↦ <query>
-  [ Song Title 1 ]
-  [ Song Title 2 ]
-  ...
+UI design:
+  - Clean stacked title-button picker (max 5 songs, 1 per row)
+  - Full-length audio only (NO 30-second iTunes previews, NO wrong songs)
+  - Ultra-clean minimal caption: = @suraakibot - 2:22 <custom emoji>
+  - Single full-width green Share button ("شاركها") with custom emoji icon
+  - ZERO plain emojis anywhere in messages or buttons (verified custom emoji IDs)
 
-Supports YouTube cookies securely via environment variables (NEVER committed to Git):
-  - YT_COOKIES_FILE (path to Netscape cookies.txt, e.g. /data/m.youtube.com_cookies.txt)
-  - YT_COOKIES_B64  (base64-encoded cookies.txt content, decoded at runtime to /tmp)
-Falls back gracefully to public iTunes preview API if yt-dlp/cookies are unavailable.
+Uses YouTube cookies securely via persistent /data file or env vars (never committed to Git).
 """
 
 from __future__ import annotations
@@ -21,6 +19,7 @@ import html
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -44,7 +43,45 @@ logger = logging.getLogger("banshield_music")
 
 music_router = Router(name="hidden_music")
 
+_USE_CUSTOM_EMOJI = os.getenv("USE_CUSTOM_EMOJI", "1").strip().lower() not in {"0", "false", "no"}
 _SUPPORTS_STYLE = "style" in getattr(InlineKeyboardButton, "model_fields", {})
+_SUPPORTS_ICON = "icon_custom_emoji_id" in getattr(InlineKeyboardButton, "model_fields", {})
+
+# Verified custom emoji IDs from the user's packs (zero plain emojis used when enabled)
+_CE: dict[str, tuple[str, str]] = {
+    "sparkle": ("5895583431194054511", "✨"),
+    "star_gold": ("5895511022340411227", "⭐"),
+    "check_blue": ("5972185809300753162", "✅"),
+    "close": ("6030565019127653313", "✖️"),
+    "warn": ("5355007079109115286", "⚠️"),
+    "bolt_blue": ("5852800639188341430", "⚡"),
+    "tg_blue": ("5895735846698487922", "✈️"),
+    "tg_outline": ("5852684155380304970", "✈️"),
+    "refresh": ("5355264644002885848", "🔄"),
+    "dots": ("5971795547097402781", "⏳"),
+    "doc": ("6032735639764476339", "📄"),
+    "shield": ("5976567925778158529", "✅"),
+    "ban": ("5978911852640341293", "⛔"),
+}
+_TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
+
+
+def _ce(key: str) -> str:
+    emoji_id, fallback = _CE.get(key, ("", "•"))
+    if _USE_CUSTOM_EMOJI and emoji_id:
+        return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
+    return fallback
+
+
+def _ce_id(key: str) -> str | None:
+    if not _USE_CUSTOM_EMOJI:
+        return None
+    item = _CE.get(key)
+    return item[0] if item else None
+
+
+def _strip_ce(text: str) -> str:
+    return _TG_EMOJI_RE.sub(r"\1", text)
 
 
 def _mbtn(
@@ -53,6 +90,7 @@ def _mbtn(
     callback_data: str | None = None,
     switch_inline_query: str | None = None,
     style: str | None = None,
+    icon_key: str | None = None,
 ) -> InlineKeyboardButton:
     kwargs: dict[str, Any] = {"text": text}
     if callback_data is not None:
@@ -61,6 +99,10 @@ def _mbtn(
         kwargs["switch_inline_query"] = switch_inline_query
     if _SUPPORTS_STYLE and style is not None:
         kwargs["style"] = style
+    if _SUPPORTS_ICON and icon_key:
+        eid = _ce_id(icon_key)
+        if eid:
+            kwargs["icon_custom_emoji_id"] = eid
     return InlineKeyboardButton(**kwargs)
 
 
@@ -81,16 +123,23 @@ def _strip_kb(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+async def _safe_reply(message: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> Message:
+    try:
+        return await message.reply(text, reply_markup=reply_markup)
+    except TelegramAPIError:
+        try:
+            return await message.reply(text, reply_markup=_strip_kb(reply_markup))
+        except TelegramAPIError:
+            return await message.reply(_strip_ce(text), reply_markup=_strip_kb(reply_markup))
+
+
 @dataclass
 class TrackItem:
     title: str
     artist: str
-    album: str
     duration_sec: int
     artwork_url: str
-    preview_url: str = ""
-    yt_url: str = ""
-    source: str = "youtube"  # "youtube" or "itunes"
+    yt_url: str
 
 
 @dataclass
@@ -107,7 +156,9 @@ _sessions: dict[str, SearchSession] = {}
 _SESSION_TTL = 600.0
 _HAS_YTDLP = shutil.which("yt-dlp") is not None
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
+_HAS_FFPROBE = shutil.which("ffprobe") is not None
 _RUNTIME_COOKIES_PATH: str | None = None
+_CACHED_BOT_TAG: str | None = None
 
 
 def _resolve_cookies_file() -> str | None:
@@ -163,9 +214,13 @@ def _resolve_cookies_file() -> str | None:
             logger.warning("Failed to decode YT_COOKIES_B64: %s", err)
     return None
 
+
 def _fmt_dur(seconds: int) -> str:
     s = max(0, int(seconds))
-    m, sec = divmod(s, 60)
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return f"{h}:{m:02d}:{sec:02d}"
     return f"{m}:{sec:02d}"
 
 
@@ -173,7 +228,7 @@ def _esc(val: str) -> str:
     return html.escape(val or "", quote=False)
 
 
-def _short_btn_label(title: str, max_len: int = 52) -> str:
+def _short_btn_label(title: str, max_len: int = 54) -> str:
     t = " ".join((title or "").split())
     return (t[: max_len - 1] + "…") if len(t) > max_len else t
 
@@ -185,6 +240,38 @@ def _cleanup_sessions() -> None:
         _sessions.pop(k, None)
 
 
+async def _get_bot_tag(bot: Bot) -> str:
+    global _CACHED_BOT_TAG
+    if _CACHED_BOT_TAG:
+        return _CACHED_BOT_TAG
+    try:
+        me = await bot.get_me()
+        _CACHED_BOT_TAG = f"@{me.username}" if me.username else "BanShield AI"
+    except TelegramAPIError:
+        _CACHED_BOT_TAG = "@suraakibot"
+    return _CACHED_BOT_TAG
+
+
+async def _probe_duration(path: Path) -> int:
+    if not _HAS_FFPROBE:
+        return 0
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffprobe",
+            "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=6)
+        raw = stdout.decode("utf-8", errors="ignore").strip()
+        return int(round(float(raw))) if raw else 0
+    except Exception:
+        return 0
+
+
 async def _search_youtube(query: str, limit: int = 5) -> list[TrackItem]:
     if not _HAS_YTDLP:
         return []
@@ -194,6 +281,7 @@ async def _search_youtube(query: str, limit: int = 5) -> list[TrackItem]:
         "--dump-json",
         "--no-warnings",
         "--quiet",
+        "--socket-timeout", "10",
     ]
     cookies = _resolve_cookies_file()
     if cookies:
@@ -205,7 +293,7 @@ async def _search_youtube(query: str, limit: int = 5) -> list[TrackItem]:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=18)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
     except Exception as err:
         logger.warning("yt-dlp search failed: %s", err)
         return []
@@ -226,15 +314,15 @@ async def _search_youtube(query: str, limit: int = 5) -> list[TrackItem]:
         thumbs = obj.get("thumbnails") or []
         if thumbs and isinstance(thumbs, list):
             thumb = str(thumbs[-1].get("url") or "")
+        elif vid:
+            thumb = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
         out.append(
             TrackItem(
                 title=str(obj.get("title") or "Unknown")[:90],
                 artist=str(obj.get("uploader") or obj.get("channel") or "YouTube")[:70],
-                album="YouTube",
                 duration_sec=int(obj.get("duration") or 0),
                 artwork_url=thumb,
                 yt_url=url,
-                source="youtube",
             )
         )
         if len(out) >= limit:
@@ -242,70 +330,39 @@ async def _search_youtube(query: str, limit: int = 5) -> list[TrackItem]:
     return out
 
 
-async def _search_itunes(query: str, limit: int = 5) -> list[TrackItem]:
-    params = {"term": query, "media": "music", "entity": "song", "limit": str(limit)}
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
-            async with session.get("https://itunes.apple.com/search", params=params) as resp:
-                if resp.status != 200:
-                    return []
-                data = await resp.json(content_type=None)
-    except Exception as err:
-        logger.warning("iTunes search failed: %s", err)
-        return []
-    out: list[TrackItem] = []
-    for item in (data.get("results") or [])[:limit]:
-        preview = str(item.get("previewUrl") or "").strip()
-        if not preview:
-            continue
-        art = str(item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb")
-        dur_ms = int(item.get("trackTimeMillis") or 0)
-        out.append(
-            TrackItem(
-                title=str(item.get("trackName") or "Unknown")[:80],
-                artist=str(item.get("artistName") or "Unknown")[:80],
-                album=str(item.get("collectionName") or "Single")[:90],
-                duration_sec=dur_ms // 1000 if dur_ms else 30,
-                artwork_url=art,
-                preview_url=preview,
-                source="itunes",
-            )
-        )
-        if len(out) >= limit:
-            break
-    return out
-
-
-async def _download_bytes(url: str, max_bytes: int = 20 * 1024 * 1024) -> bytes | None:
+async def _download_bytes(url: str, max_bytes: int = 3 * 1024 * 1024) -> bytes | None:
     if not url:
         return None
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
                     return None
                 raw = await resp.read()
                 return raw if len(raw) <= max_bytes else None
     except Exception as err:
-        logger.warning("download failed: %s", err)
+        logger.warning("thumb download failed: %s", err)
         return None
 
 
 async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str] | None:
+    """Download FULL-length YouTube audio using fast multi-client retries (no 30s previews)."""
     if not _HAS_YTDLP or not yt_url:
         logger.warning("yt-dlp missing or empty url (has_ytdlp=%s)", _HAS_YTDLP)
         return None
     cookies = _resolve_cookies_file()
     logger.info("yt-dlp download start url=%s cookies=%s ffmpeg=%s", yt_url, bool(cookies), _HAS_FFMPEG)
 
-    strategies: list[tuple[str, bool, str]] = []
+    strategies: list[tuple[str, bool, str | None, int]] = []
     if cookies:
-        strategies.append(("cookies+mweb", True, "youtube:player_client=mweb,web"))
-        strategies.append(("cookies+tv", True, "youtube:player_client=tv,web_safari"))
-        strategies.append(("cookies+ios", True, "youtube:player_client=ios,android"))
-    strategies.append(("nocookies+android_vr", False, "youtube:player_client=android_vr,ios"))
+        strategies.append(("cookies+tv_embedded", True, "youtube:player_client=tv_embedded,web", 28))
+        strategies.append(("cookies+mweb", True, "youtube:player_client=mweb,web_safari", 28))
+    strategies.append(("nocookies+android_vr", False, "youtube:player_client=android_vr", 25))
+    strategies.append(("nocookies+ios", False, "youtube:player_client=ios,android", 25))
+    strategies.append(("default+js", bool(cookies), None, 32))
 
-    for label, use_cookies, ext_arg in strategies:
+    last_err = ""
+    for label, use_cookies, ext_arg, timeout_s in strategies:
         tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_yt_"))
         try:
             out_tpl = str(tmp_dir / "track.%(ext)s")
@@ -315,19 +372,24 @@ async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str] | 
                 "--no-warnings",
                 "--geo-bypass",
                 "--no-check-certificates",
-                "--max-filesize", "25M",
-                "--extractor-args", ext_arg,
+                "--concurrent-fragments", "4",
+                "--socket-timeout", "10",
+                "--retries", "2",
+                "--max-filesize", "35M",
             ]
+            if ext_arg:
+                args += ["--extractor-args", ext_arg]
             if use_cookies and cookies:
                 args += ["--cookies", cookies]
             if _HAS_FFMPEG:
-                args += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "128K"]
+                args += [
+                    "-f", "bestaudio[ext=m4a]/bestaudio[acodec!=none]/bestaudio/best",
+                    "-x", "--audio-format", "mp3", "--audio-quality", "128K",
+                ]
                 ext_globs = ("*.mp3", "*.m4a", "*.opus", "*.webm")
-                quality = "MP3 128 KBPS"
             else:
                 args += ["-f", "bestaudio[ext=m4a]/bestaudio/best"]
                 ext_globs = ("*.m4a", "*.webm", "*.opus", "*.mp3")
-                quality = "M4A AUDIO"
             args += ["-o", out_tpl, yt_url]
 
             proc = await asyncio.create_subprocess_exec(
@@ -336,9 +398,10 @@ async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str] | 
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=55)
+                _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
             except asyncio.TimeoutError:
                 proc.kill()
+                last_err = f"timeout({label})"
                 logger.warning("yt-dlp timeout (%s)", label)
                 continue
 
@@ -348,26 +411,30 @@ async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str] | 
                 if matches:
                     found = matches[0]
                     break
-            if found and found.stat().st_size > 2048:
+            if found and found.stat().st_size > 8192:
+                real_dur = await _probe_duration(found)
                 raw = found.read_bytes()
-                logger.info("yt-dlp success (%s) size=%d ext=%s", label, len(raw), found.suffix)
-                return raw, 0, quality, found.suffix or ".mp3"
+                logger.info("yt-dlp success (%s) size=%d dur=%ds ext=%s", label, len(raw), real_dur, found.suffix)
+                return raw, real_dur, found.suffix or ".mp3", ""
 
             err_tail = stderr_b.decode("utf-8", errors="ignore").strip().splitlines()
-            err_msg = " | ".join(err_tail[-3:])[:280] if err_tail else f"rc={proc.returncode}"
-            logger.warning("yt-dlp failed (%s): %s", label, err_msg)
+            last_err = " | ".join(err_tail[-2:])[:180] if err_tail else f"rc={proc.returncode}"
+            logger.warning("yt-dlp failed (%s): %s", label, last_err)
         except Exception as err:
+            last_err = str(err)[:160]
             logger.warning("yt-dlp exception (%s): %s", label, err)
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
-    return None
+
+    return None if not last_err else (b"", 0, "", last_err)
+
 
 def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboardMarkup:
     rows = [
         [_mbtn(_short_btn_label(t.title), callback_data=f"mus:pick:{sid}:{i}")]
         for i, t in enumerate(tracks[:5])
     ]
-    rows.append([_mbtn("✖️ الغاء", callback_data=f"mus:cancel:{sid}", style="danger")])
+    rows.append([_mbtn("الغاء", callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -381,18 +448,17 @@ async def on_yout_trigger(message: Message) -> None:
     _cleanup_sessions()
     parts = message.text.strip().split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        await message.reply(
-            "<b>🎵 اكتب يوت واسم الاغنية</b>\n\n"
-            "✦ مثال ↦ <code>يوت على باب سيما</code>"
+        await _safe_reply(
+            message,
+            f"{_ce('sparkle')} <b>اكتب يوت واسم الأغنية</b>\n"
+            f"{_ce('bolt_blue')} مثال ↦ <code>يوت على باب سيما</code>",
         )
         return
 
     query = parts[1].strip()[:120]
     tracks = await _search_youtube(query, limit=5)
     if not tracks:
-        tracks = await _search_itunes(query, limit=5)
-    if not tracks:
-        await message.reply(f"❌ ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
+        await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
 
     tracks = tracks[:5]
@@ -406,12 +472,9 @@ async def on_yout_trigger(message: Message) -> None:
         created_at=time.monotonic(),
     )
 
-    header = f"• نتائج البحث ↦ <b>{_esc(query)}</b>"
+    header = f"{_ce('sparkle')} نتائج البحث ↦ <b>{_esc(query)}</b>"
     kb = _build_stacked_picker_kb(sid, tracks)
-    try:
-        await message.reply(header, reply_markup=kb)
-    except TelegramAPIError:
-        await message.reply(header, reply_markup=_strip_kb(kb))
+    await _safe_reply(message, header, reply_markup=kb)
 
 
 @music_router.callback_query(F.data.startswith("mus:"))
@@ -421,11 +484,6 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         return
     parts = callback.data.split(":")
     action = parts[1] if len(parts) > 1 else ""
-
-    if action == "again":
-        await callback.answer("اكتب: يوت واسم الأغنية", show_alert=False)
-        await callback.message.reply("<b>🎵 اكتب يوت واسم الاغنية</b>\n✦ مثال ↦ <code>يوت على باب سيما</code>")
-        return
 
     sid = parts[2] if len(parts) > 2 else ""
     sess = _sessions.get(sid)
@@ -454,58 +512,48 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("جاري التحميل...")
         _sessions.pop(sid, None)
 
-        audio_bytes: bytes | None = None
-        duration_sec = track.duration_sec
-        quality_label = "MP3 128 KBPS"
-        ext = ".mp3"
+        # Update picker message to a crisp custom-emoji loading state
+        try:
+            await callback.message.edit_text(
+                f"{_ce('dots')} جاري تحميل <b>{_esc(_short_btn_label(track.title, 48))}</b>..."
+            )
+        except TelegramAPIError:
+            pass
 
-        if track.source == "youtube" and track.yt_url:
-            yt_res = await _download_youtube_audio(track.yt_url)
-            if yt_res:
-                audio_bytes, yt_dur, quality_label, ext = yt_res
-                if yt_dur > 0:
-                    duration_sec = yt_dur
+        # Download full audio + thumbnail in parallel for speed
+        dl_task = asyncio.create_task(_download_youtube_audio(track.yt_url))
+        thumb_task = asyncio.create_task(_download_bytes(track.artwork_url))
+        bot_tag_task = asyncio.create_task(_get_bot_tag(bot))
+        yt_res, cover, bot_tag = await asyncio.gather(dl_task, thumb_task, bot_tag_task)
 
-        if not audio_bytes and track.preview_url:
-            audio_bytes = await _download_bytes(track.preview_url)
-            duration_sec = 30
-            quality_label = "M4A PREVIEW (30s)"
-            ext = ".m4a"
-
-        if not audio_bytes:
-            # Final fallback: try iTunes preview for the same title
-            alt = await _search_itunes(sess.query, limit=1) or await _search_itunes(f"{track.artist} {track.title}", limit=1)
-            if alt and alt[0].preview_url:
-                audio_bytes = await _download_bytes(alt[0].preview_url)
-                if audio_bytes:
-                    duration_sec = 30
-                    quality_label = "M4A PREVIEW (30s)"
-                    ext = ".m4a"
-                    track.artwork_url = track.artwork_url or alt[0].artwork_url
-
-        if not audio_bytes:
-            await callback.message.reply("❌ تعذّر تحميل المقطع، تأكد من تحديث الكوكيز أو جرّب نتيجة أخرى.")
+        if not yt_res or not yt_res[0]:
+            err_hint = ""
+            if yt_res and yt_res[3]:
+                low = yt_res[3].lower()
+                if "sign in" in low or "bot" in low or "cookie" in low:
+                    err_hint = f"\n{_ce('warn')} الكوكيز منتهية أو محجوبة، جدّدها بـ <code>/setcookies</code>."
+            err_text = f"{_ce('close')} تعذّر تحميل المقطع الكامل من يوتيوب.{err_hint}"
+            try:
+                await callback.message.edit_text(err_text)
+            except TelegramAPIError:
+                await _safe_reply(callback.message, err_text)
             return
+
+        audio_bytes, real_dur, ext, _ = yt_res
+        duration_sec = real_dur if real_dur > 0 else track.duration_sec
 
         safe_fn = "".join(c for c in f"{track.artist} - {track.title}" if c not in '/\\:*?"<>|')[:55].strip() or "track"
         filename = f"{safe_fn}{ext}"
-        cover = await _download_bytes(track.artwork_url, max_bytes=3 * 1024 * 1024)
-        size_mb = len(audio_bytes) / (1024 * 1024)
-        me = await bot.get_me()
-        bot_tag = f"@{me.username}" if me.username else "BanShield AI"
 
-        caption = (
-            f"<i>{_esc(track.title)}</i>\n\n"
-            f"👤 <b>ARTIST</b> : {_esc(track.artist)}\n"
-            f"🖼 <b>ALBUM</b> : {_esc(track.album)}\n"
-            f"⏱ <b>DURATION</b> : {_fmt_dur(duration_sec)}\n"
-            f"📄 <b>SIZE</b> : {size_mb:.1f} MB\n"
-            f"🎵 <b>QUALITY</b> : {quality_label}\n\n"
-            f"بطلب ↦ <b>{_esc(sess.requester_name)}</b> ✦ {bot_tag}"
-        )
+        # Ultra-clean single-line caption matching user's exact reference style
+        caption = f"= {bot_tag} - {_fmt_dur(duration_sec)} {_ce('sparkle')}"
         kb = InlineKeyboardMarkup(inline_keyboard=[[
-            _mbtn("🔍 اغنية تانية", callback_data="mus:again", style="primary"),
-            _mbtn("شاركها", switch_inline_query=f"يوت {track.title}", style="success"),
+            _mbtn(
+                "شاركها",
+                switch_inline_query=f"يوت {track.title}",
+                style="success",
+                icon_key="tg_outline",
+            ),
         ]])
         thumb = BufferedInputFile(cover, filename="thumb.jpg") if cover else None
 
@@ -526,15 +574,26 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 reply_markup=kb,
             )
         except TelegramAPIError:
-            await bot.send_audio(
-                chat_id=sess.chat_id,
-                audio=BufferedInputFile(audio_bytes, filename=filename),
-                title=track.title,
-                performer=track.artist,
-                duration=duration_sec,
-                caption=caption,
-                reply_markup=_strip_kb(kb),
-            )
+            try:
+                await bot.send_audio(
+                    chat_id=sess.chat_id,
+                    audio=BufferedInputFile(audio_bytes, filename=filename),
+                    title=track.title,
+                    performer=track.artist,
+                    duration=duration_sec,
+                    caption=caption,
+                    reply_markup=_strip_kb(kb),
+                )
+            except TelegramAPIError:
+                await bot.send_audio(
+                    chat_id=sess.chat_id,
+                    audio=BufferedInputFile(audio_bytes, filename=filename),
+                    title=track.title,
+                    performer=track.artist,
+                    duration=duration_sec,
+                    caption=_strip_ce(caption),
+                    reply_markup=_strip_kb(kb),
+                )
 
 
 @music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/setcookies\b"))
@@ -545,7 +604,10 @@ async def cmd_setcookies(message: Message, bot: Bot) -> None:
         return
     reply = message.reply_to_message
     if not reply or not reply.document or not (reply.document.file_name or "").endswith(".txt"):
-        await message.reply("ردّ على ملف <code>cookies.txt</code> في الخاص بالأمر <code>/setcookies</code>.")
+        await _safe_reply(
+            message,
+            f"{_ce('doc')} ردّ على ملف <code>cookies.txt</code> في الخاص بالأمر <code>/setcookies</code>.",
+        )
         return
     target = Path("/data/m.youtube.com_cookies.txt") if Path("/data").exists() else Path("m.youtube.com_cookies.txt")
     try:
@@ -564,8 +626,11 @@ async def cmd_setcookies(message: Message, bot: Bot) -> None:
             synced = await push_to_cloud(bot, db_p, force=True)
         except Exception:
             synced = False
-        sync_note = "\n☁️ وتم حفظها في قناة النسخ الاحتياطي تلقائياً." if synced else ""
-        await message.reply(f"✅ تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).{sync_note}")
+        sync_note = f"\n{_ce('shield')} وتم حفظها في قناة النسخ الاحتياطي تلقائياً." if synced else ""
+        await _safe_reply(
+            message,
+            f"{_ce('check_blue')} تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).{sync_note}",
+        )
     except Exception as err:
         logger.warning("setcookies failed: %s", err)
-        await message.reply("❌ فشل حفظ ملف الكوكيز.")
+        await _safe_reply(message, f"{_ce('close')} فشل حفظ ملف الكوكيز.")
