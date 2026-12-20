@@ -1,15 +1,16 @@
-"""Hidden group-only YouTube + SoundCloud full-audio music player for BanShield AI v23.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v25.
 
-Features:
-  - Clean stacked title-button picker (max 5 songs, 1 per row)
-  - Full-length audio ONLY (YouTube first, automatic full-length SoundCloud fallback with NO cookies)
-  - Smart SoundCloud Go+ 30s-preview avoidance (prefers full-length matches)
-  - Optional YT_PROXY env var support for YouTube yt-dlp requests
+Design:
+  - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
+  - Download races YouTube (with cookies, strict short timeout) + SoundCloud direct in parallel:
+      * Prefers YouTube if it finishes fast & succeeds
+      * Otherwise sends the already-downloaded SoundCloud full track immediately (~5-10s total)
+  - Skips slow ffmpeg MP3 re-encoding when the downloaded audio is already native .mp3 or .m4a
   - Fixed local cover thumbnail (assets/music_cover.jpg) on every track (zero thumbnail download)
   - Ultra-clean minimal caption: = @suraakibot - 2:22 <custom emoji>
   - Single full-width green Share button ("شاركها") with custom emoji icon
   - ZERO plain emojis anywhere in messages or buttons (verified custom emoji IDs)
-  - Dev-only real error diagnostics & /ytcheck command in private chat
+  - Never exposes source names to regular users; dev-only /ytcheck & real error line in private/DEV
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import aiohttp
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
@@ -154,7 +156,8 @@ class TrackItem:
     artist: str
     duration_sec: int
     url: str
-    source: str = "youtube"  # "youtube" or "soundcloud"
+    source: str = "soundcloud"  # "soundcloud" or "youtube"
+    artwork_url: str = ""
 
 
 @dataclass
@@ -169,6 +172,8 @@ class SearchSession:
 
 _sessions: dict[str, SearchSession] = {}
 _SESSION_TTL = 600.0
+_cover_cache: dict[tuple[int, int], tuple[str, str]] = {}  # (chat_id, msg_id) -> (title, artwork_url)
+_COVER_CACHE_MAX = 500
 _HAS_YTDLP = shutil.which("yt-dlp") is not None
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
 _HAS_FFPROBE = shutil.which("ffprobe") is not None
@@ -281,11 +286,32 @@ async def _probe_duration(path: Path) -> int:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=6)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=4)
         raw = stdout.decode("utf-8", errors="ignore").strip()
         return int(round(float(raw))) if raw else 0
     except Exception:
         return 0
+
+
+async def _convert_to_mp3_if_needed(path: Path, tmp_dir: Path) -> Path:
+    """Keep native .mp3/.m4a untouched for speed; only convert .opus/.webm."""
+    if path.suffix.lower() in {".mp3", ".m4a"} or not _HAS_FFMPEG:
+        return path
+    out_mp3 = tmp_dir / "track_out.mp3"
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-y", "-i", str(path),
+            "-vn", "-acodec", "libmp3lame", "-b:a", "128k",
+            str(out_mp3),
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=12)
+        if out_mp3.exists() and out_mp3.stat().st_size > 8192:
+            return out_mp3
+    except Exception:
+        pass
+    return path
 
 
 async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, use_cookies: bool = False) -> list[TrackItem]:
@@ -298,7 +324,7 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
         "--no-warnings",
         "--quiet",
         "--force-ipv4",
-        "--socket-timeout", "10",
+        "--socket-timeout", "6",
     ]
     proxy = _yt_proxy()
     if source == "youtube" and proxy:
@@ -307,14 +333,16 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
         cookies = _resolve_cookies_file()
         if cookies:
             args += ["--cookies", cookies]
-    args.append(f"{prefix}{limit}:{query}")
+    # Request a few extra items on SoundCloud so filtering out 30s previews still leaves 5 results
+    req_limit = limit + 3 if source == "soundcloud" else limit
+    args.append(f"{prefix}{req_limit}:{query}")
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=9)
     except Exception as err:
         logger.warning("%s search failed: %s", source, err)
         return []
@@ -332,16 +360,25 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
         if not url:
             continue
         dur = int(obj.get("duration") or 0)
-        # Skip obvious 30s Go+ previews on SoundCloud search
         if source == "soundcloud" and 0 < dur <= 35:
             continue
+        thumb = str(obj.get("thumbnail") or "").strip()
+        if not thumb:
+            thumbs = obj.get("thumbnails") or []
+            if thumbs and isinstance(thumbs, list):
+                thumb = str(thumbs[-1].get("url") or "").strip()
+        if not thumb and source == "youtube" and vid:
+            thumb = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
+        if source == "soundcloud" and "-large." in thumb:
+            thumb = thumb.replace("-large.", "-t500x500.")
         out.append(
             TrackItem(
                 title=str(obj.get("title") or "Unknown")[:90],
-                artist=str(obj.get("uploader") or obj.get("channel") or source.title())[:70],
+                artist=str(obj.get("uploader") or obj.get("channel") or "Music")[:70],
                 duration_sec=dur,
                 url=url,
                 source=source,
+                artwork_url=thumb,
             )
         )
         if len(out) >= limit:
@@ -350,15 +387,15 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
 
 
 async def _run_ytdlp_download(
-    target_url: str,
+    target: str,
     *,
     label: str,
     use_cookies: bool = False,
     ext_arg: str | None = None,
     use_proxy: bool = False,
-    timeout_s: int = 28,
+    timeout_s: int = 10,
 ) -> tuple[bytes, int, str, str]:
-    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_audio_"))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_fast_"))
     try:
         out_tpl = str(tmp_dir / "track.%(ext)s")
         args = [
@@ -368,10 +405,11 @@ async def _run_ytdlp_download(
             "--geo-bypass",
             "--force-ipv4",
             "--no-check-certificates",
-            "--concurrent-fragments", "4",
-            "--socket-timeout", "10",
-            "--retries", "2",
+            "--concurrent-fragments", "8",
+            "--socket-timeout", "6",
+            "--retries", "1",
             "--max-filesize", "35M",
+            "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/best",
         ]
         if _HAS_NODE and "sc" not in label:
             args += ["--js-runtimes", "node"]
@@ -385,13 +423,7 @@ async def _run_ytdlp_download(
             cookies = _resolve_cookies_file()
             if cookies:
                 args += ["--cookies", cookies]
-        if _HAS_FFMPEG:
-            args += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "128K"]
-            ext_globs = ("*.mp3", "*.m4a", "*.opus", "*.webm")
-        else:
-            args += ["-f", "bestaudio[ext=m4a]/bestaudio/best"]
-            ext_globs = ("*.m4a", "*.webm", "*.opus", "*.mp3")
-        args += ["-o", out_tpl, target_url]
+        args += ["-o", out_tpl, target]
 
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -405,85 +437,58 @@ async def _run_ytdlp_download(
             return b"", 0, "", f"[{label}] timeout"
 
         found: Path | None = None
-        for pat in ext_globs:
+        for pat in ("*.mp3", "*.m4a", "*.opus", "*.webm"):
             matches = list(tmp_dir.glob(pat))
             if matches:
                 found = matches[0]
                 break
         if found and found.stat().st_size > 8192:
-            real_dur = await _probe_duration(found)
-            raw = found.read_bytes()
-            logger.info("audio success (%s) size=%d dur=%ds ext=%s", label, len(raw), real_dur, found.suffix)
-            return raw, real_dur, found.suffix or ".mp3", ""
+            final_file = await _convert_to_mp3_if_needed(found, tmp_dir)
+            real_dur = await _probe_duration(final_file)
+            raw = final_file.read_bytes()
+            logger.info("fast audio ok (%s) size=%d dur=%ds ext=%s", label, len(raw), real_dur, final_file.suffix)
+            return raw, real_dur, final_file.suffix or ".mp3", ""
 
         err_tail = stderr_b.decode("utf-8", errors="ignore").strip().splitlines()
-        short_msg = " | ".join(err_tail[-2:])[:180] if err_tail else f"rc={proc.returncode}"
-        logger.warning("audio failed [%s] %s", label, short_msg)
+        short_msg = " | ".join(err_tail[-2:])[:160] if err_tail else f"rc={proc.returncode}"
+        logger.warning("fast audio fail [%s] %s", label, short_msg)
         return b"", 0, "", f"[{label}] {short_msg}"
     except Exception as err:
-        return b"", 0, "", f"[{label}] {str(err)[:140]}"
+        return b"", 0, "", f"[{label}] {str(err)[:120]}"
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str]:
-    if not _HAS_YTDLP or not yt_url:
-        return b"", 0, "", "yt-dlp missing"
+async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
+    """Single ultra-fast YouTube cookies attempt (strictly capped so total stays <= ~10s)."""
     cookies = _resolve_cookies_file()
-    proxy = bool(_yt_proxy())
-    strategies: list[tuple[str, bool, str | None, int]] = []
-    if cookies:
-        strategies.append(("cookies+tv_embedded", True, "youtube:player_client=tv_embedded,web", 25))
-    strategies.append(("nocookies+android_vr", False, "youtube:player_client=android_vr", 22))
-    if cookies:
-        strategies.append(("cookies+mweb", True, "youtube:player_client=mweb,web_safari", 25))
-    strategies.append(("nocookies+ios", False, "youtube:player_client=ios,android", 22))
-    strategies.append(("default+js", bool(cookies), None, 25))
-
-    last_err = ""
-    for label, use_cookies, ext_arg, timeout_s in strategies:
-        raw, dur, ext, err = await _run_ytdlp_download(
-            yt_url,
-            label=label,
-            use_cookies=use_cookies,
-            ext_arg=ext_arg,
-            use_proxy=proxy,
-            timeout_s=timeout_s,
-        )
-        if raw:
-            return raw, dur, ext, ""
-        last_err = err
-    return b"", 0, "", last_err or "youtube failed"
+    if not cookies and not _yt_proxy():
+        return b"", 0, "", "[yt] no cookies"
+    target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
+    return await _run_ytdlp_download(
+        target,
+        label="yt_cookies",
+        use_cookies=bool(cookies),
+        ext_arg="youtube:player_client=tv_embedded,mweb,android_vr",
+        use_proxy=bool(_yt_proxy()),
+        timeout_s=8,
+    )
 
 
-async def _download_soundcloud_full(queries: list[str], direct_url: str = "") -> tuple[bytes, int, str, str]:
-    """Download FULL-length audio from SoundCloud (no cookies required, skips <=35s Go+ previews)."""
-    if direct_url:
-        raw, dur, ext, err = await _run_ytdlp_download(
-            direct_url, label="sc_direct", use_cookies=False, timeout_s=30,
-        )
-        if raw and (dur == 0 or dur > 35):
-            return raw, dur, ext, ""
-
-    last_err = ""
-    seen_urls: set[str] = set()
-    for q in queries:
-        q_clean = " ".join((q or "").split())[:90]
-        if not q_clean:
-            continue
-        candidates = await _search_ytdlp("scsearch", q_clean, "soundcloud", limit=4, use_cookies=False)
-        for cand in candidates:
-            if cand.url in seen_urls:
-                continue
-            seen_urls.add(cand.url)
-            raw, dur, ext, err = await _run_ytdlp_download(
-                cand.url, label="sc_full", use_cookies=False, timeout_s=30,
-            )
-            if raw and (dur == 0 or dur > 35):
-                return raw, dur, ext, ""
-            if err:
-                last_err = err
-    return b"", 0, "", last_err or "soundcloud no full track"
+async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
+    """Fast native full-length SoundCloud download (zero cookies, zero re-encode)."""
+    target = direct_url if direct_url else f"scsearch1:{fallback_query}"
+    raw, dur, ext, err = await _run_ytdlp_download(
+        target,
+        label="sc_fast",
+        use_cookies=False,
+        timeout_s=10,
+    )
+    if raw and (dur == 0 or dur > 35):
+        return raw, dur, ext, ""
+    if raw and 0 < dur <= 35:
+        return b"", 0, "", "[sc_fast] preview only"
+    return b"", 0, "", err or "[sc_fast] failed"
 
 
 def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboardMarkup:
@@ -513,9 +518,10 @@ async def on_yout_trigger(message: Message) -> None:
         return
 
     query = parts[1].strip()[:120]
-    tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
+    # Search SoundCloud first (ultra-fast, no cookies), fallback to YouTube if empty
+    tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=5, use_cookies=False)
     if not tracks:
-        tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=5, use_cookies=False)
+        tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
     if not tracks:
         await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
@@ -579,23 +585,33 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             pass
 
         bot_tag = await _get_bot_tag(bot)
+        yt_is_url = track.source == "youtube"
+        yt_target = track.url if yt_is_url else track.title
+        sc_url = track.url if track.source == "soundcloud" else ""
+
+        # Race YouTube (cookies, fast 8s cap) + SoundCloud (no cookies, fast native audio) in parallel!
+        yt_task = asyncio.create_task(_try_youtube_fast(yt_target, is_url=yt_is_url))
+        sc_task = asyncio.create_task(_try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80]))
+
         audio_bytes = b""
         real_dur = 0
         ext = ".mp3"
         yt_err = ""
         sc_err = ""
 
-        if track.source == "soundcloud":
-            audio_bytes, real_dur, ext, sc_err = await _download_soundcloud_full(
-                [track.title, sess.query], direct_url=track.url,
-            )
+        # Prefer YouTube if it completes cleanly first; otherwise use SoundCloud immediately when ready
+        yt_res = await yt_task
+        if yt_res[0]:
+            audio_bytes, real_dur, ext, _ = yt_res
+            if not sc_task.done():
+                sc_task.cancel()
         else:
-            audio_bytes, real_dur, ext, yt_err = await _download_youtube_audio(track.url)
-            if not audio_bytes:
-                logger.info("YouTube failed, switching automatically to SoundCloud full fallback")
-                audio_bytes, real_dur, ext, sc_err = await _download_soundcloud_full(
-                    [track.title, sess.query],
-                )
+            yt_err = yt_res[3]
+            sc_res = await sc_task
+            if sc_res[0]:
+                audio_bytes, real_dur, ext, _ = sc_res
+            else:
+                sc_err = sc_res[3]
 
         if not audio_bytes:
             combined_err = f"{yt_err} || {sc_err}".strip(" |")
@@ -629,8 +645,9 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         except TelegramAPIError:
             pass
 
+        sent_msg = None
         try:
-            await bot.send_audio(
+            sent_msg = await bot.send_audio(
                 chat_id=sess.chat_id,
                 audio=BufferedInputFile(audio_bytes, filename=filename),
                 title=track.title,
@@ -642,7 +659,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             )
         except TelegramAPIError:
             try:
-                await bot.send_audio(
+                sent_msg = await bot.send_audio(
                     chat_id=sess.chat_id,
                     audio=BufferedInputFile(audio_bytes, filename=filename),
                     title=track.title,
@@ -652,7 +669,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     reply_markup=_strip_kb(kb),
                 )
             except TelegramAPIError:
-                await bot.send_audio(
+                sent_msg = await bot.send_audio(
                     chat_id=sess.chat_id,
                     audio=BufferedInputFile(audio_bytes, filename=filename),
                     title=track.title,
@@ -661,6 +678,63 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     caption=_strip_ce(caption),
                     reply_markup=_strip_kb(kb),
                 )
+        if sent_msg and track.artwork_url:
+            if len(_cover_cache) >= _COVER_CACHE_MAX:
+                _cover_cache.pop(next(iter(_cover_cache)), None)
+            _cover_cache[(sess.chat_id, sent_msg.message_id)] = (track.title, track.artwork_url)
+
+
+async def _fetch_cover_bytes(url: str) -> bytes | None:
+    if not url:
+        return None
+    candidates = [url]
+    if "i.ytimg.com" in url and "maxresdefault" in url:
+        candidates.append(url.replace("maxresdefault", "hqdefault"))
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            for u in candidates:
+                async with session.get(u) as resp:
+                    if resp.status == 200:
+                        raw = await resp.read()
+                        if 1024 < len(raw) <= 5 * 1024 * 1024:
+                            return raw
+    except Exception as err:
+        logger.warning("cover fetch failed: %s", err)
+    return None
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.reply_to_message,
+    F.text.regexp(r"^\s*(?:ال)?غلاف\s*$"),
+)
+async def on_cover_reply(message: Message) -> None:
+    reply = message.reply_to_message
+    if not reply or not reply.audio:
+        return
+    cached = _cover_cache.get((message.chat.id, reply.message_id))
+    title = (cached[0] if cached else "") or (reply.audio.title or "").strip()
+    art_url = cached[1] if cached else ""
+
+    if not art_url and title:
+        q = f"{reply.audio.performer or ''} {title}".strip()[:90]
+        found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
+        if not found:
+            found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=bool(_resolve_cookies_file()))
+        if found and found[0].artwork_url:
+            art_url = found[0].artwork_url
+
+    img_bytes = await _fetch_cover_bytes(art_url)
+    if not img_bytes:
+        await _safe_reply(message, f"{_ce('close')} ما لقيتش الغلاف الأصلي متاع الأغنية هذي.")
+        return
+
+    caption = f"{_ce('sparkle')} غلاف <b>{_esc(title or 'الأغنية')}</b>"
+    photo = BufferedInputFile(img_bytes, filename="original_cover.jpg")
+    try:
+        await message.reply_photo(photo=photo, caption=caption)
+    except TelegramAPIError:
+        await message.reply_photo(photo=photo, caption=_strip_ce(caption))
 
 
 @music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/ytcheck\b"))
@@ -684,11 +758,11 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v23)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v25)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | node: <code>{_HAS_NODE}</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
-        f"{_ce('shield')} cover: <code>{_esc(cover_info)}</code> | SoundCloud: <code>ON</code>"
+        f"{_ce('shield')} cover: <code>{_esc(cover_info)}</code> | race: <code>YT+SC &lt;=10s</code>"
     )
     await _safe_reply(message, text)
 
