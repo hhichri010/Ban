@@ -154,7 +154,7 @@ CE: dict[str, tuple[str, str]] = {
     "telegram": ("5355319293166763440", "✈️"),
     "vip": ("5354995255064147148", "🎉"),
     "clock": ("6030590591362931723", "⏱️"),
-    # --- New TajalyanEmoji pack additions (v19) ---
+    # --- New TajalyanEmoji pack additions (v20) ---
     "check_blue": ("5972185809300753162", "✅"),
     "laptop": ("5971818172985117571", "💻"),
     "dev_coder": ("5971831809506282660", "🧑‍💻"),
@@ -2447,28 +2447,51 @@ async def on_global_error(event: ErrorEvent) -> None:
     logger.exception("Unhandled error while handling update: %s", event.exception)
 
 
+async def cmd_syncnow(message: Message, bot: Bot) -> None:
+    if not message.from_user or message.from_user.id != DEV_ID:
+        return
+    from cloud_sync import get_backup_chat_id, push_to_cloud
+    if not get_backup_chat_id():
+        await safe_answer(message, f"{ce('warn')} أضف <code>BACKUP_CHAT_ID</code> في متغيرات البيئة أولاً.")
+        return
+    ok = await push_to_cloud(bot, DB_PATH, force=True)
+    if ok:
+        await safe_answer(message, f"{ce('free_solid')} تم رفع وحفظ نسخة كاملة (البيانات + الكوكيز) وتثبيتها في القناة.")
+    else:
+        await safe_answer(message, f"{ce('scam_badge')} تعذّر الرفع — تأكد أن البوت مشرف في القناة الخاصة.")
+
+
 async def main() -> None:
     global db
     token = os.getenv("BOT_TOKEN", "").strip()
     if not token:
         raise RuntimeError("BOT_TOKEN environment variable is missing.")
-    db = Database(DB_PATH)
+    from cloud_sync import cloud_sync_loop, push_to_cloud, restore_from_cloud
     bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    await restore_from_cloud(bot, DB_PATH)
+    db = Database(DB_PATH)
     dp = Dispatcher()
     from music_bot import music_router
     dp.include_router(music_router)
+    router.message.register(cmd_syncnow, Command("syncnow"), F.chat.type == ChatType.PRIVATE)
     dp.include_router(router)
     dp.errors.register(on_global_error)
     await setup_bot_profile(bot, token)
     await setup_bot_commands(bot)
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
-    logger.info("Starting %s v19 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH, interval_seconds=300))
+    logger.info("Starting %s v20 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         watcher.cancel()
         reporter.cancel()
+        sync_task.cancel()
+        try:
+            await push_to_cloud(bot, DB_PATH, force=False)
+        except Exception:
+            pass
         db.close()
         await bot.session.close()
 

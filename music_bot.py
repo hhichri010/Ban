@@ -558,7 +558,14 @@ async def cmd_setcookies(message: Message, bot: Bot) -> None:
         except OSError:
             pass
         _RUNTIME_COOKIES_PATH = str(target)
-        await message.reply(f"✅ تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).")
+        try:
+            from cloud_sync import push_to_cloud
+            db_p = Path(os.getenv("DB_PATH", "spam_title_bot.db"))
+            synced = await push_to_cloud(bot, db_p, force=True)
+        except Exception:
+            synced = False
+        sync_note = "\n☁️ وتم حفظها في قناة النسخ الاحتياطي تلقائياً." if synced else ""
+        await message.reply(f"✅ تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).{sync_note}")
     except Exception as err:
         logger.warning("setcookies failed: %s", err)
         await message.reply("❌ فشل حفظ ملف الكوكيز.")
