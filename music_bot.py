@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v25.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v26.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -684,23 +684,78 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             _cover_cache[(sess.chat_id, sent_msg.message_id)] = (track.title, track.artwork_url)
 
 
-async def _fetch_cover_bytes(url: str) -> bytes | None:
+_SC_SIZE_RE = re.compile(r"-(?:mini|tiny|small|badge|large|crop|t\d+x\d+)\.(jpg|jpeg|png)$", re.I)
+
+
+def _expand_hd_urls(url: str) -> list[str]:
     if not url:
+        return []
+    urls: list[str] = []
+    if "sndcdn.com" in url:
+        for sz in ("original", "t1080x1080", "t500x500"):
+            u = _SC_SIZE_RE.sub(f"-{sz}.\\1", url)
+            if u not in urls:
+                urls.append(u)
+    elif "i.ytimg.com" in url:
+        for q in ("maxresdefault", "sddefault", "hqdefault"):
+            u = re.sub(r"/(?:maxresdefault|sddefault|hqdefault|mqdefault|default)\.jpg", f"/{q}.jpg", url)
+            if u not in urls:
+                urls.append(u)
+    if url not in urls:
+        urls.append(url)
+    return urls
+
+
+async def _fetch_itunes_hd_cover(query: str) -> bytes | None:
+    if not query:
         return None
-    candidates = [url]
-    if "i.ytimg.com" in url and "maxresdefault" in url:
-        candidates.append(url.replace("maxresdefault", "hqdefault"))
+    params = {"term": query[:90], "media": "music", "entity": "song", "limit": "1"}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get("https://itunes.apple.com/search", params=params) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json(content_type=None)
+            results = data.get("results") or []
+            if not results:
+                return None
+            art = str(results[0].get("artworkUrl100") or "").strip()
+            if not art:
+                return None
+            for sz in ("1200x1200bb", "1000x1000bb", "600x600bb"):
+                hd_url = art.replace("100x100bb", sz)
+                async with session.get(hd_url) as ir:
+                    if ir.status == 200:
+                        raw = await ir.read()
+                        if 8192 < len(raw) <= 8 * 1024 * 1024:
+                            return raw
+    except Exception as err:
+        logger.warning("iTunes HD cover fetch failed: %s", err)
+    return None
+
+
+async def _fetch_cover_bytes(url: str) -> bytes | None:
+    candidates = _expand_hd_urls(url)
+    if not candidates:
+        return None
+    best: bytes | None = None
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
             for u in candidates:
-                async with session.get(u) as resp:
-                    if resp.status == 200:
-                        raw = await resp.read()
-                        if 1024 < len(raw) <= 5 * 1024 * 1024:
-                            return raw
+                try:
+                    async with session.get(u) as resp:
+                        if resp.status == 200:
+                            raw = await resp.read()
+                            if 1024 < len(raw) <= 8 * 1024 * 1024:
+                                if best is None or len(raw) > len(best):
+                                    best = raw
+                                if len(raw) >= 45_000:
+                                    return raw
+                except Exception:
+                    continue
     except Exception as err:
         logger.warning("cover fetch failed: %s", err)
-    return None
+    return best
 
 
 @music_router.message(
@@ -716,20 +771,25 @@ async def on_cover_reply(message: Message) -> None:
     title = (cached[0] if cached else "") or (reply.audio.title or "").strip()
     art_url = cached[1] if cached else ""
 
-    if not art_url and title:
-        q = f"{reply.audio.performer or ''} {title}".strip()[:90]
-        found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
-        if not found:
-            found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=bool(_resolve_cookies_file()))
-        if found and found[0].artwork_url:
-            art_url = found[0].artwork_url
+    # 1. Try studio HD 1200x1200 album art first (iTunes)
+    img_bytes = await _fetch_itunes_hd_cover(title) if title else None
 
-    img_bytes = await _fetch_cover_bytes(art_url)
+    # 2. Fallback to upgraded HD SoundCloud/YouTube artwork (-original / -t1080x1080 / maxresdefault)
+    if not img_bytes:
+        if not art_url and title:
+            q = f"{reply.audio.performer or ''} {title}".strip()[:90]
+            found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
+            if not found:
+                found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=bool(_resolve_cookies_file()))
+            if found and found[0].artwork_url:
+                art_url = found[0].artwork_url
+        img_bytes = await _fetch_cover_bytes(art_url)
+
     if not img_bytes:
         await _safe_reply(message, f"{_ce('close')} ما لقيتش الغلاف الأصلي متاع الأغنية هذي.")
         return
 
-    caption = f"{_ce('sparkle')} غلاف <b>{_esc(title or 'الأغنية')}</b>"
+    caption = f"{_ce('sparkle')} غلاف <b>\u2068{_esc(title or 'الأغنية')}\u2069</b>"
     photo = BufferedInputFile(img_bytes, filename="original_cover.jpg")
     try:
         await message.reply_photo(photo=photo, caption=caption)
@@ -758,7 +818,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v25)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v26)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | node: <code>{_HAS_NODE}</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
