@@ -8,6 +8,7 @@ BanShield AI v9 — عربي بالكامل + ذكاء اصطناعي + إيمو
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import html
 import inspect
@@ -54,7 +55,11 @@ from aiogram.types import (
 # الإعدادات العامة
 # ---------------------------------------------------------------------------
 
-DEV_NAME = "𓆩 𝑫𝑰𝑪𝑻𝑨𝑻𝑶𝑹 𓆪"
+DEV_NAME = os.getenv("DEV_NAME", "𓆩 𝑫𝑰𝑪𝑻𝑨𝑻𝑶𝑹 𓆪")
+DEV_USERNAME = os.getenv("DEV_USERNAME", "").strip().lstrip("@")
+DEV_ID = int(os.getenv("DEV_ID", "0") or "0")
+DEV_BIO = os.getenv("DEV_BIO", "الحمد لله دائماً مطمئناً")
+BOT_START_TIME = time.monotonic()
 BOT_NAME = os.getenv("BOT_NAME", "BanShield AI | درع التحقق")
 BOT_SHORT_DESC = os.getenv(
     "BOT_SHORT_DESC",
@@ -150,6 +155,41 @@ CE: dict[str, tuple[str, str]] = {
     "telegram": ("5355319293166763440", "✈️"),
     "vip": ("5354995255064147148", "🎉"),
     "clock": ("6030590591362931723", "⏱️"),
+    # --- New TajalyanEmoji pack additions (v11) ---
+    "check_blue": ("5972185809300753162", "✅"),
+    "laptop": ("5971818172985117571", "💻"),
+    "dev_coder": ("5971831809506282660", "🧑‍💻"),
+    "shield_silver": ("5895483165182529286", "🛡️"),
+    "lock_shield": ("5897604269141398480", "🔐"),
+    "brain": ("5895617412975299964", "🧠"),
+    "gears_blue": ("5895592588064328942", "⚙️"),
+    "dot_teal": ("5895501839700331939", "🟢"),
+    "dot_lime": ("5895403643863043222", "🟢"),
+    "heart": ("5895627939940142862", "❤️"),
+    "tg_pink": ("5895407084131848348", "✈️"),
+    "badge_crimson": ("5895553744380103925", "✅"),
+    "fire": ("5895653091268628360", "🔥"),
+    "crown_gold": ("5852931201899171394", "👑"),
+    "toggle": ("5852461216512871790", "🔘"),
+    "gear_alt": ("5852967837970206643", "⚙️"),
+    "astronaut": ("5895720492190404869", "🚀"),
+    "crest": ("5895709153476742796", "🛡️"),
+    "sparkle": ("5895583431194054511", "✨"),
+    "badge_gold": ("5895515811228945829", "🏅"),
+    "folder": ("5897785405092138893", "📁"),
+    "clock_24": ("5895288113537748673", "⏰"),
+    "star_gold": ("5895511022340411227", "⭐"),
+    "tg_blue": ("5895735846698487922", "✈️"),
+    "github": ("5895452700979499096", "💻"),
+    "bolt_blue": ("5852800639188341430", "⚡"),
+    "tg_outline": ("5852684155380304970", "✈️"),
+    "scam_badge": ("5852828955907723061", "🚨"),
+    "free_badge": ("5852849902463225394", "🟢"),
+    "busy_badge": ("5852624880536653327", "🟡"),
+    "ban_badge": ("5852938988674879202", "⛔"),
+    "free_solid": ("5852779121402188098", "✅"),
+    "no_entry": ("5852477713482255786", "🚫"),
+    "clock_alt": ("5852614259082530343", "⏱️"),
 }
 
 _TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
@@ -171,7 +211,7 @@ def strip_custom_emoji(text: str) -> str:
     return _TG_EMOJI_RE.sub(r"\1", text)
 
 
-def strip_kb_icons(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | None:
+def strip_kb_icons(kb: InlineKeyboardMarkup | None, drop_style: bool = False) -> InlineKeyboardMarkup | None:
     if kb is None:
         return None
     rows: list[list[InlineKeyboardButton]] = []
@@ -183,7 +223,7 @@ def strip_kb_icons(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | No
                 kwargs["callback_data"] = b.callback_data
             if b.url is not None:
                 kwargs["url"] = b.url
-            if _SUPPORTS_BUTTON_STYLE and getattr(b, "style", None) is not None:
+            if not drop_style and _SUPPORTS_BUTTON_STYLE and getattr(b, "style", None) is not None:
                 kwargs["style"] = b.style
             new_row.append(InlineKeyboardButton(**kwargs))  # type: ignore[arg-type]
         rows.append(new_row)
@@ -194,18 +234,26 @@ async def safe_answer(message: Message, text: str, reply_markup: InlineKeyboardM
     try:
         return await message.answer(text, reply_markup=reply_markup)
     except TelegramBadRequest as err:
-        logger.warning("safe_answer fallback triggered: %s", err)
-        return await message.answer(strip_custom_emoji(text), reply_markup=strip_kb_icons(reply_markup))
+        logger.warning("safe_answer fallback 1: %s", err)
+        try:
+            return await message.answer(strip_custom_emoji(text), reply_markup=strip_kb_icons(reply_markup))
+        except TelegramBadRequest as err2:
+            logger.warning("safe_answer fallback 2 (drop style): %s", err2)
+            return await message.answer(strip_custom_emoji(text), reply_markup=strip_kb_icons(reply_markup, drop_style=True))
 
 
 async def safe_answer_photo(
-    message: Message, photo: FSInputFile, caption: str, reply_markup: InlineKeyboardMarkup | None = None
+    message: Message, photo: FSInputFile | str, caption: str, reply_markup: InlineKeyboardMarkup | None = None
 ) -> Message:
     try:
         return await message.answer_photo(photo, caption=caption, reply_markup=reply_markup)
     except TelegramBadRequest as err:
-        logger.warning("safe_answer_photo fallback triggered: %s", err)
-        return await message.answer_photo(photo, caption=strip_custom_emoji(caption), reply_markup=strip_kb_icons(reply_markup))
+        logger.warning("safe_answer_photo fallback 1: %s", err)
+        try:
+            return await message.answer_photo(photo, caption=strip_custom_emoji(caption), reply_markup=strip_kb_icons(reply_markup))
+        except TelegramBadRequest as err2:
+            logger.warning("safe_answer_photo fallback 2 (drop style): %s", err2)
+            return await message.answer_photo(photo, caption=strip_custom_emoji(caption), reply_markup=strip_kb_icons(reply_markup, drop_style=True))
 
 
 async def safe_edit_view(target: Message, text: str, reply_markup: InlineKeyboardMarkup | None = None) -> None:
@@ -592,6 +640,27 @@ class Database:
                     banned_at INTEGER NOT NULL,
                     PRIMARY KEY (chat_id, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS group_rules (
+                    chat_id    INTEGER PRIMARY KEY,
+                    rules_text TEXT NOT NULL DEFAULT '',
+                    updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS user_warns (
+                    chat_id     INTEGER NOT NULL,
+                    user_id     INTEGER NOT NULL,
+                    warns       INTEGER NOT NULL DEFAULT 0,
+                    last_reason TEXT NOT NULL DEFAULT '',
+                    updated_at  INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (chat_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS member_activity (
+                    chat_id   INTEGER NOT NULL,
+                    user_id   INTEGER NOT NULL,
+                    full_name TEXT NOT NULL DEFAULT '',
+                    msg_count INTEGER NOT NULL DEFAULT 0,
+                    last_seen INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (chat_id, user_id)
+                );
                 CREATE TABLE IF NOT EXISTS used_proofs (
                     chat_id   INTEGER NOT NULL,
                     user_id   INTEGER NOT NULL,
@@ -902,6 +971,85 @@ class Database:
             return {"active": active, "blacklisted": banned, "total_promoted": 0, "total_rejected": 0, "total_demoted": 0, "total_spam": 0}
         return {"active": active, "blacklisted": banned, **{k: int(row[k]) for k in ("total_promoted", "total_rejected", "total_demoted", "total_spam")}}
 
+    def set_rules(self, chat_id: int, rules_text: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO group_rules (chat_id, rules_text, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET rules_text = excluded.rules_text, updated_at = excluded.updated_at",
+                (chat_id, rules_text.strip()[:3500], int(time.time())),
+            )
+
+    def get_rules(self, chat_id: int) -> str:
+        row = self.conn.execute("SELECT rules_text FROM group_rules WHERE chat_id = ?", (chat_id,)).fetchone()
+        return str(row["rules_text"]) if row and row["rules_text"] else ""
+
+    def clear_rules(self, chat_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM group_rules WHERE chat_id = ?", (chat_id,))
+
+    def add_warn(self, chat_id: int, user_id: int, reason: str = "") -> int:
+        now = int(time.time())
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO user_warns (chat_id, user_id, warns, last_reason, updated_at) VALUES (?, ?, 1, ?, ?) "
+                "ON CONFLICT(chat_id, user_id) DO UPDATE SET warns = warns + 1, last_reason = excluded.last_reason, updated_at = excluded.updated_at",
+                (chat_id, user_id, reason.strip()[:200], now),
+            )
+        row = self.conn.execute("SELECT warns FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+        return int(row["warns"]) if row else 1
+
+    def remove_warn(self, chat_id: int, user_id: int) -> int:
+        row = self.conn.execute("SELECT warns FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+        if not row or int(row["warns"]) <= 0:
+            return 0
+        new_val = max(0, int(row["warns"]) - 1)
+        with self.conn:
+            if new_val == 0:
+                self.conn.execute("DELETE FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+            else:
+                self.conn.execute("UPDATE user_warns SET warns = ?, updated_at = ? WHERE chat_id = ? AND user_id = ?", (new_val, int(time.time()), chat_id, user_id))
+        return new_val
+
+    def reset_warns(self, chat_id: int, user_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id))
+
+    def get_warns(self, chat_id: int, user_id: int) -> tuple[int, str]:
+        row = self.conn.execute("SELECT warns, last_reason FROM user_warns WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+        if not row:
+            return 0, ""
+        return int(row["warns"]), str(row["last_reason"] or "")
+
+    def bump_activity(self, chat_id: int, user_id: int, full_name: str) -> None:
+        now = int(time.time())
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO member_activity (chat_id, user_id, full_name, msg_count, last_seen) VALUES (?, ?, ?, 1, ?) "
+                "ON CONFLICT(chat_id, user_id) DO UPDATE SET full_name = excluded.full_name, msg_count = msg_count + 1, last_seen = excluded.last_seen",
+                (chat_id, user_id, full_name[:120], now),
+            )
+
+    def get_activity_count(self, chat_id: int, user_id: int) -> int:
+        row = self.conn.execute("SELECT msg_count FROM member_activity WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
+        return int(row["msg_count"]) if row else 0
+
+    def get_top_members(self, chat_id: int, limit: int = 10) -> list[sqlite3.Row]:
+        return self.conn.execute(
+            "SELECT user_id, full_name, msg_count FROM member_activity WHERE chat_id = ? ORDER BY msg_count DESC LIMIT ?",
+            (chat_id, limit),
+        ).fetchall()
+
+    def get_global_counts(self) -> dict[str, int]:
+        def _c(sql: str) -> int:
+            row = self.conn.execute(sql).fetchone()
+            return int(row[0]) if row else 0
+        return {
+            "groups": _c("SELECT COUNT(*) FROM groups"),
+            "promoted": _c("SELECT COUNT(*) FROM promoted_users"),
+            "warns": _c("SELECT COALESCE(SUM(warns), 0) FROM user_warns"),
+            "active_users": _c("SELECT COUNT(DISTINCT user_id) FROM member_activity"),
+        }
+
     def export_backup(self, chat_ids: list[int]) -> dict:
         if not chat_ids:
             return {"version": 9, "exported_at": int(time.time()), "groups": []}
@@ -1036,12 +1184,13 @@ def make_captcha(mode: str = "math") -> tuple[str, int, InlineKeyboardMarkup]:
 def build_home_caption(user_name: str) -> str:
     ai_badge = "Gemini AI" if GEMINI_API_KEY else "الذكاء الأمني المدمج"
     return (
-        f"{ce('owner')} <b>مرحباً {safe_name(user_name)} في {safe_name(BOT_NAME)}</b>\n\n"
+        f"{ce('crown_gold')} <b>مرحباً {safe_name(user_name)} في {safe_name(BOT_NAME)}</b>\n\n"
         f"حارس مجموعتك للتحقق التلقائي من <b>@SpamBot</b> وحماية الحسابات بالذكاء الاصطناعي.\n\n"
-        f"{ce('star')} <b>المميزات:</b>\n"
-        f"{ce('bolt')} تحقق ورفع تلقائي بلقب <b>«{CUSTOM_TITLE}»</b> وسحب فوري عند المغادرة.\n"
-        f"{ce('ai')} مساعد ذكاء اصطناعي أمني ({ai_badge}).\n"
-        f"{ce('check')} فحص أمان الحساب، نموذج التماس رسمي، وحماية 24/7.\n\n"
+        f"{ce('sparkle')} <b>المميزات:</b>\n"
+        f"{ce('bolt_blue')} تحقق ورفع تلقائي بلقب <b>«{CUSTOM_TITLE}»</b> وسحب فوري عند المغادرة.\n"
+        f"{ce('brain')} مساعد ذكاء اصطناعي أمني ({ai_badge}).\n"
+        f"{ce('clock_24')} فحص أمان الحساب، نموذج التماس رسمي، وحماية 24/7.\n\n"
+        f"{ce('shield')} اكتب <b>مطور</b> أو <code>/dev</code> لعرض بطاقة المطور، أو <code>/help</code> لجميع الأوامر.\n"
         f"{ce('owner')} <b>المطور:</b> {DEV_NAME}"
     )
 
@@ -1049,15 +1198,19 @@ def build_home_caption(user_name: str) -> str:
 def build_home_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt"))],
-        [btn("مساعد الذكاء الاصطناعي (AI)", style="primary", callback_data="home:ai", emoji_id=ce_id("ai"))],
+        [btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue"))],
+        [btn("مساعد الذكاء الاصطناعي (AI)", style="primary", callback_data="home:ai", emoji_id=ce_id("brain"))],
         [
-            btn("فحص أمان حسابي", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield")),
+            btn("فحص أمان حسابي", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
             btn("نموذج فك القيد", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
         ],
         [
             btn("حالتي", style="primary", callback_data="home:profile", emoji_id=ce_id("stats")),
             btn("كيف يشتغل؟", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
+        ],
+        [
+            btn("بطاقة المطور", style="primary", callback_data="home:dev", emoji_id=ce_id("crown_gold")),
+            btn("حالة البوت (Ping)", style="primary", callback_data="home:ping", emoji_id=ce_id("pulse")),
         ],
         [btn("أضفني لمجموعتك", style="success", url=add_url, emoji_id=ce_id("admin"))],
     ])
@@ -1704,6 +1857,571 @@ async def cmd_restore(message: Message, bot: Bot) -> None:
 
 
 # ---------------------------------------------------------------------------
+# أدوات وميزات v10 (بطاقة المطور، الأيدي، البنج، القوانين، التحذيرات، الإشراف)
+# ---------------------------------------------------------------------------
+
+DEV_TRIGGER_WORDS = {"مطور", "المطور", "المبرمج", "صاحب البوت", "صانع البوت", "dev", "developer"}
+MAX_USER_WARNS = 3
+
+
+def _format_uptime(seconds: float) -> str:
+    total = max(0, int(seconds))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+    parts: list[str] = []
+    if days:
+        parts.append(f"{days}ي")
+    if hours:
+        parts.append(f"{hours}س")
+    if mins:
+        parts.append(f"{mins}د")
+    parts.append(f"{secs}ث")
+    return " ".join(parts)
+
+
+def _parse_duration(raw: str | None, default_seconds: int = 3600) -> int:
+    if not raw:
+        return default_seconds
+    m = re.fullmatch(r"(\d+)\s*([smhdدسي]?)", raw.strip().lower())
+    if not m:
+        return default_seconds
+    num = int(m.group(1))
+    unit = m.group(2)
+    mult = {"s": 1, "m": 60, "د": 60, "h": 3600, "س": 3600, "d": 86400, "ي": 86400}.get(unit, 60)
+    return max(60, min(num * mult, 30 * 86400))
+
+
+async def build_dev_card(bot: Bot) -> tuple[FSInputFile | str | None, str, InlineKeyboardMarkup]:
+    bio = DEV_BIO
+    photo: FSInputFile | str | None = FSInputFile(str(BANNER_PATH)) if BANNER_PATH.exists() else None
+    dev_username = DEV_USERNAME
+    dev_id = DEV_ID
+
+    lookup_ref: int | str | None = dev_id if dev_id else (f"@{dev_username}" if dev_username else None)
+    if lookup_ref:
+        try:
+            chat_info = await bot.get_chat(lookup_ref)
+            if chat_info.bio:
+                bio = chat_info.bio
+            if not dev_username and chat_info.username:
+                dev_username = chat_info.username
+            if not dev_id and chat_info.id:
+                dev_id = chat_info.id
+        except TelegramAPIError:
+            pass
+    if dev_id:
+        try:
+            photos = await bot.get_user_profile_photos(dev_id, limit=1)
+            if photos.total_count > 0 and photos.photos:
+                photo = photos.photos[0][-1].file_id
+        except TelegramAPIError:
+            pass
+
+    handle_line = f"\n{ce('tg_blue')} @{dev_username}" if dev_username else ""
+    caption = (
+        f"{ce('dev_coder')} • <b>Dev Bot</b> ↦ <code>BanShield AI</code>\n"
+        f"────────────────\n"
+        f"{ce('crown_gold')} • <b>Dev</b> ↦ <b>{safe_name(DEV_NAME)}</b> {ce('badge_gold')}\n"
+        f"{ce('heart')} • <b>Bio</b> ↦ {safe_name(bio)}"
+        f"{handle_line}\n"
+        f"{ce('laptop')} <b>الإصدار:</b> <code>v11</code> {ce('fire')}"
+    )
+    if dev_username:
+        dev_btn = btn(DEV_NAME, style="primary", url=f"https://t.me/{dev_username}", emoji_id=ce_id("crown_gold"))
+    elif dev_id:
+        dev_btn = btn(DEV_NAME, style="primary", url=f"tg://user?id={dev_id}", emoji_id=ce_id("crown_gold"))
+    else:
+        dev_btn = btn(DEV_NAME, style="primary", callback_data="home:back", emoji_id=ce_id("crown_gold"))
+    kb = InlineKeyboardMarkup(inline_keyboard=[[dev_btn]])
+    return photo, caption, kb
+
+
+async def send_dev_card(message: Message, bot: Bot) -> None:
+    photo, caption, kb = await build_dev_card(bot)
+    if photo is not None:
+        try:
+            await safe_answer_photo(message, photo, caption=caption, reply_markup=kb)
+            return
+        except TelegramAPIError:
+            pass
+    await safe_answer(message, caption, reply_markup=kb)
+
+
+@router.message(Command("dev"))
+async def cmd_dev(message: Message, bot: Bot) -> None:
+    await send_dev_card(message, bot)
+
+
+@router.message(Command("ping"))
+async def cmd_ping(message: Message) -> None:
+    t0 = time.monotonic()
+    sent = await safe_answer(message, f"{ce('dots')} جاري فحص السرعة...")
+    ms = int((time.monotonic() - t0) * 1000)
+    counts = get_db().get_global_counts()
+    text = (
+        f"{ce('bolt_blue')} <b>حالة البوت (BanShield AI v11)</b>\n\n"
+        f"{ce('pulse')} <b>الاستجابة:</b> <code>{ms} ms</code>\n"
+        f"{ce('clock_24')} <b>مدة التشغيل:</b> <code>{_format_uptime(time.monotonic() - BOT_START_TIME)}</code>\n"
+        f"{ce('stats')} <b>المجموعات:</b> <b>{counts['groups']}</b>\n"
+        f"{ce('user_ok')} <b>المرفوعون:</b> <b>{counts['promoted']}</b>\n"
+        f"{ce('warn')} <b>التحذيرات:</b> <b>{counts['warns']}</b>\n"
+        f"{ce('owner')} <b>المطور:</b> {DEV_NAME}"
+    )
+    await safe_edit_view(sent, text)
+
+
+@router.message(Command("id"))
+async def cmd_id(message: Message, bot: Bot) -> None:
+    target = message.reply_to_message.from_user if message.reply_to_message and message.reply_to_message.from_user else message.from_user
+    if not target:
+        return
+    lines = [
+        f"{ce('user')} <b>بطاقة الهوية</b>",
+        f"{ce('star')} <b>الاسم:</b> {safe_name(target.full_name)}",
+        f"{ce('info')} <b>المعرف الرقمي:</b> <code>{target.id}</code>",
+    ]
+    if target.username:
+        lines.append(f"{ce('telegram')} <b>اليوزر:</b> @{target.username}")
+    if message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        chat_id = message.chat.id
+        is_prom = get_db().is_promoted(chat_id, target.id)
+        is_wl = get_db().is_whitelisted(chat_id, target.id)
+        is_bl = get_db().is_blacklisted(chat_id, target.id)
+        msgs = get_db().get_activity_count(chat_id, target.id)
+        warns, _ = get_db().get_warns(chat_id, target.id)
+        role_txt = "مرفوع بلقب «" + CUSTOM_TITLE + "»" if is_prom else "عضو"
+        try:
+            cm = await bot.get_chat_member(chat_id, target.id)
+            if cm.status == ChatMemberStatus.CREATOR:
+                role_txt = "مالك المجموعة"
+            elif cm.status == ChatMemberStatus.ADMINISTRATOR:
+                role_txt = getattr(cm, "custom_title", None) or "مشرف"
+        except TelegramAPIError:
+            pass
+        lines.append(f"{ce('admin')} <b>الرتبة:</b> {safe_name(role_txt)}")
+        lines.append(f"{ce('stats')} <b>الرسائل:</b> <b>{msgs}</b>")
+        lines.append(f"{ce('warn')} <b>التحذيرات:</b> <b>{warns}/{MAX_USER_WARNS}</b>")
+        flags = []
+        if is_wl:
+            flags.append(f"{ce('free_solid')} قائمة بيضاء")
+        if is_bl:
+            flags.append(f"{ce('ban_badge')} محظور")
+        if flags:
+            lines.append(" | ".join(flags))
+    await safe_answer(message, "\n".join(lines))
+
+
+@router.message(Command("rules"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_rules(message: Message) -> None:
+    rules = get_db().get_rules(message.chat.id)
+    if not rules:
+        await safe_answer(message, f"{ce('doc')} لم يتم تعيين قوانين لهذه المجموعة بعد.\nالمشرف يمكنه استخدام <code>/setrules النص</code>.")
+        return
+    await safe_answer(message, f"{ce('pin')} <b>قوانين {safe_name(message.chat.title or 'المجموعة')}</b>\n\n{safe_name(rules)}")
+
+
+@router.message(Command("setrules"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_setrules(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    txt = (command.args or "").strip()
+    if not txt:
+        await safe_answer(message, f"{ce('warn')} الاستخدام: <code>/setrules نص القوانين</code>")
+        return
+    get_db().set_rules(message.chat.id, txt)
+    await safe_answer(message, f"{ce('check_bold')} تم حفظ قوانين المجموعة بنجاح.")
+
+
+@router.message(Command("delrules"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_delrules(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    get_db().clear_rules(message.chat.id)
+    await safe_answer(message, f"{ce('check')} تم حذف قوانين المجموعة.")
+
+
+@router.message(Command("info", "groupinfo"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_groupinfo(message: Message) -> None:
+    chat_id = message.chat.id
+    cfg = get_db().get_group(chat_id)
+    st = get_db().get_stats(chat_id)
+    daily = get_db().get_daily_stats(chat_id)
+    words_cnt = len(get_db().get_banned_words(chat_id))
+    wl_cnt = len(get_db().get_whitelist(chat_id))
+    bl_cnt = len(get_db().get_blacklist(chat_id))
+    lock_txt = f"{ce('lock_shield')} مقفولة" if cfg.lock_mode else f"{ce('dot_lime')} مفتوحة"
+    log_txt = f"<code>{cfg.log_chat_id}</code>" if cfg.log_chat_id else "غير مفعّلة"
+    text = (
+        f"{ce('crest')} <b>ملخص حماية {safe_name(message.chat.title or 'المجموعة')}</b>\n\n"
+        f"{ce('gears_blue')} <b>الوضع:</b> {'تلقائي' if cfg.mode == 'auto' else 'موافقة مشرف'}\n"
+        f"{ce('bell')} <b>الحالة:</b> {lock_txt}\n"
+        f"{ce('user_ok')} <b>المرفوعون:</b> <b>{st['promoted']}</b> | <b>قائمة بيضاء:</b> <b>{wl_cnt}</b> | <b>سوداء:</b> <b>{bl_cnt}</b>\n"
+        f"{ce('ban')} <b>الكلمات الممنوعة:</b> <b>{words_cnt}</b>\n"
+        f"{ce('clock')} <b>انتهاء الصلاحية:</b> {f'{cfg.expire_hours} ساعة' if cfg.expire_hours else 'دائم'}\n"
+        f"{ce('star')} <b>هدف الثقة:</b> {cfg.trust_target} رسالة\n"
+        f"{ce('pin')} <b>قناة السجل:</b> {log_txt}\n"
+        f"{ce('stats')} <b>اليوم:</b> حذف {daily.get('deleted', 0)} | تحقق {daily.get('verified', 0)}"
+    )
+    await safe_answer(message, text)
+
+
+@router.message(Command("top"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_top(message: Message) -> None:
+    rows = get_db().get_top_members(message.chat.id, limit=10)
+    if not rows:
+        await safe_answer(message, f"{ce('stats')} لا توجد إحصائيات تفاعل بعد.")
+        return
+    medals = [ce("crown_gold"), ce("star_gold"), ce("fire")]
+    lines = [f"{ce('pulse')} <b>أكثر الأعضاء تفاعلاً</b>\n"]
+    for idx, r in enumerate(rows, 1):
+        prefix = medals[idx - 1] if idx <= 3 else f"<b>{idx}.</b>"
+        lines.append(f"{prefix} {safe_name(r['full_name'] or str(r['user_id']))} — <b>{r['msg_count']}</b> رسالة")
+    await safe_answer(message, "\n".join(lines))
+
+
+@router.message(Command("warn"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_warn(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/warn السبب</code>.")
+        return
+    target = message.reply_to_message.from_user
+    if target.is_bot or await is_group_admin(bot, message.chat.id, target.id):
+        await safe_answer(message, f"{ce('ban')} لا يمكن تحذير المشرفين أو البوتات.")
+        return
+    reason = (command.args or "مخالفة قوانين المجموعة").strip()
+    warns = get_db().add_warn(message.chat.id, target.id, reason)
+    if warns >= MAX_USER_WARNS:
+        until = int(time.time()) + 86400
+        try:
+            await bot.restrict_chat_member(
+                message.chat.id, target.id,
+                permissions=ChatPermissions(can_send_messages=False),
+                until_date=until,
+            )
+            get_db().reset_warns(message.chat.id, target.id)
+            await safe_answer(message, f"{ce('ban_badge')} تم كتم <b>{safe_name(target.full_name)}</b> لمدة 24 ساعة بعد وصوله إلى {MAX_USER_WARNS}/{MAX_USER_WARNS} تحذيرات.\nالسبب الأخير: {safe_name(reason)}")
+            return
+        except TelegramAPIError:
+            pass
+    await safe_answer(message, f"{ce('warn')} <b>تحذير جديد ({warns}/{MAX_USER_WARNS})</b>\nالعضو: <b>{safe_name(target.full_name)}</b>\nالسبب: {safe_name(reason)}")
+
+
+@router.message(Command("unwarn"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unwarn(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/unwarn</code>.")
+        return
+    target = message.reply_to_message.from_user
+    left = get_db().remove_warn(message.chat.id, target.id)
+    await safe_answer(message, f"{ce('check_bold')} تم تقليل تحذيرات <b>{safe_name(target.full_name)}</b> — المتبقي: <b>{left}/{MAX_USER_WARNS}</b>.")
+
+
+@router.message(Command("warns"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_warns(message: Message) -> None:
+    target = message.reply_to_message.from_user if message.reply_to_message and message.reply_to_message.from_user else message.from_user
+    if not target:
+        return
+    warns, reason = get_db().get_warns(message.chat.id, target.id)
+    extra = f"\nآخر سبب: {safe_name(reason)}" if reason else ""
+    await safe_answer(message, f"{ce('warn')} تحذيرات <b>{safe_name(target.full_name)}</b>: <b>{warns}/{MAX_USER_WARNS}</b>{extra}")
+
+
+@router.message(Command("mute"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_mute(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/mute 10m</code> أو <code>/mute 2h</code>.")
+        return
+    target = message.reply_to_message.from_user
+    secs = _parse_duration(command.args, default_seconds=3600)
+    try:
+        await bot.restrict_chat_member(
+            message.chat.id, target.id,
+            permissions=ChatPermissions(can_send_messages=False),
+            until_date=int(time.time()) + secs,
+        )
+        await safe_answer(message, f"{ce('busy_badge')} تم كتم <b>{safe_name(target.full_name)}</b> لمدة <code>{_format_uptime(secs)}</code>.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر الكتم: {safe_name(str(err)[:120])}")
+
+
+@router.message(Command("unmute"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unmute(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/unmute</code>.")
+        return
+    target = message.reply_to_message.from_user
+    try:
+        await bot.restrict_chat_member(
+            message.chat.id, target.id,
+            permissions=ChatPermissions(
+                can_send_messages=True, can_send_audios=True, can_send_documents=True,
+                can_send_photos=True, can_send_videos=True, can_send_video_notes=True,
+                can_send_voice_notes=True, can_send_polls=True, can_send_other_messages=True,
+                can_add_web_page_previews=True,
+            ),
+        )
+        await safe_answer(message, f"{ce('check_bold')} تم فك الكتم عن <b>{safe_name(target.full_name)}</b>.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر فك الكتم: {safe_name(str(err)[:120])}")
+
+
+@router.message(Command("kick"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_kick(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/kick</code>.")
+        return
+    target = message.reply_to_message.from_user
+    try:
+        await reset_member_on_leave(bot, message.chat.id, target.id, "kick")
+        await bot.ban_chat_member(message.chat.id, target.id)
+        await bot.unban_chat_member(message.chat.id, target.id)
+        await safe_answer(message, f"{ce('no_entry')} تم طرد <b>{safe_name(target.full_name)}</b> وتصفير حالته.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر الطرد: {safe_name(str(err)[:120])}")
+
+
+@router.message(Command("ban"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_ban(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو بالأمر <code>/ban</code>.")
+        return
+    target = message.reply_to_message.from_user
+    try:
+        await reset_member_on_leave(bot, message.chat.id, target.id, "ban")
+        await bot.ban_chat_member(message.chat.id, target.id)
+        await safe_answer(message, f"{ce('ban_badge')} تم حظر <b>{safe_name(target.full_name)}</b> وتصفير حالته.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر الحظر: {safe_name(str(err)[:120])}")
+
+
+@router.message(Command("unban"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unban(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    uid: int | None = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        uid = message.reply_to_message.from_user.id
+    elif command.args and command.args.strip().isdigit():
+        uid = int(command.args.strip())
+    if not uid:
+        await safe_answer(message, f"{ce('warn')} ردّ على رسالة العضو أو اكتب <code>/unban USER_ID</code>.")
+        return
+    try:
+        await bot.unban_chat_member(message.chat.id, uid, only_if_banned=True)
+        await safe_answer(message, f"{ce('check_bold')} تم فك الحظر عن <code>{uid}</code>.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر فك الحظر: {safe_name(str(err)[:120])}")
+
+
+@router.message(Command("lock"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_lock(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    get_db().set_group_flag(message.chat.id, "lock_mode", 1)
+    await safe_answer(message, f"{ce('lock_shield')} تم <b>تفعيل القفل الطارئ</b> — تم منع إرسال الرسائل للمرفوعين مؤقتاً.")
+
+
+@router.message(Command("unlock"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unlock(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    get_db().set_group_flag(message.chat.id, "lock_mode", 0)
+    await safe_answer(message, f"{ce('dot_lime')} تم <b>فتح المجموعة</b> وإلغاء القفل الطارئ.")
+
+
+@router.message(Command("purge"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_purge(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if message.reply_to_message:
+        start_id = message.reply_to_message.message_id
+        end_id = message.message_id
+    elif command.args and command.args.strip().isdigit():
+        n = max(1, min(int(command.args.strip()), 50))
+        start_id = max(1, message.message_id - n)
+        end_id = message.message_id
+    else:
+        await safe_answer(message, f"{ce('warn')} ردّ على أول رسالة بالأمر <code>/purge</code> أو اكتب <code>/purge 10</code>.")
+        return
+    deleted = 0
+    for mid in range(end_id, start_id - 1, -1):
+        try:
+            await bot.delete_message(message.chat.id, mid)
+            deleted += 1
+        except TelegramAPIError:
+            pass
+    note = await safe_answer(message, f"{ce('check_bold')} تم مسح <b>{deleted}</b> رسالة.")
+    await asyncio.sleep(4)
+    try:
+        await note.delete()
+    except TelegramAPIError:
+        pass
+
+
+# ميزات v11 الإضافية (/stats, /emojis, /calc, /poll, /pin, /unpin, /nick, /broadcast)
+# ---------------------------------------------------------------------------
+
+_SAFE_OPS = {
+    ast.Add: lambda a, b: a + b,
+    ast.Sub: lambda a, b: a - b,
+    ast.Mult: lambda a, b: a * b,
+    ast.Div: lambda a, b: a / b,
+    ast.Pow: lambda a, b: a ** b if abs(b) <= 12 else (_ for _ in ()).throw(ValueError("pow")),
+    ast.Mod: lambda a, b: a % b,
+    ast.USub: lambda a: -a,
+    ast.UAdd: lambda a: +a,
+}
+
+
+def _safe_calc_eval(expr: str) -> float:
+    node = ast.parse(expr, mode="eval").body
+
+    def _ev(n: ast.AST) -> float:
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return float(n.value)
+        if isinstance(n, ast.BinOp) and type(n.op) in _SAFE_OPS:
+            return float(_SAFE_OPS[type(n.op)](_ev(n.left), _ev(n.right)))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in _SAFE_OPS:
+            return float(_SAFE_OPS[type(n.op)](_ev(n.operand)))
+        raise ValueError("unsupported")
+
+    return _ev(node)
+
+
+@router.message(Command("stats"))
+async def cmd_global_stats(message: Message) -> None:
+    counts = get_db().get_global_counts()
+    text = (
+        f"{ce('crest')} <b>إحصائيات {safe_name(BOT_NAME)} v11</b>\n\n"
+        f"{ce('folder')} <b>المجموعات المسجلة:</b> <b>{counts['groups']}</b>\n"
+        f"{ce('badge_gold')} <b>الأعضاء المرفوعون:</b> <b>{counts['promoted']}</b>\n"
+        f"{ce('fire')} <b>الأعضاء المتفاعلون:</b> <b>{counts['active_users']}</b>\n"
+        f"{ce('scam_badge')} <b>إجمالي التحذيرات:</b> <b>{counts['warns']}</b>\n"
+        f"{ce('clock_24')} <b>مدة التشغيل:</b> <code>{_format_uptime(time.monotonic() - BOT_START_TIME)}</code>\n"
+        f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
+    )
+    await safe_answer(message, text)
+
+
+@router.message(Command("emojis"))
+async def cmd_emojis(message: Message) -> None:
+    text = (
+        f"{ce('sparkle')} <b>معرض الإيموجي المميّز (v11)</b>\n\n"
+        f"{ce('crown_gold')} {ce('badge_gold')} {ce('star_gold')} {ce('dev_coder')} {ce('laptop')} {ce('brain')}\n"
+        f"{ce('shield_silver')} {ce('lock_shield')} {ce('crest')} {ce('gears_blue')} {ce('toggle')} {ce('folder')}\n"
+        f"{ce('free_badge')} {ce('free_solid')} {ce('busy_badge')} {ce('scam_badge')} {ce('ban_badge')} {ce('no_entry')}\n"
+        f"{ce('bolt_blue')} {ce('fire')} {ce('clock_24')} {ce('dot_lime')} {ce('dot_teal')} {ce('heart')}\n"
+        f"{ce('tg_blue')} {ce('tg_pink')} {ce('badge_crimson')} {ce('check_blue')} {ce('astronaut')} {ce('github')}"
+    )
+    await safe_answer(message, text)
+
+
+@router.message(Command("calc"))
+async def cmd_calc(message: Message, command: CommandObject) -> None:
+    expr = (command.args or "").strip()
+    if not expr or len(expr) > 64:
+        await safe_answer(message, f"{ce('laptop')} الاستخدام: <code>/calc (25 + 15) * 3</code>")
+        return
+    try:
+        val = _safe_calc_eval(expr)
+        pretty = str(int(val)) if val.is_integer() else f"{val:.6g}"
+        await safe_answer(message, f"{ce('bolt_blue')} <code>{safe_name(expr)}</code> = <b>{pretty}</b>")
+    except Exception:
+        await safe_answer(message, f"{ce('scam_badge')} تعبير حسابي غير صالح.")
+
+
+@router.message(Command("poll"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_poll(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    parts = [p.strip() for p in (command.args or "").split("|") if p.strip()]
+    if len(parts) < 3 or len(parts) > 11:
+        await safe_answer(message, f"{ce('toggle')} الاستخدام:\n<code>/poll السؤال | خيار 1 | خيار 2</code>")
+        return
+    try:
+        await bot.send_poll(message.chat.id, question=parts[0][:300], options=parts[1:11], is_anonymous=False)
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('scam_badge')} تعذّر إنشاء الاستفتاء: {safe_name(str(err)[:100])}")
+
+
+@router.message(Command("pin"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_pin(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message:
+        await safe_answer(message, f"{ce('pin')} ردّ على الرسالة بالأمر <code>/pin</code>.")
+        return
+    try:
+        await bot.pin_chat_message(message.chat.id, message.reply_to_message.message_id, disable_notification=True)
+        await safe_answer(message, f"{ce('check_blue')} تم تثبيت الرسالة بنجاح.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('scam_badge')} تعذّر التثبيت: {safe_name(str(err)[:100])}")
+
+
+@router.message(Command("unpin"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_unpin(message: Message, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    try:
+        if message.reply_to_message:
+            await bot.unpin_chat_message(message.chat.id, message.reply_to_message.message_id)
+        else:
+            await bot.unpin_chat_message(message.chat.id)
+        await safe_answer(message, f"{ce('dot_lime')} تم إلغاء التثبيت.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('scam_badge')} تعذّر إلغاء التثبيت: {safe_name(str(err)[:100])}")
+
+
+@router.message(Command("nick"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
+async def cmd_nick(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not await is_group_admin(bot, message.chat.id, message.from_user.id):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        await safe_answer(message, f"{ce('badge_gold')} ردّ على رسالة العضو بالأمر <code>/nick اللقب</code>.")
+        return
+    title = (command.args or "").strip()[:16]
+    if not title:
+        await safe_answer(message, f"{ce('badge_gold')} اكتب اللقب بعد الأمر (بحد أقصى 16 حرف).")
+        return
+    target = message.reply_to_message.from_user
+    try:
+        await bot.set_chat_administrator_custom_title(message.chat.id, target.id, title)
+        await safe_answer(message, f"{ce('badge_gold')} تم تغيير لقب <b>{safe_name(target.full_name)}</b> إلى <b>«{safe_name(title)}»</b>.")
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('scam_badge')} تأكد أن العضو مشرف مرفوع من البوت أولاً: {safe_name(str(err)[:100])}")
+
+
+@router.message(Command("broadcast"), F.chat.type == ChatType.PRIVATE)
+async def cmd_broadcast(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not message.from_user or not DEV_ID or message.from_user.id != DEV_ID:
+        await safe_answer(message, f"{ce('ban_badge')} هذا الأمر مخصّص للمطور فقط.")
+        return
+    text = (command.args or "").strip()
+    if not text:
+        await safe_answer(message, f"{ce('tg_pink')} الاستخدام: <code>/broadcast الرسالة</code>")
+        return
+    rows = get_db().conn.execute("SELECT chat_id FROM groups").fetchall()
+    ok = 0
+    for r in rows:
+        res = await safe_send(bot, int(r["chat_id"]), f"{ce('fire')} <b>إعلان من المطور</b>\n\n{safe_name(text)}")
+        if res is not None:
+            ok += 1
+    await safe_answer(message, f"{ce('free_solid')} تم إرسال الإعلان إلى <b>{ok}/{len(rows)}</b> مجموعة.")
+
+
 # المحادثة الخاصة
 # ---------------------------------------------------------------------------
 
@@ -1725,20 +2443,28 @@ async def cmd_ai(message: Message, command: CommandObject) -> None:
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    await safe_answer(
-        message,
-        f"{ce('info')} <b>أوامر {safe_name(BOT_NAME)}</b>\n\n"
-        f"<code>/start</code> — القائمة الرئيسية\n"
-        f"<code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
-        f"<code>/panel</code> — لوحة تحكم المجموعة\n"
-        f"<code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
-        f"<code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
-        f"<code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
-        f"<code>/setwelcome</code> | <code>/resetwelcome</code>\n"
-        f"<code>/backup</code> | <code>/restore</code>\n\n"
-        f"{ce('owner')} المطور: {DEV_NAME}",
+    text = (
+        f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)} v11</b>\n\n"
+        f"{ce('owner')} <b>عامة:</b>\n"
+        f"{ce('dot_green')} <code>/start</code> — القائمة الرئيسية\n"
+        f"{ce('dot_green')} <code>/dev</code> أو اكتب <b>مطور</b> — بطاقة المطور\n"
+        f"{ce('dot_green')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
+        f"{ce('dot_green')} <code>/id</code> أو <b>ايدي</b> — بطاقة الهوية والرسائل\n"
+        f"{ce('dot_green')} <code>/ping</code> أو <b>بنج</b> — السرعة ومدة التشغيل\n"
+        f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
+        f"{ce('fire')} <code>/stats</code> | <code>/emojis</code> | <code>/calc</code>\n\n"
+        f"{ce('admin')} <b>إشراف المجموعات:</b>\n"
+        f"{ce('gear')} <code>/panel</code> — لوحة التحكم\n"
+        f"{ce('info')} <code>/info</code> | <code>/top</code> | <code>/report</code>\n"
+        f"{ce('pin')} <code>/rules</code> | <code>/setrules</code> | <code>/delrules</code>\n"
+        f"{ce('warn')} <code>/warn</code> | <code>/unwarn</code> | <code>/warns</code>\n"
+        f"{ce('blocked')} <code>/mute</code> | <code>/unmute</code> | <code>/kick</code> | <code>/ban</code> | <code>/unban</code>\n"
+        f"{ce('red_badge')} <code>/lock</code> | <code>/unlock</code> | <code>/purge</code>\n"
+        f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/addword</code> | <code>/delword</code>\n"
+        f"{ce('toggle')} <code>/poll</code> | <code>/pin</code> | <code>/unpin</code> | <code>/nick</code>\n\n"
+        f"{ce('owner')} <b>المطور:</b> {DEV_NAME}"
     )
-
+    await safe_answer(message, text)
 
 @router.message(Command("cancel"), F.chat.type == ChatType.PRIVATE)
 async def cmd_cancel(message: Message) -> None:
@@ -1794,6 +2520,20 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
 
     action = data.split(":", 1)[1]
     back_kb = InlineKeyboardMarkup(inline_keyboard=[[btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))]])
+    if action == "dev":
+        await send_dev_card(callback.message, bot)
+        return
+    if action == "ping":
+        counts = get_db().get_global_counts()
+        await safe_edit_view(
+            callback.message,
+            f"{ce('bolt')} <b>حالة البوت (v10)</b>\n\n"
+            f"{ce('clock_24')} <b>مدة التشغيل:</b> <code>{_format_uptime(time.monotonic() - BOT_START_TIME)}</code>\n"
+            f"{ce('stats')} <b>المجموعات:</b> <b>{counts['groups']}</b> | <b>المرفوعون:</b> <b>{counts['promoted']}</b>\n"
+            f"{ce('owner')} <b>المطور:</b> {DEV_NAME}",
+            back_kb,
+        )
+        return
     if action == "back":
         ai_chat_users.discard(user.id)
         me = await bot.get_me()
@@ -1900,6 +2640,21 @@ async def on_cancel_button(callback: CallbackQuery) -> None:
 
 @router.message(F.chat.type == ChatType.PRIVATE)
 async def on_private_message(message: Message, bot: Bot) -> None:
+    if message.text and message.text.strip().lower() in DEV_TRIGGER_WORDS:
+        await send_dev_card(message, bot)
+        return
+    if message.text and message.text.strip().lower() in {"بنج", "سرعة"}:
+        await cmd_ping(message)
+        return
+    if message.text and message.text.strip().lower() in {"ايدي", "معرفي"}:
+        await cmd_id(message, bot)
+        return
+    if message.text and message.text.strip().lower() in {"احصائيات", "الاحصائيات"}:
+        await cmd_global_stats(message)
+        return
+    if message.text and message.text.strip().lower() in {"ايموجي", "الايموجي"}:
+        await cmd_emojis(message)
+        return
     user = message.from_user
     if not user:
         return
@@ -2013,6 +2768,26 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
     chat_id = message.chat.id
     cfg = get_db().get_group(chat_id)
     raw_text = message.text or message.caption or ""
+    get_db().bump_activity(chat_id, user.id, user.full_name)
+    low_trigger = raw_text.strip().lower()
+    if low_trigger in DEV_TRIGGER_WORDS:
+        await send_dev_card(message, bot)
+        return
+    if low_trigger in {"ايدي", "معرفي", "كشف"}:
+        await cmd_id(message, bot)
+        return
+    if low_trigger in {"بنج", "سرعة"}:
+        await cmd_ping(message)
+        return
+    if low_trigger in {"القوانين", "قوانين"}:
+        await cmd_rules(message)
+        return
+    if low_trigger in {"التوب", "المتفاعلين"}:
+        await cmd_top(message)
+        return
+    if low_trigger in {"معلومات", "حالة القروب"}:
+        await cmd_groupinfo(message)
+        return
     is_wl = get_db().is_whitelisted(chat_id, user.id)
     is_prom = get_db().is_promoted(chat_id, user.id)
 
@@ -2169,6 +2944,12 @@ async def setup_bot_commands(bot: Bot) -> None:
             BotCommand(command="ai", description="مساعد الذكاء الاصطناعي الأمني"),
             BotCommand(command="backup", description="نسخة احتياطية لإعدادات مجموعاتك"),
             BotCommand(command="restore", description="استعادة نسخة احتياطية"),
+            BotCommand(command="dev", description="بطاقة المطور"),
+            BotCommand(command="id", description="بطاقة الهوية"),
+            BotCommand(command="ping", description="حالة وسرعة البوت"),
+            BotCommand(command="stats", description="إحصائيات البوت"),
+            BotCommand(command="emojis", description="معرض الإيموجي المميّز"),
+            BotCommand(command="calc", description="آلة حاسبة سريعة"),
             BotCommand(command="help", description="عرض الأوامر"),
             BotCommand(command="cancel", description="إلغاء العملية الحالية"),
         ], scope=BotCommandScopeAllPrivateChats())
@@ -2183,6 +2964,19 @@ async def setup_bot_commands(bot: Bot) -> None:
             BotCommand(command="setlog", description="تحديد قناة السجل"),
             BotCommand(command="report", description="تقرير اليوم"),
             BotCommand(command="setwelcome", description="تعديل الترحيب"),
+            BotCommand(command="dev", description="بطاقة المطور"),
+            BotCommand(command="id", description="بطاقة الهوية"),
+            BotCommand(command="info", description="ملخص حماية المجموعة"),
+            BotCommand(command="top", description="أكثر الأعضاء تفاعلاً"),
+            BotCommand(command="rules", description="عرض القوانين"),
+            BotCommand(command="warn", description="تحذير عضو"),
+            BotCommand(command="mute", description="كتم عضو"),
+            BotCommand(command="kick", description="طرد عضو"),
+            BotCommand(command="ban", description="حظر عضو"),
+            BotCommand(command="purge", description="مسح رسائل"),
+            BotCommand(command="poll", description="إنشاء استفتاء"),
+            BotCommand(command="pin", description="تثبيت رسالة"),
+            BotCommand(command="nick", description="تغيير لقب عضو"),
             BotCommand(command="backup", description="إرسال نسخة احتياطية للخاص"),
         ], scope=BotCommandScopeAllGroupChats())
     except TelegramAPIError as err:
@@ -2207,7 +3001,7 @@ async def main() -> None:
     await setup_bot_commands(bot)
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
-    logger.info("Starting %s v9 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v11 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
