@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import io
+import image_studio
 import html
 import inspect
 import json
@@ -44,6 +46,7 @@ from aiogram.types import (
     ChatMemberUpdated,
     ChatPermissions,
     ErrorEvent,
+    BufferedInputFile,
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -57,7 +60,7 @@ from aiogram.types import (
 
 DEV_NAME = os.getenv("DEV_NAME", "𓆩 𝑫𝑰𝑪𝑻𝑨𝑻𝑶𝑹 𓆪")
 DEV_USERNAME = os.getenv("DEV_USERNAME", "").strip().lstrip("@")
-DEV_ID = int(os.getenv("DEV_ID", "0") or "0")
+DEV_ID = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
 DEV_BIO = os.getenv("DEV_BIO", "الحمد لله دائماً مطمئناً")
 BOT_START_TIME = time.monotonic()
 BOT_NAME = os.getenv("BOT_NAME", "BanShield AI | درع التحقق")
@@ -155,7 +158,7 @@ CE: dict[str, tuple[str, str]] = {
     "telegram": ("5355319293166763440", "✈️"),
     "vip": ("5354995255064147148", "🎉"),
     "clock": ("6030590591362931723", "⏱️"),
-    # --- New TajalyanEmoji pack additions (v11) ---
+    # --- New TajalyanEmoji pack additions (v13) ---
     "check_blue": ("5972185809300753162", "✅"),
     "laptop": ("5971818172985117571", "💻"),
     "dev_coder": ("5971831809506282660", "🧑‍💻"),
@@ -1188,9 +1191,9 @@ def build_home_caption(user_name: str) -> str:
         f"حارس مجموعتك للتحقق التلقائي من <b>@SpamBot</b> وحماية الحسابات بالذكاء الاصطناعي.\n\n"
         f"{ce('sparkle')} <b>المميزات:</b>\n"
         f"{ce('bolt_blue')} تحقق ورفع تلقائي بلقب <b>«{CUSTOM_TITLE}»</b> وسحب فوري عند المغادرة.\n"
-        f"{ce('brain')} مساعد ذكاء اصطناعي أمني ({ai_badge}).\n"
-        f"{ce('clock_24')} فحص أمان الحساب، نموذج التماس رسمي، وحماية 24/7.\n\n"
-        f"{ce('shield')} اكتب <b>مطور</b> أو <code>/dev</code> لعرض بطاقة المطور، أو <code>/help</code> لجميع الأوامر.\n"
+        f"{ce('ai')} مساعد ذكاء اصطناعي أمني ({ai_badge}).\n"
+        f"{ce('check_blue')} فحص أمان الحساب، نموذج التماس رسمي، وحماية 24/7.\n\n"
+        f"{ce('shield')} اكتب <b>مطور</b> أو <code>/dev</code> لمعلومات المطور، أو <code>/help</code> لجميع الأوامر.\n"
         f"{ce('owner')} <b>المطور:</b> {DEV_NAME}"
     )
 
@@ -1198,23 +1201,17 @@ def build_home_caption(user_name: str) -> str:
 def build_home_keyboard(bot_username: str) -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
     return InlineKeyboardMarkup(inline_keyboard=[
-        [btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue"))],
-        [btn("مساعد الذكاء الاصطناعي (AI)", style="primary", callback_data="home:ai", emoji_id=ce_id("brain"))],
+        [
+            btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
+            btn("كيف يشتغل؟", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
+        ],
+        [btn("مساعد الذكاء الاصطناعي (AI)", style="primary", callback_data="home:ai", emoji_id=ce_id("ai"))],
         [
             btn("فحص أمان حسابي", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
             btn("نموذج فك القيد", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
         ],
-        [
-            btn("حالتي", style="primary", callback_data="home:profile", emoji_id=ce_id("stats")),
-            btn("كيف يشتغل؟", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
-        ],
-        [
-            btn("بطاقة المطور", style="primary", callback_data="home:dev", emoji_id=ce_id("crown_gold")),
-            btn("حالة البوت (Ping)", style="primary", callback_data="home:ping", emoji_id=ce_id("pulse")),
-        ],
         [btn("أضفني لمجموعتك", style="success", url=add_url, emoji_id=ce_id("admin"))],
     ])
-
 
 def build_checklist_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     done = get_db().get_checklist(user_id)
@@ -1857,7 +1854,7 @@ async def cmd_restore(message: Message, bot: Bot) -> None:
 
 
 # ---------------------------------------------------------------------------
-# أدوات وميزات v10 (بطاقة المطور، الأيدي، البنج، القوانين، التحذيرات، الإشراف)
+# أدوات وميزات v10 (المطور، الأيدي، البنج، القوانين، التحذيرات، الإشراف)
 # ---------------------------------------------------------------------------
 
 DEV_TRIGGER_WORDS = {"مطور", "المطور", "المبرمج", "صاحب البوت", "صانع البوت", "dev", "developer"}
@@ -1894,6 +1891,7 @@ def _parse_duration(raw: str | None, default_seconds: int = 3600) -> int:
 
 async def build_dev_card(bot: Bot) -> tuple[FSInputFile | str | None, str, InlineKeyboardMarkup]:
     bio = DEV_BIO
+    dev_display = DEV_NAME
     photo: FSInputFile | str | None = FSInputFile(str(BANNER_PATH)) if BANNER_PATH.exists() else None
     dev_username = DEV_USERNAME
     dev_id = DEV_ID
@@ -1904,38 +1902,39 @@ async def build_dev_card(bot: Bot) -> tuple[FSInputFile | str | None, str, Inlin
             chat_info = await bot.get_chat(lookup_ref)
             if chat_info.bio:
                 bio = chat_info.bio
-            if not dev_username and chat_info.username:
+            live_name = " ".join(p for p in (chat_info.first_name, chat_info.last_name) if p).strip()
+            if live_name:
+                dev_display = live_name
+            if chat_info.username:
                 dev_username = chat_info.username
-            if not dev_id and chat_info.id:
+            if chat_info.id:
                 dev_id = chat_info.id
-        except TelegramAPIError:
-            pass
+        except TelegramAPIError as err:
+            logger.warning("build_dev_card get_chat failed: %s", err)
     if dev_id:
         try:
             photos = await bot.get_user_profile_photos(dev_id, limit=1)
             if photos.total_count > 0 and photos.photos:
                 photo = photos.photos[0][-1].file_id
-        except TelegramAPIError:
-            pass
+        except TelegramAPIError as err:
+            logger.warning("build_dev_card get_user_profile_photos failed: %s", err)
 
     handle_line = f"\n{ce('tg_blue')} @{dev_username}" if dev_username else ""
     caption = (
         f"{ce('dev_coder')} • <b>Dev Bot</b> ↦ <code>BanShield AI</code>\n"
         f"────────────────\n"
-        f"{ce('crown_gold')} • <b>Dev</b> ↦ <b>{safe_name(DEV_NAME)}</b> {ce('badge_gold')}\n"
+        f"{ce('crown_gold')} • <b>Dev</b> ↦ <b>{safe_name(dev_display)}</b> {ce('badge_gold')}\n"
         f"{ce('heart')} • <b>Bio</b> ↦ {safe_name(bio)}"
-        f"{handle_line}\n"
-        f"{ce('laptop')} <b>الإصدار:</b> <code>v11</code> {ce('fire')}"
+        f"{handle_line}"
     )
     if dev_username:
-        dev_btn = btn(DEV_NAME, style="primary", url=f"https://t.me/{dev_username}", emoji_id=ce_id("crown_gold"))
+        dev_btn = btn(dev_display, style="primary", url=f"https://t.me/{dev_username}", emoji_id=ce_id("crown_gold"))
     elif dev_id:
-        dev_btn = btn(DEV_NAME, style="primary", url=f"tg://user?id={dev_id}", emoji_id=ce_id("crown_gold"))
+        dev_btn = btn(dev_display, style="primary", url=f"tg://user?id={dev_id}", emoji_id=ce_id("crown_gold"))
     else:
-        dev_btn = btn(DEV_NAME, style="primary", callback_data="home:back", emoji_id=ce_id("crown_gold"))
+        dev_btn = btn(dev_display, style="primary", callback_data="home:back", emoji_id=ce_id("crown_gold"))
     kb = InlineKeyboardMarkup(inline_keyboard=[[dev_btn]])
     return photo, caption, kb
-
 
 async def send_dev_card(message: Message, bot: Bot) -> None:
     photo, caption, kb = await build_dev_card(bot)
@@ -1960,7 +1959,7 @@ async def cmd_ping(message: Message) -> None:
     ms = int((time.monotonic() - t0) * 1000)
     counts = get_db().get_global_counts()
     text = (
-        f"{ce('bolt_blue')} <b>حالة البوت (BanShield AI v11)</b>\n\n"
+        f"{ce('bolt_blue')} <b>حالة البوت (BanShield AI v13)</b>\n\n"
         f"{ce('pulse')} <b>الاستجابة:</b> <code>{ms} ms</code>\n"
         f"{ce('clock_24')} <b>مدة التشغيل:</b> <code>{_format_uptime(time.monotonic() - BOT_START_TIME)}</code>\n"
         f"{ce('stats')} <b>المجموعات:</b> <b>{counts['groups']}</b>\n"
@@ -2271,7 +2270,7 @@ async def cmd_purge(message: Message, command: CommandObject, bot: Bot) -> None:
         pass
 
 
-# ميزات v11 الإضافية (/stats, /emojis, /calc, /poll, /pin, /unpin, /nick, /broadcast)
+# ميزات v13 الإضافية (/stats, /emojis, /calc, /poll, /pin, /unpin, /nick, /broadcast)
 # ---------------------------------------------------------------------------
 
 _SAFE_OPS = {
@@ -2305,26 +2304,13 @@ def _safe_calc_eval(expr: str) -> float:
 async def cmd_global_stats(message: Message) -> None:
     counts = get_db().get_global_counts()
     text = (
-        f"{ce('crest')} <b>إحصائيات {safe_name(BOT_NAME)} v11</b>\n\n"
+        f"{ce('crest')} <b>إحصائيات {safe_name(BOT_NAME)} v13</b>\n\n"
         f"{ce('folder')} <b>المجموعات المسجلة:</b> <b>{counts['groups']}</b>\n"
         f"{ce('badge_gold')} <b>الأعضاء المرفوعون:</b> <b>{counts['promoted']}</b>\n"
         f"{ce('fire')} <b>الأعضاء المتفاعلون:</b> <b>{counts['active_users']}</b>\n"
         f"{ce('scam_badge')} <b>إجمالي التحذيرات:</b> <b>{counts['warns']}</b>\n"
         f"{ce('clock_24')} <b>مدة التشغيل:</b> <code>{_format_uptime(time.monotonic() - BOT_START_TIME)}</code>\n"
         f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
-    )
-    await safe_answer(message, text)
-
-
-@router.message(Command("emojis"))
-async def cmd_emojis(message: Message) -> None:
-    text = (
-        f"{ce('sparkle')} <b>معرض الإيموجي المميّز (v11)</b>\n\n"
-        f"{ce('crown_gold')} {ce('badge_gold')} {ce('star_gold')} {ce('dev_coder')} {ce('laptop')} {ce('brain')}\n"
-        f"{ce('shield_silver')} {ce('lock_shield')} {ce('crest')} {ce('gears_blue')} {ce('toggle')} {ce('folder')}\n"
-        f"{ce('free_badge')} {ce('free_solid')} {ce('busy_badge')} {ce('scam_badge')} {ce('ban_badge')} {ce('no_entry')}\n"
-        f"{ce('bolt_blue')} {ce('fire')} {ce('clock_24')} {ce('dot_lime')} {ce('dot_teal')} {ce('heart')}\n"
-        f"{ce('tg_blue')} {ce('tg_pink')} {ce('badge_crimson')} {ce('check_blue')} {ce('astronaut')} {ce('github')}"
     )
     await safe_answer(message, text)
 
@@ -2422,6 +2408,181 @@ async def cmd_broadcast(message: Message, command: CommandObject, bot: Bot) -> N
     await safe_answer(message, f"{ce('free_solid')} تم إرسال الإعلان إلى <b>{ok}/{len(rows)}</b> مجموعة.")
 
 
+# استوديو الصور (Pillow v13: /studio /quote /sticker /toimg /blur /bw /circle /wm /cert)
+# ---------------------------------------------------------------------------
+
+
+async def _download_replied_image_bytes(message: Message, bot: Bot, allow_sticker: bool = False) -> bytes | None:
+    target = message.reply_to_message or message
+    file_id: str | None = None
+    if target.photo:
+        file_id = target.photo[-1].file_id
+    elif target.document and (target.document.mime_type or "").startswith("image/"):
+        file_id = target.document.file_id
+    elif allow_sticker and target.sticker and not target.sticker.is_animated and not target.sticker.is_video:
+        file_id = target.sticker.file_id
+    if not file_id:
+        return None
+    try:
+        fi = await bot.get_file(file_id)
+        if not fi.file_path:
+            return None
+        buf = io.BytesIO()
+        await bot.download_file(fi.file_path, destination=buf)
+        return buf.getvalue()
+    except TelegramAPIError as err:
+        logger.warning("download image failed: %s", err)
+        return None
+
+
+async def _download_user_avatar_bytes(bot: Bot, user_id: int) -> bytes | None:
+    try:
+        photos = await bot.get_user_profile_photos(user_id, limit=1)
+        if photos.total_count > 0 and photos.photos:
+            fid = photos.photos[0][-1].file_id
+            fi = await bot.get_file(fid)
+            if fi.file_path:
+                buf = io.BytesIO()
+                await bot.download_file(fi.file_path, destination=buf)
+                return buf.getvalue()
+    except TelegramAPIError:
+        pass
+    return None
+
+
+@router.message(Command("studio"))
+async def cmd_studio(message: Message) -> None:
+    status = f"{ce('free_solid')} جاهز" if image_studio.HAS_PILLOW else f"{ce('scam_badge')} غير مفعّل (ثبّت Pillow)"
+    text = (
+        f"{ce('sparkle')} <b>استوديو الصور — BanShield AI v13</b>\n"
+        f"الحالة: {status}\n\n"
+        f"{ce('doc')} <code>/quote</code> (أو <b>اقتباس</b>) — ردّ على رسالة لتحويلها لصورة اقتباس\n"
+        f"{ce('star_gold')} <code>/sticker</code> (أو <b>ملصق</b>) — تحويل صورة إلى ملصق WebP\n"
+        f"{ce('laptop')} <code>/toimg</code> (أو <b>صورة</b>) — تحويل ملصق ثابت إلى صورة PNG\n"
+        f"{ce('lock_shield')} <code>/blur 14</code> (أو <b>تمويه</b>) — تمويه صورة لحماية الخصوصية\n"
+        f"{ce('shield_silver')} <code>/bw</code> (أو <b>رمادي</b>) — فلتر أبيض وأسود سينمائي\n"
+        f"{ce('dot_teal')} <code>/circle</code> (أو <b>دائرة</b>) — قص دائري شفاف\n"
+        f"{ce('badge_gold')} <code>/wm النص</code> (أو <b>حقوق</b>) — إضافة علامة مائية على الصورة\n"
+        f"{ce('check_blue')} <code>/cert</code> (أو <b>شهادة</b>) — بطاقة تحقق مصوّرة"
+    )
+    await safe_answer(message, text)
+
+
+@router.message(Command("quote"))
+async def cmd_quote(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    src_msg = message.reply_to_message
+    if not src_msg or not (src_msg.text or src_msg.caption):
+        await safe_answer(message, f"{ce('doc')} ردّ على رسالة نصية بالأمر <code>/quote</code> أو اكتب <b>اقتباس</b>.")
+        return
+    author = src_msg.from_user.full_name if src_msg.from_user else (src_msg.sender_chat.title if src_msg.sender_chat else "Member")
+    uid = src_msg.from_user.id if src_msg.from_user else 0
+    av = await _download_user_avatar_bytes(bot, uid) if uid else None
+    png = await asyncio.to_thread(image_studio.make_quote_card, author, (src_msg.text or src_msg.caption or ""), av, f"BanShield AI • {DEV_NAME}")
+    await message.answer_photo(BufferedInputFile(png, filename="quote.png"))
+
+
+@router.message(Command("sticker"))
+async def cmd_sticker(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=False)
+    if not data:
+        await safe_answer(message, f"{ce('star_gold')} ردّ على صورة بالأمر <code>/sticker</code> لتحويلها إلى ملصق.")
+        return
+    webp = await asyncio.to_thread(image_studio.make_sticker_webp, data)
+    await message.answer_sticker(BufferedInputFile(webp, filename="sticker.webp"))
+
+
+@router.message(Command("toimg"))
+async def cmd_toimg(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=True)
+    if not data or not (message.reply_to_message and message.reply_to_message.sticker):
+        await safe_answer(message, f"{ce('laptop')} ردّ على ملصق ثابت بالأمر <code>/toimg</code>.")
+        return
+    png = await asyncio.to_thread(image_studio.sticker_to_png, data)
+    await message.answer_photo(BufferedInputFile(png, filename="sticker.png"))
+
+
+@router.message(Command("blur"))
+async def cmd_blur(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=False)
+    if not data:
+        await safe_answer(message, f"{ce('lock_shield')} ردّ على صورة بالأمر <code>/blur 14</code>.")
+        return
+    raw_r = (command.args or "").strip()
+    radius = int(raw_r) if raw_r.isdigit() else 14
+    out = await asyncio.to_thread(image_studio.apply_blur, data, radius)
+    await message.answer_photo(BufferedInputFile(out, filename="blur.jpg"), caption=f"{ce('lock_shield')} تم التمويه (<code>{max(2, min(radius, 45))}</code>)")
+
+
+@router.message(Command("bw"))
+async def cmd_bw(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=False)
+    if not data:
+        await safe_answer(message, f"{ce('shield_silver')} ردّ على صورة بالأمر <code>/bw</code>.")
+        return
+    out = await asyncio.to_thread(image_studio.apply_bw, data)
+    await message.answer_photo(BufferedInputFile(out, filename="bw.jpg"))
+
+
+@router.message(Command("circle"))
+async def cmd_circle(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=False)
+    if not data:
+        await safe_answer(message, f"{ce('dot_teal')} ردّ على صورة بالأمر <code>/circle</code>.")
+        return
+    out = await asyncio.to_thread(image_studio.apply_circle_crop, data)
+    await message.answer_document(BufferedInputFile(out, filename="circle.png"))
+
+
+@router.message(Command("wm"))
+async def cmd_wm(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    data = await _download_replied_image_bytes(message, bot, allow_sticker=False)
+    if not data:
+        await safe_answer(message, f"{ce('badge_gold')} ردّ على صورة بالأمر <code>/wm النص</code>.")
+        return
+    wm_text = (command.args or "").strip() or (message.chat.title if message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP} else "DICTATOR")
+    out = await asyncio.to_thread(image_studio.apply_watermark, data, wm_text or "DICTATOR")
+    await message.answer_photo(BufferedInputFile(out, filename="watermarked.jpg"))
+
+
+@router.message(Command("cert"))
+async def cmd_cert(message: Message, bot: Bot) -> None:
+    if not image_studio.HAS_PILLOW:
+        await safe_answer(message, f"{ce('scam_badge')} مكتبة Pillow غير مثبتة.")
+        return
+    target = message.reply_to_message.from_user if message.reply_to_message and message.reply_to_message.from_user else message.from_user
+    if not target:
+        return
+    status = "free"
+    group_title = "BanShield AI"
+    if message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        group_title = message.chat.title or group_title
+        status = "ban" if get_db().is_promoted(message.chat.id, target.id) else "free"
+    av = await _download_user_avatar_bytes(bot, target.id)
+    png = await asyncio.to_thread(image_studio.make_verify_badge, target.full_name, status, group_title, av)
+    await message.answer_photo(BufferedInputFile(png, filename="verify_badge.png"))
+
+
 # المحادثة الخاصة
 # ---------------------------------------------------------------------------
 
@@ -2444,15 +2605,15 @@ async def cmd_ai(message: Message, command: CommandObject) -> None:
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     text = (
-        f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)} v11</b>\n\n"
+        f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)} v13</b>\n\n"
         f"{ce('owner')} <b>عامة:</b>\n"
         f"{ce('dot_green')} <code>/start</code> — القائمة الرئيسية\n"
-        f"{ce('dot_green')} <code>/dev</code> أو اكتب <b>مطور</b> — بطاقة المطور\n"
+        f"{ce('dot_green')} <code>/dev</code> أو اكتب <b>مطور</b> — المطور\n"
         f"{ce('dot_green')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
         f"{ce('dot_green')} <code>/id</code> أو <b>ايدي</b> — بطاقة الهوية والرسائل\n"
         f"{ce('dot_green')} <code>/ping</code> أو <b>بنج</b> — السرعة ومدة التشغيل\n"
         f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
-        f"{ce('fire')} <code>/stats</code> | <code>/emojis</code> | <code>/calc</code>\n\n"
+        f"{ce('fire')} <code>/stats</code> | <code>/calc</code> | <code>/studio</code>\n\n"
         f"{ce('admin')} <b>إشراف المجموعات:</b>\n"
         f"{ce('gear')} <code>/panel</code> — لوحة التحكم\n"
         f"{ce('info')} <code>/info</code> | <code>/top</code> | <code>/report</code>\n"
@@ -2461,7 +2622,8 @@ async def cmd_help(message: Message) -> None:
         f"{ce('blocked')} <code>/mute</code> | <code>/unmute</code> | <code>/kick</code> | <code>/ban</code> | <code>/unban</code>\n"
         f"{ce('red_badge')} <code>/lock</code> | <code>/unlock</code> | <code>/purge</code>\n"
         f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/addword</code> | <code>/delword</code>\n"
-        f"{ce('toggle')} <code>/poll</code> | <code>/pin</code> | <code>/unpin</code> | <code>/nick</code>\n\n"
+        f"{ce('toggle')} <code>/poll</code> | <code>/pin</code> | <code>/unpin</code> | <code>/nick</code>\n"
+        f"{ce('sparkle')} <b>استوديو الصور:</b> <code>/quote</code> | <code>/sticker</code> | <code>/toimg</code> | <code>/blur</code> | <code>/bw</code> | <code>/circle</code> | <code>/wm</code> | <code>/cert</code>\n\n"
         f"{ce('owner')} <b>المطور:</b> {DEV_NAME}"
     )
     await safe_answer(message, text)
@@ -2652,9 +2814,6 @@ async def on_private_message(message: Message, bot: Bot) -> None:
     if message.text and message.text.strip().lower() in {"احصائيات", "الاحصائيات"}:
         await cmd_global_stats(message)
         return
-    if message.text and message.text.strip().lower() in {"ايموجي", "الايموجي"}:
-        await cmd_emojis(message)
-        return
     user = message.from_user
     if not user:
         return
@@ -2787,6 +2946,30 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         return
     if low_trigger in {"معلومات", "حالة القروب"}:
         await cmd_groupinfo(message)
+        return
+    if low_trigger in {"ستوديو", "استوديو"}:
+        await cmd_studio(message)
+        return
+    if low_trigger == "اقتباس" and message.reply_to_message:
+        await cmd_quote(message, bot)
+        return
+    if low_trigger == "ملصق" and message.reply_to_message:
+        await cmd_sticker(message, bot)
+        return
+    if low_trigger == "صورة" and message.reply_to_message and message.reply_to_message.sticker:
+        await cmd_toimg(message, bot)
+        return
+    if low_trigger == "تمويه" and message.reply_to_message:
+        await cmd_blur(message, CommandObject(prefix="/", command="blur", args="14"), bot)
+        return
+    if low_trigger == "رمادي" and message.reply_to_message:
+        await cmd_bw(message, bot)
+        return
+    if low_trigger == "دائرة" and message.reply_to_message:
+        await cmd_circle(message, bot)
+        return
+    if low_trigger == "شهادة":
+        await cmd_cert(message, bot)
         return
     is_wl = get_db().is_whitelisted(chat_id, user.id)
     is_prom = get_db().is_promoted(chat_id, user.id)
@@ -2944,11 +3127,13 @@ async def setup_bot_commands(bot: Bot) -> None:
             BotCommand(command="ai", description="مساعد الذكاء الاصطناعي الأمني"),
             BotCommand(command="backup", description="نسخة احتياطية لإعدادات مجموعاتك"),
             BotCommand(command="restore", description="استعادة نسخة احتياطية"),
-            BotCommand(command="dev", description="بطاقة المطور"),
+            BotCommand(command="dev", description="المطور"),
             BotCommand(command="id", description="بطاقة الهوية"),
             BotCommand(command="ping", description="حالة وسرعة البوت"),
             BotCommand(command="stats", description="إحصائيات البوت"),
-            BotCommand(command="emojis", description="معرض الإيموجي المميّز"),
+            BotCommand(command="studio", description="استوديو الصور (Pillow)"),
+            BotCommand(command="quote", description="تحويل رسالة لصورة اقتباس"),
+            BotCommand(command="sticker", description="تحويل صورة لملصق"),
             BotCommand(command="calc", description="آلة حاسبة سريعة"),
             BotCommand(command="help", description="عرض الأوامر"),
             BotCommand(command="cancel", description="إلغاء العملية الحالية"),
@@ -2964,7 +3149,7 @@ async def setup_bot_commands(bot: Bot) -> None:
             BotCommand(command="setlog", description="تحديد قناة السجل"),
             BotCommand(command="report", description="تقرير اليوم"),
             BotCommand(command="setwelcome", description="تعديل الترحيب"),
-            BotCommand(command="dev", description="بطاقة المطور"),
+            BotCommand(command="dev", description="المطور"),
             BotCommand(command="id", description="بطاقة الهوية"),
             BotCommand(command="info", description="ملخص حماية المجموعة"),
             BotCommand(command="top", description="أكثر الأعضاء تفاعلاً"),
@@ -2977,6 +3162,11 @@ async def setup_bot_commands(bot: Bot) -> None:
             BotCommand(command="poll", description="إنشاء استفتاء"),
             BotCommand(command="pin", description="تثبيت رسالة"),
             BotCommand(command="nick", description="تغيير لقب عضو"),
+            BotCommand(command="studio", description="استوديو الصور"),
+            BotCommand(command="quote", description="صورة اقتباس من رسالة"),
+            BotCommand(command="sticker", description="تحويل صورة لملصق"),
+            BotCommand(command="blur", description="تمويه صورة"),
+            BotCommand(command="cert", description="شهادة تحقق مصوّرة"),
             BotCommand(command="backup", description="إرسال نسخة احتياطية للخاص"),
         ], scope=BotCommandScopeAllGroupChats())
     except TelegramAPIError as err:
@@ -3001,7 +3191,7 @@ async def main() -> None:
     await setup_bot_commands(bot)
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
-    logger.info("Starting %s v11 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v13 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
