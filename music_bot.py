@@ -293,56 +293,74 @@ async def _download_bytes(url: str, max_bytes: int = 20 * 1024 * 1024) -> bytes 
 
 async def _download_youtube_audio(yt_url: str) -> tuple[bytes, int, str, str] | None:
     if not _HAS_YTDLP or not yt_url:
+        logger.warning("yt-dlp missing or empty url (has_ytdlp=%s)", _HAS_YTDLP)
         return None
-    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_yt_"))
-    try:
-        out_tpl = str(tmp_dir / "track.%(ext)s")
-        args = [
-            "yt-dlp",
-            "--no-playlist",
-            "--max-filesize", "20M",
-            "--no-warnings",
-            "--quiet",
-        ]
-        cookies = _resolve_cookies_file()
-        if cookies:
-            args += ["--cookies", cookies]
-        if _HAS_FFMPEG:
-            args += ["-x", "--audio-format", "mp3", "--audio-quality", "128K"]
-            ext_globs = ("*.mp3",)
-            quality = "MP3 128 KBPS"
-        else:
-            args += ["-f", "bestaudio[ext=m4a]/bestaudio"]
-            ext_globs = ("*.m4a", "*.webm", "*.opus", "*.mp3")
-            quality = "M4A AUDIO"
-        args += ["-o", out_tpl, yt_url]
+    cookies = _resolve_cookies_file()
+    logger.info("yt-dlp download start url=%s cookies=%s ffmpeg=%s", yt_url, bool(cookies), _HAS_FFMPEG)
 
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+    strategies: list[tuple[str, bool, str]] = []
+    if cookies:
+        strategies.append(("cookies+mweb", True, "youtube:player_client=mweb,web"))
+        strategies.append(("cookies+tv", True, "youtube:player_client=tv,web_safari"))
+        strategies.append(("cookies+ios", True, "youtube:player_client=ios,android"))
+    strategies.append(("nocookies+android_vr", False, "youtube:player_client=android_vr,ios"))
+
+    for label, use_cookies, ext_arg in strategies:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_yt_"))
         try:
-            await asyncio.wait_for(proc.wait(), timeout=45)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return None
+            out_tpl = str(tmp_dir / "track.%(ext)s")
+            args = [
+                "yt-dlp",
+                "--no-playlist",
+                "--no-warnings",
+                "--geo-bypass",
+                "--no-check-certificates",
+                "--max-filesize", "25M",
+                "--extractor-args", ext_arg,
+            ]
+            if use_cookies and cookies:
+                args += ["--cookies", cookies]
+            if _HAS_FFMPEG:
+                args += ["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "128K"]
+                ext_globs = ("*.mp3", "*.m4a", "*.opus", "*.webm")
+                quality = "MP3 128 KBPS"
+            else:
+                args += ["-f", "bestaudio[ext=m4a]/bestaudio/best"]
+                ext_globs = ("*.m4a", "*.webm", "*.opus", "*.mp3")
+                quality = "M4A AUDIO"
+            args += ["-o", out_tpl, yt_url]
 
-        found: Path | None = None
-        for pat in ext_globs:
-            matches = list(tmp_dir.glob(pat))
-            if matches:
-                found = matches[0]
-                break
-        if not found:
-            return None
-        return found.read_bytes(), 0, quality, found.suffix or ".mp3"
-    except Exception as err:
-        logger.warning("yt-dlp download failed: %s", err)
-        return None
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+            proc = await asyncio.create_subprocess_exec(
+                *args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                _, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=55)
+            except asyncio.TimeoutError:
+                proc.kill()
+                logger.warning("yt-dlp timeout (%s)", label)
+                continue
 
+            found: Path | None = None
+            for pat in ext_globs:
+                matches = list(tmp_dir.glob(pat))
+                if matches:
+                    found = matches[0]
+                    break
+            if found and found.stat().st_size > 2048:
+                raw = found.read_bytes()
+                logger.info("yt-dlp success (%s) size=%d ext=%s", label, len(raw), found.suffix)
+                return raw, 0, quality, found.suffix or ".mp3"
+
+            err_tail = stderr_b.decode("utf-8", errors="ignore").strip().splitlines()
+            err_msg = " | ".join(err_tail[-3:])[:280] if err_tail else f"rc={proc.returncode}"
+            logger.warning("yt-dlp failed (%s): %s", label, err_msg)
+        except Exception as err:
+            logger.warning("yt-dlp exception (%s): %s", label, err)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return None
 
 def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboardMarkup:
     rows = [
@@ -456,7 +474,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
 
         if not audio_bytes:
             # Final fallback: try iTunes preview for the same title
-            alt = await _search_itunes(f"{track.artist} {track.title}", limit=1)
+            alt = await _search_itunes(sess.query, limit=1) or await _search_itunes(f"{track.artist} {track.title}", limit=1)
             if alt and alt[0].preview_url:
                 audio_bytes = await _download_bytes(alt[0].preview_url)
                 if audio_bytes:
