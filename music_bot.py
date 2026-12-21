@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v45.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v47.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -257,6 +257,68 @@ def _cache_delete(key: str) -> None:
             conn.commit()
     except Exception:
         pass
+
+
+_UNTITLED_RE = re.compile(
+    r"^(?:aud[-_ ]?|ptt[-_ ]?|audio[-_ ]?|track[-_ ]?|voice[-_ ]?|record(?:ing)?[-_ ]?|video[-_ ]?|clip[-_ ]?|sound[-_ ]?|song[-_ ]?|file[-_ ]?|doc(?:ument)?[-_ ]?|telegram[-_ ]?|unknown|untitled|new[-_ ]?record)\d*(?:\.(?:mp3|m4a|ogg|wav|flac|opus))?$",
+    re.IGNORECASE,
+)
+
+
+def _is_valid_song_title(title: str | None) -> bool:
+    t = (title or "").strip()
+    if len(t) < 2:
+        return False
+    # Strip trailing audio extension for check
+    t_no_ext = re.sub(r"\.(?:mp3|m4a|ogg|wav|flac|opus)$", "", t, flags=re.IGNORECASE).strip()
+    if len(t_no_ext) < 2:
+        return False
+    if _UNTITLED_RE.match(t_no_ext):
+        return False
+    # Reject pure digits / punctuation
+    if not re.search(r"[a-zA-Z\u0600-\u06FF]", t_no_ext):
+        return False
+    return True
+
+
+def _cache_search(query: str, limit: int = 5) -> list[tuple[str, str, str, int, str]]:
+    """Fuzzy search music_cache by query tokens. Returns [(cache_key, file_id, title, artist, duration_sec, artwork_url)]."""
+    qnorm = _norm_cache_key(query)
+    if not qnorm:
+        return []
+    qtokens = [tok for tok in qnorm.split() if len(tok) >= 1]
+    if not qtokens:
+        return []
+    scored: list[tuple[int, int, str, str, str, int, str]] = []
+    try:
+        _init_music_cache()
+        with sqlite3.connect(_cache_db_path()) as conn:
+            rows = conn.execute(
+                "SELECT cache_key, file_id, title, artist, duration_sec, artwork_url, created_at FROM music_cache ORDER BY created_at DESC LIMIT 1500"
+            ).fetchall()
+        for ckey, fid, title, artist, dur, art, created in rows:
+            ck = str(ckey or "")
+            if not fid or not ck:
+                continue
+            score = 0
+            if qnorm == ck:
+                score = 100
+            elif qnorm in ck:
+                score = 80
+            else:
+                matched = sum(1 for tok in qtokens if tok in ck)
+                if matched == len(qtokens):
+                    score = 60 + matched
+                elif len(qtokens) >= 2 and matched >= max(2, len(qtokens) - 1):
+                    score = 35 + matched
+                else:
+                    continue
+            scored.append((score, int(created or 0), str(fid), str(title or ""), str(artist or ""), int(dur or 0), str(art or ""), ck))
+        scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+        return [(x[7], x[2], x[3], x[4], x[5], x[6]) for x in scored[:limit]]
+    except Exception as err:
+        logger.warning("music_cache search failed: %s", err)
+        return []
 
 
 def _cache_count() -> int:
@@ -768,6 +830,28 @@ def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboar
 
 
 @music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.audio,
+)
+async def on_harvest_titled_audio(message: Message) -> None:
+    """Silently cache any titled audio sent by users (groups or private) for <1s offline hits."""
+    if not message.audio:
+        return
+    if message.from_user and message.from_user.is_bot:
+        return
+    title = (message.audio.title or "").strip()
+    if not _is_valid_song_title(title):
+        return
+    artist = (message.audio.performer or "").strip()
+    dur = int(message.audio.duration or 0)
+    ckey = _norm_cache_key(title, artist)
+    if not ckey:
+        return
+    _cache_put(ckey, message.audio.file_id, title, artist, dur, "")
+    logger.info("Auto-cached titled audio: %s (%ss)", ckey[:60], dur)
+
+
+@music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
     F.text.regexp(r"^\s*يوت(?:\s+(.+))?\s*$"),
 )
@@ -785,14 +869,35 @@ async def on_yout_trigger(message: Message) -> None:
         return
 
     query = parts[1].strip()[:120]
-    # Search SoundCloud first (ultra-fast, no cookies), fallback to YouTube if empty
-    tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=5, use_cookies=False)
-    if not tracks:
-        tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
-    if not tracks:
-        tracks = await _search_audius(query, limit=5)
-    if not tracks:
-        tracks = await _search_bandcamp(query, limit=5)
+    # 0. Instant local SQLite cache search (works even if YouTube cookies/DRM fail!)
+    cached_hits = _cache_search(query, limit=5)
+    cache_tracks: list[Track] = [
+        Track(
+            source="cache",
+            title=c_title or query,
+            artist=c_artist or "",
+            duration_sec=c_dur,
+            url=f"cache://{c_key}",
+            artwork_url=c_art,
+        )
+        for c_key, _fid, c_title, c_artist, c_dur, c_art in cached_hits
+    ]
+    tracks: list[Track] = list(cache_tracks)
+    # Fill remaining slots from online sources only if cache has fewer than 5 matches
+    if len(tracks) < 5:
+        online = await _search_ytdlp("scsearch", query, "soundcloud", limit=5, use_cookies=False)
+        if not online:
+            online = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
+        if not online:
+            online = await _search_audius(query, limit=5)
+        if not online:
+            online = await _search_bandcamp(query, limit=5)
+        seen_keys = {_norm_cache_key(t.title, t.artist) for t in tracks}
+        for ot in online:
+            ok = _norm_cache_key(ot.title, ot.artist)
+            if ok not in seen_keys:
+                tracks.append(ot)
+                seen_keys.add(ok)
     if not tracks:
         await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
@@ -857,7 +962,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             pass
 
         bot_tag = await _get_bot_tag(bot)
-        ckey = _norm_cache_key(track.title, track.artist)
+        ckey = track.url.removeprefix("cache://") if track.source == "cache" and track.url.startswith("cache://") else _norm_cache_key(track.title, track.artist)
         thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
 
         # 0. Instant Telegram file_id cache hit (~0.2s, zero downloading!)
@@ -1170,7 +1275,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v45)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v47)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"

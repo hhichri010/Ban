@@ -2474,12 +2474,11 @@ async def main() -> None:
     from music_bot import music_router
     dp.include_router(music_router)
 
-    from vc_player import start_vc_client, stop_vc_client, vc_router
-    dp.include_router(vc_router)
+    # VC temporarily disabled per user request (v47)
 
-    logger.info("Starting %s v45 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v47 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
-        await start_vc_client()
+        # await start_vc_client()  # VC temporarily disabled (v47)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         watcher.cancel()
@@ -2490,7 +2489,7 @@ async def main() -> None:
         except Exception:
             pass
         db.close()
-        await stop_vc_client()
+        # await stop_vc_client()  # VC temporarily disabled (v47)
         await bot.session.close()
 
 
