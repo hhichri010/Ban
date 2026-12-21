@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v31.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v32.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -644,8 +644,8 @@ async def _run_ytdlp_download(
             "--max-filesize", "35M",
             "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/ba/b/best",
         ]
-        if _HAS_NODE and "sc" not in label:
-            args += ["--js-runtimes", "node"]
+        if "yt" in label:
+            args += ["--remote-components", "ejs:github"]
         if use_proxy:
             proxy = _yt_proxy()
             if proxy:
@@ -697,12 +697,11 @@ async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, 
     cookies = _resolve_cookies_file()
     proxy = bool(_yt_proxy())
     target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
-    attempts: list[tuple[str, bool, str | None, int]] = [
-        ("yt_vr", False, "youtube:player_client=android_vr", 10),
-    ]
+    attempts: list[tuple[str, bool, str | None, int]] = []
     if cookies:
-        attempts.insert(0, ("yt_web_ck", True, "youtube:player_client=mweb,web_safari", 10))
-    attempts.append(("yt_def", bool(cookies), None, 10))
+        attempts.append(("yt_def_ck", True, None, 10))
+    attempts.append(("yt_def_nock", False, None, 10))
+    attempts.append(("yt_vr", False, "youtube:player_client=android_vr", 10))
 
     last_err = ""
     for label, use_ck, ext_arg, t_s in attempts:
@@ -1153,9 +1152,9 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v31)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v32)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
-        f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | node: <code>{_HAS_NODE}</code>\n"
+        f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
         f"{_ce('shield')} cache: <code>{_cache_count()}</code> | Audius: <code>ON</code> | Bandcamp: <code>ON</code> | cover: <code>{_esc(cover_info)}</code>"
     )
