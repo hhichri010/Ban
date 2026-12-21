@@ -2467,13 +2467,78 @@ async def main() -> None:
     if not token:
         raise RuntimeError("BOT_TOKEN environment variable is missing.")
     from cloud_sync import cloud_sync_loop, push_to_cloud, restore_from_cloud
-    protect_content = os.getenv("PROTECT_CONTENT", "1").strip().lower() not in {"0", "false", "no"}
-    bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML, protect_content=protect_content))
+    _default_protect = os.getenv("PROTECT_CONTENT", "1").strip().lower() not in {"0", "false", "no"}
+
+    def _load_screen_lock() -> bool:
+        try:
+            with sqlite3.connect(DB_PATH) as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS bot_flags (key TEXT PRIMARY KEY, val TEXT NOT NULL)")
+                _r = _c.execute("SELECT val FROM bot_flags WHERE key = 'screen_lock'").fetchone()
+                if _r:
+                    return str(_r[0]) == "1"
+        except Exception:
+            pass
+        return _default_protect
+
+    def _save_screen_lock(enabled: bool) -> None:
+        try:
+            with sqlite3.connect(DB_PATH) as _c:
+                _c.execute("CREATE TABLE IF NOT EXISTS bot_flags (key TEXT PRIMARY KEY, val TEXT NOT NULL)")
+                _c.execute(
+                    "INSERT INTO bot_flags (key, val) VALUES ('screen_lock', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET val=excluded.val",
+                    ("1" if enabled else "0",),
+                )
+                _c.commit()
+        except Exception:
+            pass
+
+    _screen_lock_state = {"on": _load_screen_lock()}
+    _backup_cid = os.getenv("BACKUP_CHAT_ID", "").strip()
+    _exempt_cids = {str(DEV_ID)} | ({_backup_cid} if _backup_cid else set())
+
+    bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML, protect_content=True))
+
+    async def _dev_protect_middleware(make_request, _bot, method):
+        if hasattr(method, "protect_content") and hasattr(method, "chat_id"):
+            cid = str(getattr(method, "chat_id", ""))
+            if not _screen_lock_state["on"] or cid in _exempt_cids:
+                method = method.model_copy(update={"protect_content": False})
+            else:
+                method = method.model_copy(update={"protect_content": True})
+        return await make_request(_bot, method)
+
+    bot.session.middleware(_dev_protect_middleware)
     await restore_from_cloud(bot, DB_PATH)
     db = Database(DB_PATH)
     dp = Dispatcher()
     from music_bot import music_router
     dp.include_router(music_router)
+
+    @dp.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^\s*(?:فتح|قفل)\s+سكرين\s*$"))
+    async def _cmd_screen_lock_toggle(message: Message) -> None:
+        if not message.from_user or message.from_user.id != DEV_ID or not message.text:
+            return
+        turn_on = message.text.strip().startswith("قفل")
+        _screen_lock_state["on"] = turn_on
+        _save_screen_lock(turn_on)
+        try:
+            from cloud_sync import push_to_cloud
+            await push_to_cloud(bot, Path(DB_PATH), force=True)
+        except Exception:
+            pass
+        if turn_on:
+            await safe_answer(
+                message,
+                f"{ce('lock_shield')} <b>تم قفل السكرين</b>\n"
+                f"الرسائل الجديدة محمية في القروبات والخاص للجميع، ما عدا الخاص معك إنت.",
+            )
+        else:
+            await safe_answer(
+                message,
+                f"{ce('check_blue')} <b>تم فتح السكرين</b>\n"
+                f"الجميع يقدر ياخذ سكرين في القروبات والخاص حالياً.",
+            )
     router.message.register(cmd_syncnow, Command("syncnow"), F.chat.type == ChatType.PRIVATE)
     dp.include_router(router)
     dp.errors.register(on_global_error)
@@ -2482,7 +2547,7 @@ async def main() -> None:
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH, interval_seconds=300))
-    logger.info("Starting %s v34 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v36 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
