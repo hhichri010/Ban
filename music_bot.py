@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v49.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v50.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -27,6 +27,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -841,14 +842,120 @@ async def on_harvest_titled_audio(message: Message) -> None:
         return
     title = (message.audio.title or "").strip()
     if not _is_valid_song_title(title):
-        return
+        fn_raw = re.sub(r"\.(?:mp3|m4a|ogg|wav|flac|opus)$", "", (message.audio.file_name or "").strip(), flags=re.IGNORECASE)
+        if not _is_valid_song_title(fn_raw):
+            return
+        title = fn_raw
     artist = (message.audio.performer or "").strip()
     dur = int(message.audio.duration or 0)
     ckey = _norm_cache_key(title, artist)
     if not ckey:
         return
     _cache_put(ckey, message.audio.file_id, title, artist, dur, "harvested")
+    # Also ensure title-only key matches cleanly when artist differs from search query
+    tkey = _norm_cache_key(title)
+    if tkey and tkey != ckey:
+        _cache_put(tkey, message.audio.file_id, title, artist, dur, "harvested")
     logger.info("Auto-cached titled audio: %s (%ss)", ckey[:60], dur)
+
+
+_SPOTIFY_URL_RE = re.compile(r"https?://open\.spotify\.com/(?:intl-[a-z]{2}/)?track/[A-Za-z0-9]+", re.IGNORECASE)
+_TIKTOK_URL_RE = re.compile(r"https?://(?:www\.|vm\.|vt\.|m\.)?tiktok\.com/\S+", re.IGNORECASE)
+
+
+async def _resolve_spotify_oembed(url: str) -> tuple[str, str]:
+    """Resolve Spotify track URL -> (title, thumbnail_url) using public oEmbed (no auth)."""
+    try:
+        api = f"https://open.spotify.com/oembed?url={urllib.parse.quote(url, safe='')}"
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
+                if resp.status != 200:
+                    return "", ""
+                data = await resp.json(content_type=None)
+                return str(data.get("title") or "").strip(), str(data.get("thumbnail_url") or "").strip()
+    except Exception as err:
+        logger.warning("spotify oembed failed: %s", err)
+        return "", ""
+
+
+async def _fetch_tiktok_audio_tikwm(url: str) -> tuple[bytes, str, str, int, str]:
+    """Download TikTok audio via free tikwm.com public JSON API (no cookies/key)."""
+    try:
+        api = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}"
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
+                if resp.status != 200:
+                    return b"", "", "", 0, ""
+                payload = await resp.json(content_type=None)
+            data = payload.get("data") or {}
+            music_url = str(data.get("music") or "").strip()
+            minfo = data.get("music_info") or {}
+            title = str(minfo.get("title") or data.get("title") or "TikTok Audio").strip()[:90]
+            author = str(minfo.get("author") or "TikTok").strip()[:60]
+            dur = int(minfo.get("duration") or data.get("duration") or 0)
+            cover = str(minfo.get("cover") or data.get("cover") or "").strip()
+            if not music_url:
+                return b"", title, author, dur, cover
+            async with session.get(music_url, headers={"User-Agent": "Mozilla/5.0"}) as aresp:
+                if aresp.status != 200:
+                    return b"", title, author, dur, cover
+                raw = await aresp.read()
+                if len(raw) < 1024:
+                    return b"", title, author, dur, cover
+                return raw, title, author, dur, cover
+    except Exception as err:
+        logger.warning("tikwm fetch failed: %s", err)
+        return b"", "", "", 0, ""
+
+
+async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
+    wait = await _safe_reply(message, f"{_ce('dots')} جاري تجهيز الصوت من الرابط...")
+    raw, title, author, dur, cover = await _fetch_tiktok_audio_tikwm(url)
+    if not raw:
+        if wait:
+            try:
+                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من الرابط حالياً.")
+            except TelegramAPIError:
+                pass
+        return
+    bot_tag = await _get_bot_tag(bot)
+    thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
+    caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="tg_outline"),
+    ]])
+    try:
+        sent = await bot.send_audio(
+            chat_id=message.chat.id,
+            audio=BufferedInputFile(raw, filename="track.mp3"),
+            title=title,
+            performer=author,
+            duration=dur,
+            thumbnail=thumb,
+            caption=caption,
+            reply_markup=kb,
+            reply_to_message_id=message.message_id,
+            allow_sending_without_reply=True,
+        )
+        if sent and sent.audio:
+            ck = _norm_cache_key(title, author)
+            if ck:
+                _cache_put(ck, sent.audio.file_id, title, author, dur, cover)
+            if len(_cover_cache) >= _COVER_CACHE_MAX:
+                _cover_cache.pop(next(iter(_cover_cache)), None)
+            if cover:
+                _cover_cache[(message.chat.id, sent.message_id)] = (title, cover)
+        if wait:
+            try:
+                await wait.delete()
+            except TelegramAPIError:
+                pass
+    except TelegramAPIError:
+        if wait:
+            try:
+                await wait.edit_text(f"{_ce('close')} تعذّر إرسال الملف الصوتي.")
+            except TelegramAPIError:
+                pass
 
 
 @music_router.message(
@@ -868,7 +975,19 @@ async def on_yout_trigger(message: Message) -> None:
         )
         return
 
-    query = parts[1].strip()[:120]
+    query = parts[1].strip()[:220]
+    # Direct TikTok link support via free tikwm.com API
+    tt_m = _TIKTOK_URL_RE.search(query)
+    if tt_m and message.bot:
+        await _handle_tiktok_direct(message, message.bot, tt_m.group(0))
+        return
+    # Direct Spotify track link support via public oEmbed -> resolves exact title
+    sp_m = _SPOTIFY_URL_RE.search(query)
+    if sp_m:
+        sp_title, _sp_art = await _resolve_spotify_oembed(sp_m.group(0))
+        if sp_title:
+            query = sp_title[:120]
+    query = query[:120]
     # 0. Instant local SQLite cache search (works even if YouTube cookies/DRM fail!)
     cached_hits = _cache_search(query, limit=5)
     cache_tracks: list[Track] = [
@@ -1289,7 +1408,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v49)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v50)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
