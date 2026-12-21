@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v26.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v30.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -24,6 +24,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import time
 from dataclasses import dataclass
@@ -174,6 +175,238 @@ _sessions: dict[str, SearchSession] = {}
 _SESSION_TTL = 600.0
 _cover_cache: dict[tuple[int, int], tuple[str, str]] = {}  # (chat_id, msg_id) -> (title, artwork_url)
 _COVER_CACHE_MAX = 500
+
+# --- Persistent SQLite Telegram file_id cache (auto-synced via cloud_sync.py) ---
+def _cache_db_path() -> Path:
+    return Path(os.getenv("DB_PATH", "spam_title_bot.db"))
+
+
+def _init_music_cache() -> None:
+    try:
+        db = _cache_db_path()
+        db.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS music_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    file_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    artist TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL DEFAULT 0,
+                    artwork_url TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.commit()
+    except Exception as err:
+        logger.warning("music_cache init failed: %s", err)
+
+
+def _norm_cache_key(title: str, artist: str = "") -> str:
+    base = re.sub(r"[^\w\u0600-\u06FF]+", " ", f"{title} {artist}".lower()).strip()
+    return " ".join(base.split())[:140]
+
+
+def _cache_get(key: str) -> tuple[str, str, str, int, str] | None:
+    if not key:
+        return None
+    try:
+        _init_music_cache()
+        with sqlite3.connect(_cache_db_path()) as conn:
+            row = conn.execute(
+                "SELECT file_id, title, artist, duration_sec, artwork_url FROM music_cache WHERE cache_key = ?",
+                (key,),
+            ).fetchone()
+            if row and row[0]:
+                return str(row[0]), str(row[1]), str(row[2]), int(row[3] or 0), str(row[4] or "")
+    except Exception as err:
+        logger.warning("music_cache get failed: %s", err)
+    return None
+
+
+def _cache_put(key: str, file_id: str, title: str, artist: str, duration_sec: int, artwork_url: str) -> None:
+    if not key or not file_id:
+        return
+    try:
+        _init_music_cache()
+        with sqlite3.connect(_cache_db_path()) as conn:
+            conn.execute(
+                """
+                INSERT INTO music_cache (cache_key, file_id, title, artist, duration_sec, artwork_url, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    file_id=excluded.file_id,
+                    duration_sec=excluded.duration_sec,
+                    artwork_url=COALESCE(NULLIF(excluded.artwork_url, ''), music_cache.artwork_url),
+                    created_at=excluded.created_at
+                """,
+                (key, file_id, title[:90], artist[:70], int(duration_sec or 0), artwork_url[:400], int(time.time())),
+            )
+            conn.commit()
+    except Exception as err:
+        logger.warning("music_cache put failed: %s", err)
+
+
+def _cache_delete(key: str) -> None:
+    try:
+        with sqlite3.connect(_cache_db_path()) as conn:
+            conn.execute("DELETE FROM music_cache WHERE cache_key = ?", (key,))
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _cache_count() -> int:
+    try:
+        _init_music_cache()
+        with sqlite3.connect(_cache_db_path()) as conn:
+            row = conn.execute("SELECT COUNT(*) FROM music_cache").fetchone()
+            return int(row[0] or 0) if row else 0
+    except Exception:
+        return 0
+
+
+# --- Free full-length Audius API fallback (no cookies, no API key) ---
+_AUDIUS_API = "https://api.audius.co/v1"
+_AUDIUS_APP = "BanShieldAI"
+
+
+async def _search_audius(query: str, limit: int = 5) -> list[TrackItem]:
+    if not query:
+        return []
+    params = {"query": query[:100], "app_name": _AUDIUS_APP}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get(f"{_AUDIUS_API}/tracks/search", params=params) as resp:
+                if resp.status != 200:
+                    return []
+                data = await resp.json(content_type=None)
+    except Exception as err:
+        logger.warning("audius search failed: %s", err)
+        return []
+    out: list[TrackItem] = []
+    for item in (data.get("data") or [])[:limit]:
+        tid = str(item.get("id") or "").strip()
+        if not tid:
+            continue
+        dur = int(item.get("duration") or 0)
+        if 0 < dur <= 35:
+            continue
+        user = item.get("user") or {}
+        art = ""
+        artwork = item.get("artwork") or {}
+        if isinstance(artwork, dict):
+            art = str(artwork.get("1000x1000") or artwork.get("480x480") or artwork.get("150x150") or "").strip()
+        out.append(
+            TrackItem(
+                title=str(item.get("title") or "Unknown")[:90],
+                artist=str(user.get("name") or "Music")[:70],
+                duration_sec=dur,
+                url=f"{_AUDIUS_API}/tracks/{tid}/stream?app_name={_AUDIUS_APP}",
+                source="audius",
+                artwork_url=art,
+            )
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _try_audius_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
+    stream_url = direct_url
+    dur_hint = 0
+    if not stream_url:
+        found = await _search_audius(fallback_query, limit=1)
+        if not found:
+            return b"", 0, "", "[audius] not found"
+        stream_url = found[0].url
+        dur_hint = found[0].duration_sec
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as session:
+            async with session.get(stream_url, allow_redirects=True) as resp:
+                if resp.status != 200:
+                    return b"", 0, "", f"[audius] http {resp.status}"
+                raw = await resp.read()
+                if 8192 < len(raw) <= 35 * 1024 * 1024:
+                    return raw, dur_hint, ".mp3", ""
+                return b"", 0, "", "[audius] bad size"
+    except Exception as err:
+        return b"", 0, "", f"[audius] {str(err)[:100]}"
+
+
+# --- Free full-length Bandcamp fallback (skips paid/preview tracks automatically) ---
+_BC_RESULT_RE = re.compile(
+    r'<div class="heading">\s*<a[^>]+href="(https://[^"]+\.bandcamp\.com/track/[^"?#]+)[^"]*"[^>]*>(.*?)</a>',
+    re.S | re.I,
+)
+_BC_SUBHEAD_RE = re.compile(r'<div class="subhead">\s*(.*?)\s*</div>', re.S | re.I)
+
+
+async def _search_bandcamp(query: str, limit: int = 5) -> list[TrackItem]:
+    if not query:
+        return []
+    params = {"q": query[:100], "item_type": "t"}
+    headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/124.0 Safari/537.36"}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get("https://bandcamp.com/search", params=params, headers=headers) as resp:
+                if resp.status != 200:
+                    return []
+                page = await resp.text(errors="ignore")
+    except Exception as err:
+        logger.warning("bandcamp search failed: %s", err)
+        return []
+
+    out: list[TrackItem] = []
+    seen: set[str] = set()
+    for m in _BC_RESULT_RE.finditer(page):
+        t_url = m.group(1).strip()
+        if t_url in seen:
+            continue
+        seen.add(t_url)
+        raw_title = html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        artist = "Music"
+        tail = page[m.end() : m.end() + 450]
+        sm = _BC_SUBHEAD_RE.search(tail)
+        if sm:
+            sub = html.unescape(re.sub(r"<[^>]+>", "", sm.group(1))).strip()
+            sub = re.sub(r"\s+", " ", sub)
+            if " by " in sub:
+                artist = sub.split(" by ", 1)[1].strip()[:70] or "Music"
+        out.append(
+            TrackItem(
+                title=re.sub(r"\s+", " ", raw_title)[:90] or "Track",
+                artist=artist,
+                duration_sec=0,
+                url=t_url,
+                source="bandcamp",
+            )
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _try_bandcamp_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
+    urls: list[str] = []
+    if direct_url:
+        urls.append(direct_url)
+    else:
+        found = await _search_bandcamp(fallback_query, limit=3)
+        urls = [f.url for f in found]
+    if not urls:
+        return b"", 0, "", "[bandcamp] not found"
+    last_err = ""
+    for u in urls:
+        raw, dur, ext, err = await _run_ytdlp_download(
+            u, label="bc_fast", use_cookies=False, timeout_s=12,
+        )
+        if raw and (dur == 0 or dur > 35):
+            return raw, dur, ext, ""
+        last_err = "[bandcamp] paid/preview" if (raw and 0 < dur <= 35) else (err or "[bandcamp] failed")
+    return b"", 0, "", last_err
 _HAS_YTDLP = shutil.which("yt-dlp") is not None
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
 _HAS_FFPROBE = shutil.which("ffprobe") is not None
@@ -523,6 +756,10 @@ async def on_yout_trigger(message: Message) -> None:
     if not tracks:
         tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
     if not tracks:
+        tracks = await _search_audius(query, limit=5)
+    if not tracks:
+        tracks = await _search_bandcamp(query, limit=5)
+    if not tracks:
         await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
 
@@ -585,36 +822,104 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             pass
 
         bot_tag = await _get_bot_tag(bot)
+        ckey = _norm_cache_key(track.title, track.artist)
+        thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
+
+        # 0. Instant Telegram file_id cache hit (~0.2s, zero downloading!)
+        cached_hit = _cache_get(ckey)
+        if cached_hit:
+            c_fid, c_title, c_artist, c_dur, c_art = cached_hit
+            c_caption = f"= {bot_tag} - {_fmt_dur(c_dur or track.duration_sec)} {_ce('sparkle')}"
+            c_kb = InlineKeyboardMarkup(inline_keyboard=[[
+                _mbtn(
+                    "شاركها",
+                    switch_inline_query=f"يوت {c_title}",
+                    style="success",
+                    icon_key="tg_outline",
+                ),
+            ]])
+            try:
+                sent_cached = await bot.send_audio(
+                    chat_id=sess.chat_id,
+                    audio=c_fid,
+                    title=c_title,
+                    performer=c_artist,
+                    duration=c_dur or track.duration_sec,
+                    thumbnail=thumb,
+                    caption=c_caption,
+                    reply_markup=c_kb,
+                )
+                try:
+                    await callback.message.delete()
+                except TelegramAPIError:
+                    pass
+                if sent_cached and (c_art or track.artwork_url):
+                    if len(_cover_cache) >= _COVER_CACHE_MAX:
+                        _cover_cache.pop(next(iter(_cover_cache)), None)
+                    _cover_cache[(sess.chat_id, sent_cached.message_id)] = (c_title, c_art or track.artwork_url)
+                logger.info("music cache HIT key=%s", ckey[:40])
+                return
+            except TelegramAPIError:
+                _cache_delete(ckey)
+
         yt_is_url = track.source == "youtube"
         yt_target = track.url if yt_is_url else track.title
         sc_url = track.url if track.source == "soundcloud" else ""
-
-        # Race YouTube (cookies, fast 8s cap) + SoundCloud (no cookies, fast native audio) in parallel!
-        yt_task = asyncio.create_task(_try_youtube_fast(yt_target, is_url=yt_is_url))
-        sc_task = asyncio.create_task(_try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80]))
+        au_url = track.url if track.source == "audius" else ""
 
         audio_bytes = b""
         real_dur = 0
         ext = ".mp3"
         yt_err = ""
         sc_err = ""
+        au_err = ""
+        bc_err = ""
 
-        # Prefer YouTube if it completes cleanly first; otherwise use SoundCloud immediately when ready
-        yt_res = await yt_task
-        if yt_res[0]:
-            audio_bytes, real_dur, ext, _ = yt_res
-            if not sc_task.done():
-                sc_task.cancel()
-        else:
-            yt_err = yt_res[3]
-            sc_res = await sc_task
-            if sc_res[0]:
-                audio_bytes, real_dur, ext, _ = sc_res
+        if track.source == "bandcamp":
+            bc_res = await _try_bandcamp_fast(track.url, f"{track.title} {sess.query}"[:80])
+            if bc_res[0]:
+                audio_bytes, real_dur, ext, _ = bc_res
             else:
-                sc_err = sc_res[3]
+                bc_err = bc_res[3]
+        elif track.source == "audius":
+            au_res = await _try_audius_fast(au_url, f"{track.title} {sess.query}"[:80])
+            if au_res[0]:
+                audio_bytes, real_dur, ext, _ = au_res
+            else:
+                au_err = au_res[3]
+        else:
+            yt_task = asyncio.create_task(_try_youtube_fast(yt_target, is_url=yt_is_url))
+            sc_task = asyncio.create_task(_try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80]))
+
+            yt_res = await yt_task
+            if yt_res[0]:
+                audio_bytes, real_dur, ext, _ = yt_res
+                if not sc_task.done():
+                    sc_task.cancel()
+            else:
+                yt_err = yt_res[3]
+                sc_res = await sc_task
+                if sc_res[0]:
+                    audio_bytes, real_dur, ext, _ = sc_res
+                else:
+                    sc_err = sc_res[3]
+
+        if not audio_bytes and track.source != "audius":
+            au_res = await _try_audius_fast("", f"{track.title} {sess.query}"[:80])
+            if au_res[0]:
+                audio_bytes, real_dur, ext, _ = au_res
+            else:
+                au_err = au_res[3]
+
+        if not audio_bytes and track.source != "bandcamp":
+            bc_res = await _try_bandcamp_fast("", f"{track.title} {sess.query}"[:80])
+            if bc_res[0]:
+                audio_bytes, real_dur, ext, _ = bc_res
+            else:
+                bc_err = bc_res[3]
 
         if not audio_bytes:
-            combined_err = f"{yt_err} || {sc_err}".strip(" |")
+            combined_err = f"{yt_err} || {sc_err} || {au_err} || {bc_err}".strip(" |")
             dev_note = ""
             if callback.from_user.id == _dev_id() and combined_err:
                 dev_note = f"\n{_ce('doc')} <code>{_esc(combined_err[:240])}</code>"
@@ -678,6 +983,8 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     caption=_strip_ce(caption),
                     reply_markup=_strip_kb(kb),
                 )
+        if sent_msg and sent_msg.audio and sent_msg.audio.file_id:
+            _cache_put(ckey, sent_msg.audio.file_id, track.title, track.artist, duration_sec, track.artwork_url)
         if sent_msg and track.artwork_url:
             if len(_cover_cache) >= _COVER_CACHE_MAX:
                 _cover_cache.pop(next(iter(_cover_cache)), None)
@@ -797,6 +1104,8 @@ async def on_cover_reply(message: Message) -> None:
         await message.reply_photo(photo=photo, caption=_strip_ce(caption))
 
 
+
+
 @music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/ytcheck\b"))
 async def cmd_ytcheck(message: Message) -> None:
     if not message.from_user or message.from_user.id != _dev_id():
@@ -818,11 +1127,11 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v26)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v30)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | node: <code>{_HAS_NODE}</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
-        f"{_ce('shield')} cover: <code>{_esc(cover_info)}</code> | race: <code>YT+SC &lt;=10s</code>"
+        f"{_ce('shield')} cache: <code>{_cache_count()}</code> | Audius: <code>ON</code> | Bandcamp: <code>ON</code> | cover: <code>{_esc(cover_info)}</code>"
     )
     await _safe_reply(message, text)
 
