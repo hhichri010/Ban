@@ -492,64 +492,6 @@ _HAS_YTDLP = shutil.which("yt-dlp") is not None
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
 _HAS_FFPROBE = shutil.which("ffprobe") is not None
 _HAS_NODE = shutil.which("node") is not None
-_RUNTIME_COOKIES_PATH: str | None = None
-_CACHED_BOT_TAG: str | None = None
-
-
-def _resolve_cookies_file() -> str | None:
-    """Resolve YouTube cookies from server env vars first, then local server files."""
-    global _RUNTIME_COOKIES_PATH
-    env_path = os.getenv("YT_COOKIES_FILE", "").strip()
-    if env_path and Path(env_path).exists() and Path(env_path).stat().st_size > 50:
-        _RUNTIME_COOKIES_PATH = env_path
-        return env_path
-
-    env_gz = os.getenv("YT_COOKIES_GZ_B64", "").strip()
-    if env_gz:
-        try:
-            decoded = gzip.decompress(base64.b64decode(env_gz))
-            tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
-            tmp.write_bytes(decoded)
-            tmp.chmod(0o600)
-            _RUNTIME_COOKIES_PATH = str(tmp)
-            return _RUNTIME_COOKIES_PATH
-        except Exception as err:
-            logger.warning("Failed to decode YT_COOKIES_GZ_B64: %s", err)
-
-    env_b64 = os.getenv("YT_COOKIES_B64", "").strip()
-    if env_b64:
-        try:
-            decoded = base64.b64decode(env_b64)
-            tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
-            tmp.write_bytes(decoded)
-            tmp.chmod(0o600)
-            _RUNTIME_COOKIES_PATH = str(tmp)
-            return _RUNTIME_COOKIES_PATH
-        except Exception as err:
-            logger.warning("Failed to decode YT_COOKIES_B64: %s", err)
-
-    env_raw = os.getenv("YT_COOKIES_RAW", "").strip()
-    if env_raw:
-        tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
-        tmp.write_text(env_raw + "\n", encoding="utf-8")
-        tmp.chmod(0o600)
-        _RUNTIME_COOKIES_PATH = str(tmp)
-        return _RUNTIME_COOKIES_PATH
-
-    for candidate in (
-        Path("/data/m.youtube.com_cookies.txt"),
-        Path("m.youtube.com_cookies.txt"),
-        Path("cookies.txt"),
-    ):
-        if candidate.exists() and candidate.stat().st_size > 50:
-            _RUNTIME_COOKIES_PATH = str(candidate)
-            return _RUNTIME_COOKIES_PATH
-
-    if _RUNTIME_COOKIES_PATH and Path(_RUNTIME_COOKIES_PATH).exists():
-        return _RUNTIME_COOKIES_PATH
-    return None
-
-
 def _fmt_dur(seconds: int) -> str:
     s = max(0, int(seconds))
     h, rem = divmod(s, 3600)
@@ -643,10 +585,6 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
     proxy = _yt_proxy()
     if source == "youtube" and proxy:
         args += ["--proxy", proxy]
-    if use_cookies:
-        cookies = _resolve_cookies_file()
-        if cookies:
-            args += ["--cookies", cookies]
     # Request a few extra items on SoundCloud so filtering out 30s previews still leaves 5 results
     req_limit = limit + 3 if source == "soundcloud" else limit
     args.append(f"{prefix}{req_limit}:{query}")
@@ -733,15 +671,6 @@ async def _run_ytdlp_download(
                 args += ["--proxy", proxy]
         if ext_arg:
             args += ["--extractor-args", ext_arg]
-        if use_cookies:
-            cookies = _resolve_cookies_file()
-            if cookies:
-                ck_copy = tmp_dir / "cookies_copy.txt"
-                try:
-                    shutil.copy2(cookies, ck_copy)
-                    args += ["--cookies", str(ck_copy)]
-                except OSError:
-                    args += ["--cookies", cookies]
         args += ["-o", out_tpl, target]
 
         proc = await asyncio.create_subprocess_exec(
@@ -819,37 +748,62 @@ async def _fetch_cobalt_media(url: str, want_video: bool = False) -> tuple[bytes
     return b"", ""
 
 
-async def _fetch_rapidapi_yt_audio(video_id: str) -> bytes:
-    """Optional RapidAPI YouTube MP3 downloader (set RAPIDAPI_KEY; optional RAPIDAPI_YT_HOST)."""
+async def _fetch_rapidapi_yt_audio(video_id: str) -> tuple[bytes, int, str]:
+    """Optional RapidAPI YouTube MP3 downloader with polling for 'processing' status."""
     api_key = os.getenv("RAPIDAPI_KEY", "").strip()
     if not api_key or not video_id:
-        return b""
+        return b"", 0, "no_key"
     host = os.getenv("RAPIDAPI_YT_HOST", "youtube-mp36.p.rapidapi.com").strip()
     headers = {
         "x-rapidapi-key": api_key,
         "x-rapidapi-host": host,
         "User-Agent": "Mozilla/5.0",
     }
+    dl_headers = {
+        "User-Agent": "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
+        "Accept": "*/*",
+        "Referer": "https://www.youtube.com/",
+    }
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=28)) as session:
-            async with session.get(f"https://{host}/dl", params={"id": video_id}, headers=headers) as resp:
-                if resp.status != 200:
-                    logger.warning("rapidapi status=%s", resp.status)
-                    return b""
-                data = await resp.json(content_type=None)
-            dl_url = str(data.get("link") or data.get("url") or data.get("download_url") or "").strip()
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as session:
+            dl_url = ""
+            dur = 0
+            last_msg = ""
+            for attempt in range(5):
+                async with session.get(f"https://{host}/dl", params={"id": video_id}, headers=headers) as resp:
+                    if resp.status != 200:
+                        body_txt = (await resp.text())[:120]
+                        logger.warning("rapidapi status=%s body=%s", resp.status, body_txt)
+                        return b"", 0, f"http_{resp.status}"
+                    data = await resp.json(content_type=None)
+                status = str(data.get("status") or "").lower()
+                dl_url = str(data.get("link") or data.get("url") or data.get("download_url") or "").strip()
+                try:
+                    dur = int(float(data.get("duration") or 0))
+                except Exception:
+                    dur = 0
+                if dl_url:
+                    break
+                if status == "processing":
+                    await asyncio.sleep(2.2)
+                    continue
+                last_msg = str(data.get("msg") or status or "empty_link")[:90]
+                logger.warning("rapidapi no link attempt=%d msg=%s", attempt + 1, last_msg)
+                break
             if not dl_url:
-                return b""
-            async with session.get(dl_url, headers={"User-Agent": "Mozilla/5.0"}) as mresp:
+                return b"", 0, last_msg or "processing_timeout"
+            async with session.get(dl_url, headers=dl_headers, allow_redirects=True) as mresp:
                 if mresp.status != 200:
-                    return b""
+                    logger.warning("rapidapi cdn status=%s", mresp.status)
+                    return b"", 0, f"cdn_{mresp.status}"
                 raw = await mresp.read()
                 if 8192 <= len(raw) <= 49 * 1024 * 1024:
-                    logger.info("rapidapi yt audio ok size=%d", len(raw))
-                    return raw
+                    logger.info("rapidapi yt audio ok size=%d dur=%ds", len(raw), dur)
+                    return raw, dur, ""
+                return b"", 0, f"bad_size_{len(raw)}"
     except Exception as err:
         logger.warning("rapidapi fetch failed: %s", err)
-    return b""
+        return b"", 0, str(err)[:80]
 
 
 _INVIDIOUS_INSTANCES = (
@@ -925,33 +879,17 @@ async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, 
         if c_raw:
             return c_raw, 0, ".mp3", ""
         vid = _yt_id_from_url(target_or_query)
+        first_err = ""
         if vid:
-            r_raw = await _fetch_rapidapi_yt_audio(vid)
+            r_raw, r_dur, r_err = await _fetch_rapidapi_yt_audio(vid)
             if r_raw:
-                return r_raw, 0, ".mp3", ""
-    cookies = _resolve_cookies_file()
+                return r_raw, r_dur, ".mp3", ""
+            if r_err and r_err != "no_key":
+                first_err = f"[rapidapi] {r_err}"
+    else:
+        first_err = ""
     proxy = bool(_yt_proxy())
     target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
-    first_err = ""
-
-    if cookies:
-        for label, ext_arg, t_s in (
-            ("yt_def_ck", None, 22),
-            ("yt_tv_ck", "youtube:player_client=tv_downgraded,web", 18),
-            ("yt_mweb_ck", "youtube:player_client=mweb,web_safari", 16),
-        ):
-            raw, dur, ext, err = await _run_ytdlp_download(
-                target,
-                label=label,
-                use_cookies=True,
-                ext_arg=ext_arg,
-                use_proxy=proxy,
-                timeout_s=t_s,
-            )
-            if raw:
-                return raw, dur, ext, ""
-            if not first_err and err:
-                first_err = err
 
     if is_url:
         vid = _yt_id_from_url(target_or_query)
@@ -1112,19 +1050,11 @@ async def _resolve_youtube_oembed(url: str) -> tuple[str, str, str]:
 def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
     """Download YouTube MP4 (<=720p, <=48MB) trying multiple clients & cookie modes."""
     import subprocess
-    ck_src = _resolve_cookies_file()
     proxy = _yt_proxy()
-    attempts: list[tuple[str, bool, str | None]] = []
-    if ck_src:
-        attempts.extend([
-            ("vid_def_ck", True, None),
-            ("vid_tv_ck", True, "youtube:player_client=tv_downgraded,web"),
-            ("vid_mweb_ck", True, "youtube:player_client=mweb,web_safari"),
-        ])
-    attempts.extend([
+    attempts: list[tuple[str, bool, str | None]] = [
         ("vid_vr_nock", False, "youtube:player_client=android_vr"),
         ("vid_def_nock", False, None),
-    ])
+    ]
 
     last_err = ""
     for label, use_ck, ext_arg in attempts:
@@ -1148,10 +1078,6 @@ def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
             ]
             if ext_arg:
                 cmd.extend(["--extractor-args", ext_arg])
-            if use_ck and ck_src:
-                ck_tmp = tmp_dir / "cookies.txt"
-                shutil.copy2(ck_src, ck_tmp)
-                cmd.extend(["--cookies", str(ck_tmp)])
             if proxy:
                 cmd.extend(["--proxy", proxy])
             cmd.append(url)
@@ -1199,9 +1125,12 @@ async def _handle_youtube_audio_direct(message: Message, bot: Bot, url: str) -> 
             if not raw:
                 raw, dur, ext, _err = await _try_bandcamp_fast("", clean_q)
     if not raw:
+        diag = ""
+        if message.from_user and message.from_user.id == _dev_id() and res[3]:
+            diag = f"\n<code>{_esc(res[3][:120])}</code>"
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من رابط يوتيوب حالياً.")
+                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من رابط يوتيوب حالياً.{diag}")
             except TelegramAPIError:
                 pass
         return
@@ -1283,10 +1212,6 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
             title = yt_t or title
             author = yt_a or author
             cover = yt_th or ""
-        elif _resolve_cookies_file():
-            raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
-            if not raw:
-                raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
         else:
             raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
             if not raw:
@@ -1297,7 +1222,7 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
             if yt_err == "too_large":
                 msg_err = f"{_ce('close')} الفيديو أكبر من الحد المسموح (50MB)."
             else:
-                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً (تأكد من الكوكيز في السيرفر)."
+                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً."
             if wait:
                 try:
                     await wait.edit_text(msg_err)
@@ -2211,43 +2136,16 @@ async def on_music_help(message: Message) -> None:
 async def cmd_ytcheck(message: Message) -> None:
     if not message.from_user or message.from_user.id != _dev_id():
         return
-    yt_ver = "missing"
-    if _HAS_YTDLP:
-        try:
-            p = await asyncio.create_subprocess_exec(
-                "yt-dlp", "--version",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            out, _ = await asyncio.wait_for(p.communicate(), timeout=5)
-            yt_ver = out.decode("utf-8", errors="ignore").strip() or "unknown"
-        except Exception:
-            yt_ver = "error"
-    cookies = _resolve_cookies_file()
-    ck_info = f"{Path(cookies).stat().st_size} bytes" if cookies and Path(cookies).exists() else "none"
-    cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
-    proxy_set = bool(_yt_proxy())
-    text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v52)</b>\n"
-        f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
-        f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
-        f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
-        f"{_ce('shield')} cache: <code>{_cache_count()}</code> | Audius: <code>ON</code> | Bandcamp: <code>ON</code> | cover: <code>{_esc(cover_info)}</code>"
+    ra_ok = "set" if os.getenv("RAPIDAPI_KEY", "").strip() else "none"
+    cb_ok = "set" if os.getenv("COBALT_API_URL", "").strip() else "none"
+    proxy = "set" if _yt_proxy() else "none"
+    txt = (
+        f"{_ce('sparkle')} <b>حالة محرّك الصوت</b>\n"
+        f"{_ce('bolt_blue')} rapidapi: <code>{ra_ok}</code>\n"
+        f"{_ce('bolt_blue')} cobalt: <code>{cb_ok}</code>\n"
+        f"{_ce('bolt_blue')} yt-dlp: <code>{_HAS_YTDLP}</code>\n"
+        f"{_ce('bolt_blue')} ffmpeg: <code>{_HAS_FFMPEG}</code>\n"
+        f"{_ce('bolt_blue')} proxy: <code>{proxy}</code>\n"
+        f"{_ce('doc')} cache: <code>{_cache_count()} tracks</code>"
     )
-    await _safe_reply(message, text)
-
-
-@music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/setcookies\b"))
-async def cmd_setcookies(message: Message, bot: Bot) -> None:
-    if not message.from_user or message.from_user.id != _dev_id():
-        return
-    await _safe_reply(
-        message,
-        f"{_ce('bolt_blue')} <b>الكوكيز تُضاف من السيرفر فقط</b>\n"
-        f"<blockquote>"
-        f"استعمل متغير بيئة على <code>blitz.cloud</code>:\n"
-        f"<code>YT_COOKIES_GZ_B64</code> أو <code>YT_COOKIES_B64</code>\n"
-        f"أو ارفع ملف <code>cookies.txt</code> داخل السيرفر."
-        f"</blockquote>\n"
-        f"{_ce('sparkle')} للتحقق من الحالة اكتب <code>/ytcheck</code>.",
-    )
+    await _safe_reply(message, txt)

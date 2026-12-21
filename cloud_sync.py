@@ -78,10 +78,6 @@ def _build_snapshot_zip(db_path: Path) -> tuple[bytes, str] | None:
         if db_bytes:
             zf.writestr("spam_title_bot.db", db_bytes)
             has_any = True
-        cookies_path = _cookies_target_path()
-        if cookies_path.exists() and cookies_path.stat().st_size > 20:
-            zf.writestr("m.youtube.com_cookies.txt", cookies_path.read_bytes())
-            has_any = True
     if not has_any:
         return None
     raw = buf.getvalue()
@@ -90,10 +86,6 @@ def _build_snapshot_zip(db_path: Path) -> tuple[bytes, str] | None:
     if db_bytes:
         h.update(b"db:")
         h.update(db_bytes)
-    cookies_path = _cookies_target_path()
-    if cookies_path.exists():
-        h.update(b"ck:")
-        h.update(cookies_path.read_bytes())
     return raw, h.hexdigest()
 
 
@@ -130,15 +122,6 @@ async def restore_from_cloud(bot: Bot, db_path: Path) -> bool:
                 db_path.parent.mkdir(parents=True, exist_ok=True)
                 db_path.write_bytes(zf.read("spam_title_bot.db"))
                 restored_items.append("DB")
-            if "m.youtube.com_cookies.txt" in names:
-                cp = _cookies_target_path()
-                cp.parent.mkdir(parents=True, exist_ok=True)
-                cp.write_bytes(zf.read("m.youtube.com_cookies.txt"))
-                try:
-                    cp.chmod(0o600)
-                except OSError:
-                    pass
-                restored_items.append("cookies")
         # Record initial digest so startup doesn't immediately re-upload identical data
         snap = _build_snapshot_zip(db_path)
         if snap:
