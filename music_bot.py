@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v30.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v31.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -642,7 +642,7 @@ async def _run_ytdlp_download(
             "--socket-timeout", "6",
             "--retries", "1",
             "--max-filesize", "35M",
-            "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/best",
+            "-f", "bestaudio[ext=mp3]/bestaudio[ext=m4a]/bestaudio/ba/b/best",
         ]
         if _HAS_NODE and "sc" not in label:
             args += ["--js-runtimes", "node"]
@@ -670,7 +670,7 @@ async def _run_ytdlp_download(
             return b"", 0, "", f"[{label}] timeout"
 
         found: Path | None = None
-        for pat in ("*.mp3", "*.m4a", "*.opus", "*.webm"):
+        for pat in ("*.mp3", "*.m4a", "*.opus", "*.webm", "*.mp4", "*.mkv"):
             matches = list(tmp_dir.glob(pat))
             if matches:
                 found = matches[0]
@@ -693,35 +693,61 @@ async def _run_ytdlp_download(
 
 
 async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
-    """Single ultra-fast YouTube cookies attempt (strictly capped so total stays <= ~10s)."""
+    """Try clean non-conflicting YouTube player clients (avoids cookies+android_vr format error)."""
     cookies = _resolve_cookies_file()
-    if not cookies and not _yt_proxy():
-        return b"", 0, "", "[yt] no cookies"
+    proxy = bool(_yt_proxy())
     target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
-    return await _run_ytdlp_download(
-        target,
-        label="yt_cookies",
-        use_cookies=bool(cookies),
-        ext_arg="youtube:player_client=tv_embedded,mweb,android_vr",
-        use_proxy=bool(_yt_proxy()),
-        timeout_s=8,
-    )
+    attempts: list[tuple[str, bool, str | None, int]] = [
+        ("yt_vr", False, "youtube:player_client=android_vr", 10),
+    ]
+    if cookies:
+        attempts.insert(0, ("yt_web_ck", True, "youtube:player_client=mweb,web_safari", 10))
+    attempts.append(("yt_def", bool(cookies), None, 10))
+
+    last_err = ""
+    for label, use_ck, ext_arg, t_s in attempts:
+        raw, dur, ext, err = await _run_ytdlp_download(
+            target,
+            label=label,
+            use_cookies=use_ck,
+            ext_arg=ext_arg,
+            use_proxy=proxy,
+            timeout_s=t_s,
+        )
+        if raw:
+            return raw, dur, ext, ""
+        last_err = err
+    return b"", 0, "", last_err or "[yt] failed"
 
 
 async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
-    """Fast native full-length SoundCloud download (zero cookies, zero re-encode)."""
-    target = direct_url if direct_url else f"scsearch1:{fallback_query}"
-    raw, dur, ext, err = await _run_ytdlp_download(
-        target,
-        label="sc_fast",
-        use_cookies=False,
-        timeout_s=10,
-    )
-    if raw and (dur == 0 or dur > 35):
-        return raw, dur, ext, ""
-    if raw and 0 < dur <= 35:
-        return b"", 0, "", "[sc_fast] preview only"
-    return b"", 0, "", err or "[sc_fast] failed"
+    """Fast native SoundCloud download; skips DRM-protected uploads and tries alternatives."""
+    last_err = ""
+    seen: set[str] = set()
+    if direct_url:
+        seen.add(direct_url)
+        raw, dur, ext, err = await _run_ytdlp_download(
+            direct_url, label="sc_fast", use_cookies=False, timeout_s=9,
+        )
+        if raw and (dur == 0 or dur > 35):
+            return raw, dur, ext, ""
+        last_err = "[sc_fast] preview only" if (raw and 0 < dur <= 35) else (err or "[sc_fast] failed")
+
+    # If direct upload was DRM-protected or preview-only, quickly try alternate uploads
+    if fallback_query:
+        alts = await _search_ytdlp("scsearch", fallback_query, "soundcloud", limit=3, use_cookies=False)
+        for cand in alts:
+            if cand.url in seen:
+                continue
+            seen.add(cand.url)
+            raw, dur, ext, err = await _run_ytdlp_download(
+                cand.url, label="sc_alt", use_cookies=False, timeout_s=9,
+            )
+            if raw and (dur == 0 or dur > 35):
+                return raw, dur, ext, ""
+            if err:
+                last_err = err
+    return b"", 0, "", last_err or "[sc_fast] failed"
 
 
 def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboardMarkup:
@@ -1127,7 +1153,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v30)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v31)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | node: <code>{_HAS_NODE}</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
