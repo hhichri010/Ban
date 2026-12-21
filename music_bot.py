@@ -778,6 +778,80 @@ async def _run_ytdlp_download(
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+async def _fetch_cobalt_media(url: str, want_video: bool = False) -> tuple[bytes, str]:
+    """Optional Cobalt API downloader (set COBALT_API_URL on server; optional COBALT_API_KEY)."""
+    api_base = os.getenv("COBALT_API_URL", "").strip().rstrip("/")
+    if not api_base or not url:
+        return b"", ""
+    api_key = os.getenv("COBALT_API_KEY", "").strip()
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0",
+    }
+    if api_key:
+        headers["Authorization"] = f"Api-Key {api_key}"
+    payload: dict[str, Any] = {
+        "url": url,
+        "downloadMode": "auto" if want_video else "audio",
+        "audioFormat": "mp3",
+        "videoQuality": "360",
+    }
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=28)) as session:
+            async with session.post(f"{api_base}/", json=payload, headers=headers) as resp:
+                if resp.status != 200:
+                    logger.warning("cobalt status=%s", resp.status)
+                    return b"", ""
+                data = await resp.json(content_type=None)
+            dl_url = str(data.get("url") or "").strip()
+            if not dl_url:
+                return b"", ""
+            async with session.get(dl_url, headers={"User-Agent": "Mozilla/5.0"}) as mresp:
+                if mresp.status != 200:
+                    return b"", ""
+                raw = await mresp.read()
+                if 8192 <= len(raw) <= 49 * 1024 * 1024:
+                    logger.info("cobalt %s ok size=%d", "vid" if want_video else "aud", len(raw))
+                    return raw, str(data.get("filename") or "")
+    except Exception as err:
+        logger.warning("cobalt fetch failed: %s", err)
+    return b"", ""
+
+
+async def _fetch_rapidapi_yt_audio(video_id: str) -> bytes:
+    """Optional RapidAPI YouTube MP3 downloader (set RAPIDAPI_KEY; optional RAPIDAPI_YT_HOST)."""
+    api_key = os.getenv("RAPIDAPI_KEY", "").strip()
+    if not api_key or not video_id:
+        return b""
+    host = os.getenv("RAPIDAPI_YT_HOST", "youtube-mp36.p.rapidapi.com").strip()
+    headers = {
+        "x-rapidapi-key": api_key,
+        "x-rapidapi-host": host,
+        "User-Agent": "Mozilla/5.0",
+    }
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=28)) as session:
+            async with session.get(f"https://{host}/dl", params={"id": video_id}, headers=headers) as resp:
+                if resp.status != 200:
+                    logger.warning("rapidapi status=%s", resp.status)
+                    return b""
+                data = await resp.json(content_type=None)
+            dl_url = str(data.get("link") or data.get("url") or data.get("download_url") or "").strip()
+            if not dl_url:
+                return b""
+            async with session.get(dl_url, headers={"User-Agent": "Mozilla/5.0"}) as mresp:
+                if mresp.status != 200:
+                    return b""
+                raw = await mresp.read()
+                if 8192 <= len(raw) <= 49 * 1024 * 1024:
+                    logger.info("rapidapi yt audio ok size=%d", len(raw))
+                    return raw
+    except Exception as err:
+        logger.warning("rapidapi fetch failed: %s", err)
+    return b""
+
+
 _INVIDIOUS_INSTANCES = (
     "https://invidious.nerdvpn.de",
     "https://yt.chocolatemoo53.com",
@@ -845,7 +919,16 @@ async def _fetch_invidious_media(video_id: str, want_video: bool = False) -> tup
 
 
 async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
-    """Server-cookies-first YouTube audio download with Invidious & cookie-free fallbacks."""
+    """Cobalt/RapidAPI first (if configured), then server cookies, Invidious & cookie-free fallbacks."""
+    if is_url:
+        c_raw, _cfn = await _fetch_cobalt_media(target_or_query, want_video=False)
+        if c_raw:
+            return c_raw, 0, ".mp3", ""
+        vid = _yt_id_from_url(target_or_query)
+        if vid:
+            r_raw = await _fetch_rapidapi_yt_audio(vid)
+            if r_raw:
+                return r_raw, 0, ".mp3", ""
     cookies = _resolve_cookies_file()
     proxy = bool(_yt_proxy())
     target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
@@ -1193,7 +1276,14 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
         vid = _yt_id_from_url(src_url)
         author = "YouTube"
         yt_err = ""
-        if _resolve_cookies_file():
+        raw, _cfn = await _fetch_cobalt_media(src_url, want_video=True)
+        title, dur, cover = "YouTube Video", 0, ""
+        if raw:
+            yt_t, yt_a, yt_th = await _resolve_youtube_oembed(src_url)
+            title = yt_t or title
+            author = yt_a or author
+            cover = yt_th or ""
+        elif _resolve_cookies_file():
             raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
             if not raw:
                 raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
