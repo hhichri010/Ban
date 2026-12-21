@@ -854,8 +854,10 @@ async def on_harvest_titled_audio(message: Message) -> None:
     """Silently cache any titled audio sent by users (groups or private) for <1s offline hits."""
     if not message.audio:
         return
+    # Harvest audio from users AND other music bots (e.g. @VoiceShazamBot), skip only our own bot
     if message.from_user and message.from_user.is_bot:
-        return
+        if message.bot and message.from_user.id == message.bot.id:
+            return
     title = (message.audio.title or "").strip()
     if not _is_valid_song_title(title):
         fn_raw = re.sub(r"\.(?:mp3|m4a|ogg|wav|flac|opus)$", "", (message.audio.file_name or "").strip(), flags=re.IGNORECASE)
@@ -1715,6 +1717,43 @@ def _expand_hd_urls(url: str) -> list[str]:
     return urls
 
 
+def _clean_cover_query(title: str, artist: str = "") -> str:
+    t = re.sub(r"^(?:song|track|music|audio)\s*[:\-]\s*", "", title.strip(), flags=re.IGNORECASE)
+    t = re.sub(r"\((?:ultra|super|mega)?\s*(?:slowed|sped\s*up|reverb|bass\s*boosted|8d|lyrics?|official\s*audio|official\s*video|hd|4k)[^)]*\)", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\[(?:ultra|super|mega)?\s*(?:slowed|sped\s*up|reverb|bass\s*boosted|8d|lyrics?|official\s*audio|official\s*video|hd|4k)[^\]]*\]", "", t, flags=re.IGNORECASE)
+    t = re.sub(r"\s+", " ", t).strip(" -_.|")
+    a = artist.strip().lstrip(".")
+    if a and a.casefold() not in t.casefold() and a.lower() not in ("youtube", "tiktok", "suraaki music", "unknown"):
+        return f"{a} {t}".strip()[:90]
+    return t[:90]
+
+
+async def _fetch_deezer_hd_cover(query: str) -> bytes | None:
+    if not query:
+        return None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get("https://api.deezer.com/search", params={"q": query[:90], "limit": "1"}) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json(content_type=None)
+            items = data.get("data") or []
+            if not items:
+                return None
+            album = items[0].get("album") or {}
+            for key in ("cover_xl", "cover_big", "cover_medium"):
+                cu = str(album.get(key) or "").strip()
+                if cu:
+                    async with session.get(cu) as ir:
+                        if ir.status == 200:
+                            raw = await ir.read()
+                            if 8192 < len(raw) <= 8 * 1024 * 1024:
+                                return raw
+    except Exception as err:
+        logger.warning("Deezer HD cover fetch failed: %s", err)
+    return None
+
+
 async def _fetch_itunes_hd_cover(query: str) -> bytes | None:
     if not query:
         return None
@@ -1790,21 +1829,32 @@ async def on_cover_reply(message: Message) -> None:
         )
     )
     img_bytes: bytes | None = None
-    # 1. Always search for the REAL official HD 1200x1200 album cover first (iTunes)
+    q_full = _clean_cover_query(title, artist_hint) if title else ""
+    q_title = _clean_cover_query(title, "") if title else ""
+    # 1. Official HD 1200x1200 album cover (iTunes: artist+title, then title-only)
     if title and not is_orig_sound:
-        clean_artist = artist_hint if artist_hint.casefold() not in title_l and artist_hint.lower() not in ("youtube", "tiktok", "suraaki music") else ""
-        itunes_q = f"{clean_artist} {title}".strip() if clean_artist else title
-        img_bytes = await _fetch_itunes_hd_cover(itunes_q)
+        if q_full:
+            img_bytes = await _fetch_itunes_hd_cover(q_full)
+        if not img_bytes and q_title and q_title != q_full:
+            img_bytes = await _fetch_itunes_hd_cover(q_title)
 
-    # 2. If not found on iTunes, search SoundCloud for the track's HD artwork
+    # 2. Official HD 1000x1000 album cover (Deezer — great for phonk & remixes!)
     if not img_bytes and title and not is_orig_sound:
-        clean_artist = artist_hint if artist_hint.casefold() not in title_l and artist_hint.lower() not in ("youtube", "tiktok", "suraaki music") else ""
-        q = f"{clean_artist} {title}".strip()[:90]
+        if q_full:
+            img_bytes = await _fetch_deezer_hd_cover(q_full)
+        if not img_bytes and q_title and q_title != q_full:
+            img_bytes = await _fetch_deezer_hd_cover(q_title)
+
+    # 3. SoundCloud / YouTube artwork search
+    if not img_bytes and title and not is_orig_sound:
+        q = q_full or q_title or title[:90]
         found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
+        if not found:
+            found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=bool(_resolve_cookies_file()))
         if found and found[0].artwork_url:
             img_bytes = await _fetch_cover_bytes(found[0].artwork_url)
 
-    # 3. Last-resort fallback to source artwork (video cover / Spotify / YT — never TikTok sound avatar)
+    # 4. Last-resort fallback to source artwork (video cover / Spotify / YT — never TikTok sound avatar)
     if not img_bytes and art_url and art_url != "harvested":
         img_bytes = await _fetch_cover_bytes(art_url)
 
