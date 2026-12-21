@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v33.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v43.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -169,6 +169,7 @@ class SearchSession:
     query: str
     tracks: list[TrackItem]
     created_at: float
+    request_msg_id: int = 0
 
 
 _sessions: dict[str, SearchSession] = {}
@@ -805,6 +806,7 @@ async def on_yout_trigger(message: Message) -> None:
         query=query,
         tracks=tracks,
         created_at=time.monotonic(),
+        request_msg_id=message.message_id,
     )
 
     header = f"{_ce('sparkle')} نتائج البحث ↦ <b>{_esc(query)}</b>"
@@ -881,6 +883,8 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     thumbnail=thumb,
                     caption=c_caption,
                     reply_markup=c_kb,
+                    reply_to_message_id=sess.request_msg_id or None,
+                    allow_sending_without_reply=True,
                 )
                 try:
                     await callback.message.delete()
@@ -994,6 +998,8 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 thumbnail=thumb,
                 caption=caption,
                 reply_markup=kb,
+                reply_to_message_id=sess.request_msg_id or None,
+                allow_sending_without_reply=True,
             )
         except TelegramAPIError:
             try:
@@ -1005,6 +1011,8 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     duration=duration_sec,
                     caption=caption,
                     reply_markup=_strip_kb(kb),
+                    reply_to_message_id=sess.request_msg_id or None,
+                    allow_sending_without_reply=True,
                 )
             except TelegramAPIError:
                 sent_msg = await bot.send_audio(
@@ -1015,6 +1023,8 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     duration=duration_sec,
                     caption=_strip_ce(caption),
                     reply_markup=_strip_kb(kb),
+                    reply_to_message_id=sess.request_msg_id or None,
+                    allow_sending_without_reply=True,
                 )
         if sent_msg and sent_msg.audio and sent_msg.audio.file_id:
             _cache_put(ckey, sent_msg.audio.file_id, track.title, track.artist, duration_sec, track.artwork_url)
@@ -1160,7 +1170,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v33)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v43)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"

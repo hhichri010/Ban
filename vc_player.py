@@ -1,0 +1,1186 @@
+"""SURAAKI Audio Engine — Group Voice Chat Music Player for BanShield AI v43.
+
+Requires environment variables on the host (NEVER committed to Git):
+  - API_ID          (integer from my.telegram.org)
+  - API_HASH        (string from my.telegram.org)
+  - STRING_SESSION  (Pyrogram string session of the assistant account)
+
+Design & Behavior:
+  - Completely hidden from private /start (group-only experience for everyone)
+  - Original bespoke 16:9 dark-luxury hero banner: assets/vc_banner.jpg
+  - Signature typography & dividers (⟦ 𝐒𝐔𝐑𝐀𝐀𝐊𝐈 𝐀𝐔𝐃𝐈𝐎 ⟧)
+  - Interactive group Commands Menu (اوامر / الأوامر / /commands / /music):
+      6-button blue grid + red Close/Back + dev-only alert popup
+  - Instant usage card when sending bare `تشغيل`
+  - Supports replying to audio, voice, OR video with `تشغيل`, or `تشغيل <song name>`
+  - Auto-unban, auto-unrestrict, auto-invite (1-use link, auto-revoked), and auto-promote assistant
+  - Retries unban + join once if the assistant was freshly banned/restricted
+  - Auto-leaves voice chat cleanly when the track ends and queue is empty
+  - Detects inactive voice chat cleanly ("يرجى بدء المكالمة أولاً")
+  - Working extra commands: تحديث | الأغاني | بنك | تقديم <ثواني> | رجوع <ثواني>
+  - Text controls: وقف / توقف / توقف مؤقت / ايقاف مؤقت | كمل / كملي / استئناف | تخطي | ايقاف / انهاء / اسكت / كافي | كتم / الغاء الكتم
+  - Luxury 4-row inline control card with SURAAKI Audio banner
+  - Auto-cleans temporary loading messages to keep groups spotless
+  - 100% verified custom emojis (ZERO plain emojis anywhere)
+  - Gracefully disabled (zero crashes) if env vars or py-tgcalls are missing
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+import shutil
+import tempfile
+import time
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command
+from aiogram.types import (
+    BufferedInputFile,
+    CallbackQuery,
+    ChatPermissions,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+
+logger = logging.getLogger("banshield_vc")
+
+vc_router = Router(name="voice_chat_player")
+
+_DEV_ID = int(os.getenv("DEV_ID", "8336708598").strip() or "8336708598")
+_USE_CUSTOM_EMOJI = os.getenv("USE_CUSTOM_EMOJI", "1").strip().lower() not in {"0", "false", "no"}
+_SUPPORTS_STYLE = "style" in getattr(InlineKeyboardButton, "model_fields", {})
+_SUPPORTS_ICON = "icon_custom_emoji_id" in getattr(InlineKeyboardButton, "model_fields", {})
+
+_BRAND = "⟦ 𝐒𝐔𝐑𝐀𝐀𝐊𝐈 𝐀𝐔𝐃𝐈𝐎 ⟧"
+_DIV = "━━━━━━━━━━━━━━━━━━"
+
+_CE: dict[str, tuple[str, str]] = {
+    "sparkle": ("5895583431194054511", "✨"),
+    "star_gold": ("5895511022340411227", "⭐"),
+    "check_blue": ("5972185809300753162", "✅"),
+    "close": ("6030565019127653313", "✖️"),
+    "warn": ("5355007079109115286", "⚠️"),
+    "bolt_blue": ("5852800639188341430", "⚡"),
+    "dots": ("5971795547097402781", "⏳"),
+    "refresh": ("5355264644002885848", "🔄"),
+    "user": ("5355181579335381360", "👤"),
+    "clock": ("6030590591362931723", "⏱️"),
+    "gear": ("5852967837970206643", "⚙️"),
+    "ban": ("5978911852640341293", "⛔"),
+    "doc": ("6032735639764476339", "📄"),
+    "shield": ("5976567925778158529", "✅"),
+}
+
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+_BANNER_PATH = _ASSETS_DIR / "vc_banner.jpg"
+_COVER_PATH = _ASSETS_DIR / "music_cover.jpg"
+_VC_BANNER_BYTES: bytes | None = (
+    _BANNER_PATH.read_bytes()
+    if _BANNER_PATH.exists()
+    else (_COVER_PATH.read_bytes() if _COVER_PATH.exists() else None)
+)
+
+try:
+    from pyrogram import Client as PyroClient
+    from pytgcalls import PyTgCalls
+    from pytgcalls.types import MediaStream
+
+    _HAS_PYTGCALLS = True
+except Exception as _imp_err:
+    PyroClient = None  # type: ignore[assignment]
+    PyTgCalls = None  # type: ignore[assignment]
+    MediaStream = None  # type: ignore[assignment]
+    _HAS_PYTGCALLS = False
+    logger.info("Voice chat module inactive (optional libs missing): %s", _imp_err)
+
+
+def _ce(key: str) -> str:
+    eid, fb = _CE.get(key, ("", "•"))
+    if _USE_CUSTOM_EMOJI and eid:
+        return f'<tg-emoji emoji-id="{eid}">{fb}</tg-emoji>'
+    return fb
+
+
+def _ce_id(key: str) -> str | None:
+    if not _USE_CUSTOM_EMOJI:
+        return None
+    item = _CE.get(key)
+    return item[0] if item else None
+
+
+def _esc(s: str) -> str:
+    return html.escape(s or "", quote=False)
+
+
+def _fmt_dur(seconds: int) -> str:
+    s = max(0, int(seconds))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
+
+
+def _vbtn(text: str, data: str, style: str | None = None, icon_key: str | None = None) -> InlineKeyboardButton:
+    kw: dict[str, Any] = {"text": text, "callback_data": data}
+    if _SUPPORTS_STYLE and style:
+        kw["style"] = style
+    if _SUPPORTS_ICON and icon_key:
+        eid = _ce_id(icon_key)
+        if eid:
+            kw["icon_custom_emoji_id"] = eid
+    return InlineKeyboardButton(**kw)
+
+
+def _strip_kb(kb: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | None:
+    if not kb:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text=b.text, callback_data=b.callback_data) for b in row]
+            for row in kb.inline_keyboard
+        ]
+    )
+
+
+def _close_only_kb(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[_vbtn("‹ إغلاق ›", f"vc:close:{chat_id}", style="danger", icon_key="close")]]
+    )
+
+
+def _menu_main_kb(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _vbtn("‹ التشغيل ›", f"vcm:play:{chat_id}", style="primary"),
+                _vbtn("‹ التحكّم ›", f"vcm:admin:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("‹ القنوات ›", f"vcm:channel:{chat_id}", style="primary"),
+                _vbtn("‹ المساعد ›", f"vcm:assistant:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("‹ الأدوات ›", f"vcm:extra:{chat_id}", style="primary"),
+                _vbtn("‹ المطوّر ›", f"vcm:dev:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("‹ إغلاق اللوحة ›", f"vc:close:{chat_id}", style="danger"),
+            ],
+        ]
+    )
+
+
+def _menu_back_kb(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[_vbtn("‹ رجوع ›", f"vcm:main:{chat_id}", style="danger")]]
+    )
+
+
+def _menu_text(section: str) -> str:
+    if section == "play":
+        return (
+            f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('bolt_blue')} <b>دليل التشغيل والتحميل</b>\n\n"
+            f"<blockquote>"
+            f"• <b>تشغيل</b> + اسم الأغنية أو الرابط\n"
+            f"  تشغيل مباشر داخل المكالمة الصوتية\n\n"
+            f"• <b>تشغيل</b> (بالرد على صوت / بصمة / فيديو)\n"
+            f"  بثّ المقطع مباشرة في المكالمة\n\n"
+            f"• <b>يوت</b> + اسم الأغنية\n"
+            f"  تحميل فوري بصيغة صوتية داخل المجموعة\n\n"
+            f"• <b>غلاف</b> (بالرد على أغنية)\n"
+            f"  سحب الغلاف الأصلي عالي الجودة"
+            f"</blockquote>"
+        )
+    if section == "admin":
+        return (
+            f"{_ce('shield')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('bolt_blue')} <b>أوامر التحكّم في البثّ</b>\n\n"
+            f"<blockquote>"
+            f"• <b>وقف / توقف / توقف مؤقت</b> — إيقاف مؤقت\n"
+            f"• <b>كمل / كملي / استئناف</b> — متابعة التشغيل\n"
+            f"• <b>تخطي</b> — الانتقال للمقطع التالي\n"
+            f"• <b>كتم / الغاء الكتم</b> — تحكّم بصوت المساعد\n"
+            f"• <b>إيقاف / إنهاء / اسكت / كافي</b> — خروج كامل\n"
+            f"• <b>تقديم / رجوع</b> + ثواني — القفز في الوقت\n"
+            f"• <b>الأغاني</b> — عرض قائمة الانتظار\n"
+            f"• <b>تحديث</b> — تحديث قائمة المشرفين"
+            f"</blockquote>"
+        )
+    if section == "channel":
+        return (
+            f"{_ce('star_gold')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('bolt_blue')} <b>أوامر القنوات</b>\n\n"
+            f"<blockquote>"
+            f"ارفع البوت مشرفاً في القناة وافتح البث المباشر، ثم استخدم نفس أوامر المجموعة:\n"
+            f"• <b>تشغيل</b> + الاسم أو الرابط\n"
+            f"• <b>وقف / كمل / تخطي / إيقاف</b>\n"
+            f"• <b>تقديم / رجوع</b> + عدد الثواني"
+            f"</blockquote>"
+        )
+    if section == "assistant":
+        return (
+            f"{_ce('user')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('check_blue')} <b>النظام الذكي للحساب المساعد</b>\n\n"
+            f"<blockquote>"
+            f"• <b>فكّ تلقائي :</b> يرفع الحظر والقيود فوراً عند طلب التشغيل\n"
+            f"• <b>دخول آمن :</b> رابط دعوة لمرة واحدة يُلغى بعد الدخول مباشرة\n"
+            f"• <b>ترقية تلقائية :</b> صلاحية المكالمات فقط بدون زيادة\n"
+            f"• <b>خروج هادئ :</b> يغادر المكالمة تلقائياً فور انتهاء القائمة"
+            f"</blockquote>"
+        )
+    if section == "extra":
+        return (
+            f"{_ce('gear')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('bolt_blue')} <b>أدوات إضافية داخل المجموعة</b>\n\n"
+            f"<blockquote>"
+            f"• <b>بنك</b> — سرعة الاستجابة وحالة المساعد\n"
+            f"• <b>الأغاني</b> — المقطع الحالي وقائمة الانتظار\n"
+            f"• <b>تحديث</b> — تجديد ذاكرة المشرفين\n"
+            f"• <b>غلاف</b> — الغلاف الأصلي عالي الجودة"
+            f"</blockquote>"
+        )
+    if section == "dev":
+        return (
+            f"{_ce('shield')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"{_ce('bolt_blue')} <b>لوحة المطوّر الخاصة</b>\n\n"
+            f"<blockquote>"
+            f"• <code>/ytcheck</code> — فحص المحرك والكاش والكوكيز\n"
+            f"• <code>/setcookies</code> — تحديث ملف الكوكيز بالرد عليه\n"
+            f"• <code>/syncnow</code> — نسخ احتياطي فوري للقناة"
+            f"</blockquote>"
+        )
+    return (
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"{_ce('bolt_blue')} <b>لوحة أوامر المجموعة — متاحة للجميع</b>\n\n"
+        f"<b>الصلاحيات المطلوبة للبوت :</b>\n"
+        f"<blockquote>حذف الرسائل • إدارة البثوث المباشرة • دعوة المستخدمين • حظر/فك حظر</blockquote>\n"
+        f"{_ce('star_gold')} <i>اختر قسماً بالأسفل لاستعراض الأوامر</i>"
+    )
+
+
+def _vc_elapsed(chat_id: int) -> int:
+    t = _current.get(chat_id)
+    if not t:
+        return 0
+    if _paused.get(chat_id):
+        return max(0, min(t.duration_sec or 99999, int(t.offset_sec)))
+    return max(0, min(t.duration_sec or 99999, int(t.offset_sec + (time.monotonic() - t.started_at))))
+
+
+def _vc_controls_kb(chat_id: int) -> InlineKeyboardMarkup:
+    paused = _paused.get(chat_id, False)
+    muted = _muted.get(chat_id, False)
+    elapsed_str = _fmt_dur(_vc_elapsed(chat_id))
+
+    row1 = [
+        _vbtn("", f"vc:toggle:{chat_id}", style="primary", icon_key="check_blue" if paused else "dots"),
+        _vbtn("", f"vc:mute:{chat_id}", style="primary", icon_key="warn" if muted else "shield"),
+        _vbtn("", f"vc:replay:{chat_id}", style="primary", icon_key="refresh"),
+        _vbtn("", f"vc:skip:{chat_id}", style="primary", icon_key="bolt_blue"),
+        _vbtn("", f"vc:stop:{chat_id}", style="primary", icon_key="ban"),
+    ]
+    if not _SUPPORTS_ICON:
+        row1 = [
+            _vbtn("كمل" if paused else "مؤقت", f"vc:toggle:{chat_id}", style="primary"),
+            _vbtn("صوت" if muted else "كتم", f"vc:mute:{chat_id}", style="primary"),
+            _vbtn("إعادة", f"vc:replay:{chat_id}", style="primary"),
+            _vbtn("تخطي", f"vc:skip:{chat_id}", style="primary"),
+            _vbtn("إنهاء", f"vc:stop:{chat_id}", style="primary"),
+        ]
+
+    row2 = [
+        _vbtn("« 15s", f"vc:seekb:{chat_id}", style="primary"),
+        _vbtn(f"◈ {elapsed_str} ◈", f"vc:time:{chat_id}", style="primary"),
+        _vbtn("15s »", f"vc:seekf:{chat_id}", style="primary"),
+    ]
+    row3 = [
+        _vbtn("‹ قائمة الانتظار ›", f"vc:queue:{chat_id}", style="primary", icon_key="gear"),
+    ]
+    row4 = [
+        _vbtn("‹ إغلاق ›", f"vc:close:{chat_id}", style="danger", icon_key="close"),
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3, row4])
+
+
+def _full_member_permissions() -> ChatPermissions:
+    return ChatPermissions(
+        can_send_messages=True,
+        can_send_audios=True,
+        can_send_documents=True,
+        can_send_photos=True,
+        can_send_videos=True,
+        can_send_video_notes=True,
+        can_send_voice_notes=True,
+        can_send_polls=True,
+        can_send_other_messages=True,
+        can_add_web_page_previews=True,
+        can_invite_users=True,
+    )
+
+
+@dataclass
+class VCTrack:
+    title: str
+    artist: str
+    duration_sec: int
+    file_path: Path
+    requester: str
+    tmp_dir: Path
+    request_msg_id: int = 0
+    started_at: float = 0.0
+    offset_sec: float = 0.0
+
+
+_pyro_app: Any = None
+_tgcalls: Any = None
+_bot_ref: Bot | None = None
+_vc_ready: bool = False
+_assistant_id: int = 0
+_queues: dict[int, deque[VCTrack]] = {}
+_current: dict[int, VCTrack] = {}
+_paused: dict[int, bool] = {}
+_muted: dict[int, bool] = {}
+_last_card_msg: dict[int, int] = {}
+_admin_cache: dict[int, tuple[float, set[int]]] = {}
+_lock = asyncio.Lock()
+
+
+def vc_is_configured() -> bool:
+    return bool(
+        _HAS_PYTGCALLS
+        and os.getenv("API_ID", "").strip().isdigit()
+        and os.getenv("API_HASH", "").strip()
+        and os.getenv("STRING_SESSION", "").strip()
+    )
+
+
+async def start_vc_client() -> bool:
+    """Start Pyrogram assistant + PyTgCalls if configured; never crash main bot on error."""
+    global _pyro_app, _tgcalls, _vc_ready, _assistant_id
+    if not vc_is_configured():
+        logger.info("Voice chat assistant not configured (set API_ID, API_HASH, STRING_SESSION)")
+        return False
+    try:
+        api_id = int(os.getenv("API_ID", "0").strip())
+        api_hash = os.getenv("API_HASH", "").strip()
+        session_str = os.getenv("STRING_SESSION", "").strip()
+        _pyro_app = PyroClient(
+            name="banshield_vc_assistant",
+            api_id=api_id,
+            api_hash=api_hash,
+            session_string=session_str,
+            in_memory=True,
+        )
+        _tgcalls = PyTgCalls(_pyro_app)
+
+        @_tgcalls.on_update()
+        async def _on_vc_update(_client: Any, update: Any) -> None:
+            cls_name = update.__class__.__name__
+            if "Ended" in cls_name or "StreamAudioEnded" in cls_name:
+                cid = getattr(update, "chat_id", None)
+                if cid is not None:
+                    await _play_next(int(cid), notify_end=True)
+
+        await _pyro_app.start()
+        try:
+            _ame = await _pyro_app.get_me()
+            _assistant_id = int(getattr(_ame, "id", 0) or 0)
+        except Exception:
+            pass
+        await _tgcalls.start()
+        _vc_ready = True
+        logger.info("Voice chat assistant started (id=%s)", _assistant_id)
+        return True
+    except Exception as err:
+        logger.warning("Voice chat assistant failed to start: %s", err)
+        _vc_ready = False
+        return False
+
+
+async def stop_vc_client() -> None:
+    global _vc_ready
+    _vc_ready = False
+    for q in _queues.values():
+        while q:
+            _cleanup_track(q.popleft())
+    for t in list(_current.values()):
+        _cleanup_track(t)
+    _current.clear()
+    _paused.clear()
+    _muted.clear()
+    _last_card_msg.clear()
+    if _pyro_app:
+        try:
+            await _pyro_app.stop()
+        except Exception:
+            pass
+
+
+def _cleanup_track(track: VCTrack | None) -> None:
+    if track:
+        shutil.rmtree(track.tmp_dir, ignore_errors=True)
+
+
+async def _play_stream(chat_id: int, track: VCTrack, start_at: int = 0) -> None:
+    track.offset_sec = float(max(0, start_at))
+    track.started_at = time.monotonic()
+    if start_at > 0:
+        stream = MediaStream(str(track.file_path), ffmpeg_parameters=f"-ss {start_at}")
+    else:
+        stream = MediaStream(str(track.file_path))
+    await _tgcalls.play(chat_id, stream)
+
+
+async def _leave_call_safe(chat_id: int) -> None:
+    try:
+        if _tgcalls and _vc_ready:
+            await _tgcalls.leave_call(chat_id)
+            logger.info("Assistant left voice chat chat=%s", chat_id)
+    except Exception as err:
+        logger.debug("leave_call ignored chat=%s: %s", chat_id, err)
+
+
+async def _play_next(chat_id: int, notify_end: bool = False) -> None:
+    nxt: VCTrack | None = None
+    async with _lock:
+        old = _current.pop(chat_id, None)
+        _cleanup_track(old)
+        _paused[chat_id] = False
+        _muted[chat_id] = False
+        q = _queues.get(chat_id)
+        if not q:
+            card_id = _last_card_msg.pop(chat_id, None)
+            await _leave_call_safe(chat_id)
+        else:
+            card_id = None
+            nxt = q.popleft()
+            _current[chat_id] = nxt
+            try:
+                await _play_stream(chat_id, nxt, start_at=0)
+            except Exception as err:
+                logger.warning("vc play_next failed chat=%s: %s", chat_id, err)
+                _cleanup_track(_current.pop(chat_id, None))
+                nxt = None
+                await _leave_call_safe(chat_id)
+
+    bot = _bot_ref
+    if not bot:
+        return
+    if nxt is not None:
+        await _send_vc_card(bot, chat_id, nxt, pos=0)
+        return
+    if card_id:
+        try:
+            await bot.edit_message_reply_markup(chat_id=chat_id, message_id=card_id, reply_markup=None)
+        except TelegramAPIError:
+            pass
+    if notify_end:
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=f"{_ce('check_blue')} <b>{_BRAND}</b>\nانتهى البثّ وغادر المساعد المكالمة بهدوء.",
+            )
+        except TelegramAPIError:
+            pass
+
+
+async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
+    """Returns 0 if playing immediately, or queue position (>=1)."""
+    async with _lock:
+        if chat_id in _current:
+            _queues.setdefault(chat_id, deque()).append(track)
+            return len(_queues[chat_id])
+        _current[chat_id] = track
+        _paused[chat_id] = False
+        _muted[chat_id] = False
+        try:
+            await _play_stream(chat_id, track, start_at=0)
+            return 0
+        except Exception as err:
+            logger.warning("vc play failed chat=%s: %s", chat_id, err)
+            _cleanup_track(_current.pop(chat_id, None))
+            raise
+
+
+async def _lift_assistant_restrictions(bot: Bot, chat_id: int) -> None:
+    """Best-effort lift of ban AND any chat restrictions on the assistant account."""
+    if not _assistant_id:
+        return
+    try:
+        await bot.unban_chat_member(chat_id, _assistant_id, only_if_banned=True)
+        logger.info("Assistant unbanned chat=%s", chat_id)
+    except TelegramAPIError:
+        pass
+    try:
+        await bot.restrict_chat_member(chat_id, _assistant_id, permissions=_full_member_permissions())
+        logger.info("Assistant restrictions lifted chat=%s", chat_id)
+    except TelegramAPIError:
+        pass
+
+
+async def _join_assistant_via_invite(bot: Bot, chat_id: int) -> tuple[bool, str]:
+    """Create a 1-use invite link, join with assistant, then revoke the link immediately."""
+    inv_link: str | None = None
+    try:
+        inv = await bot.create_chat_invite_link(chat_id, member_limit=1, name="SURAAKI Audio")
+        inv_link = inv.invite_link
+    except TelegramAPIError as err:
+        logger.warning("create_chat_invite_link failed chat=%s: %s", chat_id, err)
+        return False, "تأكد إن البوت مشرف وعندو صلاحية دعوة المستخدمين وحظر/فك حظر."
+
+    try:
+        await _pyro_app.join_chat(inv_link)
+        logger.info("Assistant joined via invite link chat=%s", chat_id)
+        return True, ""
+    except Exception as first_err:
+        low = str(first_err).lower()
+        if "already" in low or "participant" in low:
+            return True, ""
+        if "banned" in low or "kicked" in low or "restricted" in low or "forbidden" in low:
+            await _lift_assistant_restrictions(bot, chat_id)
+            await asyncio.sleep(0.5)
+            try:
+                await _pyro_app.join_chat(inv_link)
+                logger.info("Assistant joined on retry after unban chat=%s", chat_id)
+                return True, ""
+            except Exception as retry_err:
+                logger.warning("Assistant retry join failed chat=%s: %s", chat_id, retry_err)
+                return False, "الحساب المساعد محظور وما قدرتش نفكّ حظرو — تأكد إن البوت عندو صلاحية فك الحظر ودعوة المستخدمين."
+        logger.warning("Assistant join failed chat=%s: %s", chat_id, first_err)
+        return False, "تأكد إن البوت عندو صلاحية إضافة مستخدمين في المجموعة."
+    finally:
+        if inv_link:
+            try:
+                await bot.revoke_chat_invite_link(chat_id, inv_link)
+            except TelegramAPIError:
+                pass
+
+
+async def _ensure_assistant_in_chat(bot: Bot, chat_id: int) -> tuple[bool, str]:
+    """Auto-unban, auto-unrestrict, auto-join (1-use invite link), and auto-promote assistant."""
+    if not _pyro_app or not _assistant_id:
+        return True, ""
+    in_chat = False
+    is_admin = False
+    is_banned = False
+    is_restricted = False
+    try:
+        cm = await bot.get_chat_member(chat_id, _assistant_id)
+        status = str(getattr(cm, "status", "")).lower()
+        in_chat = status in {"member", "administrator", "creator", "restricted"}
+        is_admin = status in {"administrator", "creator"}
+        is_banned = status == "kicked"
+        is_restricted = status == "restricted"
+    except TelegramAPIError:
+        in_chat = False
+
+    if is_banned:
+        try:
+            await bot.unban_chat_member(chat_id, _assistant_id, only_if_banned=True)
+            logger.info("Assistant auto-unbanned chat=%s", chat_id)
+        except TelegramAPIError as err:
+            return False, f"الحساب المساعد محظور وما قدرتش نفكّ حظرو ({err})"
+
+    if is_restricted:
+        try:
+            await bot.restrict_chat_member(chat_id, _assistant_id, permissions=_full_member_permissions())
+            logger.info("Assistant auto-unrestricted chat=%s", chat_id)
+        except TelegramAPIError:
+            pass
+
+    if not in_chat:
+        joined, reason = await _join_assistant_via_invite(bot, chat_id)
+        if not joined:
+            return False, reason
+        in_chat = True
+
+    if in_chat and not is_admin:
+        try:
+            await bot.promote_chat_member(
+                chat_id=chat_id,
+                user_id=_assistant_id,
+                can_manage_video_chats=True,
+                can_invite_users=False,
+                can_delete_messages=False,
+                can_restrict_members=False,
+                can_pin_messages=False,
+                can_change_info=False,
+            )
+            logger.info("Assistant auto-promoted for VC chat=%s", chat_id)
+        except TelegramAPIError:
+            pass
+    return in_chat, ""
+
+
+async def _download_replied_media(bot: Bot, message: Message) -> VCTrack | None:
+    reply = message.reply_to_message
+    if not reply or not (reply.audio or reply.voice or reply.video):
+        return None
+    media = reply.audio or reply.voice or reply.video
+    default_title = "مقطع صوتي" if (reply.audio or reply.voice) else "فيديو"
+    title = (getattr(media, "title", None) or getattr(media, "file_name", None) or default_title)[:80]
+    artist = (getattr(media, "performer", None) or "SURAAKI Audio")[:60]
+    dur = int(getattr(media, "duration", 0) or 0)
+    ext = ".mp3" if reply.audio else (".ogg" if reply.voice else ".mp4")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vc_"))
+    target = tmp_dir / f"track{ext}"
+    try:
+        fi = await bot.get_file(media.file_id)
+        if not fi.file_path:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            return None
+        await bot.download_file(fi.file_path, destination=target)
+        requester = message.from_user.full_name if message.from_user else "عضو"
+        return VCTrack(
+            title=title, artist=artist, duration_sec=dur, file_path=target,
+            requester=requester, tmp_dir=tmp_dir, request_msg_id=message.message_id,
+        )
+    except Exception as err:
+        logger.warning("vc download reply media failed: %s", err)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        return None
+
+
+async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -> VCTrack | None:
+    """Reuse music_bot's fast multi-source pipeline (SC/YT/Audius/Bandcamp)."""
+    try:
+        from music_bot import (
+            _search_audius,
+            _search_bandcamp,
+            _search_ytdlp,
+            _try_audius_fast,
+            _try_bandcamp_fast,
+            _try_soundcloud_fast,
+            _try_youtube_fast,
+        )
+    except Exception:
+        return None
+
+    tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=1, use_cookies=False)
+    if not tracks:
+        tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=1, use_cookies=True)
+    if not tracks:
+        tracks = await _search_audius(query, limit=1)
+    if not tracks:
+        tracks = await _search_bandcamp(query, limit=1)
+    if not tracks:
+        return None
+    t = tracks[0]
+
+    raw = b""
+    dur = t.duration_sec
+    ext = ".mp3"
+    if t.source == "soundcloud":
+        raw, r_dur, r_ext, _ = await _try_soundcloud_fast(t.url, query)
+        if raw:
+            dur, ext = r_dur or dur, r_ext
+    if not raw:
+        raw, r_dur, r_ext, _ = await _try_youtube_fast(t.url if t.source == "youtube" else t.title, is_url=(t.source == "youtube"))
+        if raw:
+            dur, ext = r_dur or dur, r_ext
+    if not raw:
+        raw, r_dur, r_ext, _ = await _try_audius_fast("", query)
+        if raw:
+            dur, ext = r_dur or dur, r_ext
+    if not raw:
+        raw, r_dur, r_ext, _ = await _try_bandcamp_fast("", query)
+        if raw:
+            dur, ext = r_dur or dur, r_ext
+    if not raw:
+        return None
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vc_"))
+    target = tmp_dir / f"track{ext}"
+    target.write_bytes(raw)
+    return VCTrack(
+        title=t.title, artist=t.artist, duration_sec=dur, file_path=target,
+        requester=requester, tmp_dir=tmp_dir, request_msg_id=req_msg_id,
+    )
+
+
+def _now_playing_text(track: VCTrack, pos: int = 0) -> str:
+    if pos > 0:
+        return (
+            f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"<blockquote>"
+            f"{_ce('star_gold')} <b>قائمة الانتظار :</b> #{pos}\n"
+            f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
+            f"{_ce('clock')} <b>المدة :</b> <code>{_fmt_dur(track.duration_sec)}</code>\n"
+            f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
+            f"</blockquote>"
+        )
+    return (
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
+        f"{_ce('clock')} <b>المدة :</b> <code>{_fmt_dur(track.duration_sec)}</code>\n"
+        f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
+        f"</blockquote>"
+    )
+
+
+async def _reply_banner(message: Message, caption: str, kb: InlineKeyboardMarkup | None, filename: str = "suraaki_vc.jpg") -> Message:
+    if _VC_BANNER_BYTES:
+        try:
+            return await message.reply_photo(
+                photo=BufferedInputFile(_VC_BANNER_BYTES, filename=filename),
+                caption=caption,
+                reply_markup=kb,
+            )
+        except TelegramAPIError:
+            try:
+                return await message.reply_photo(
+                    photo=BufferedInputFile(_VC_BANNER_BYTES, filename=filename),
+                    caption=caption,
+                    reply_markup=_strip_kb(kb),
+                )
+            except TelegramAPIError:
+                pass
+    try:
+        return await message.reply(caption, reply_markup=kb)
+    except TelegramAPIError:
+        return await message.reply(caption, reply_markup=_strip_kb(kb))
+
+
+async def _send_usage_card(message: Message) -> None:
+    caption = (
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <b>الاستخدام :</b> <code>تشغيل</code> + اسم الأغنية أو الرابط\n"
+        f"{_ce('check_blue')} أو ردّ على أي ملف <b>صوتي / بصمة / فيديو</b> بكلمة <code>تشغيل</code>"
+        f"</blockquote>\n"
+        f"{_ce('star_gold')} مثال : <code>تشغيل على باب سيما</code>"
+    )
+    await _reply_banner(message, caption, _close_only_kb(message.chat.id), filename="suraaki_usage.jpg")
+
+
+async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) -> None:
+    caption = _now_playing_text(track, pos)
+    kb = _vc_controls_kb(chat_id) if pos == 0 else None
+    sent: Message | None = None
+    if _VC_BANNER_BYTES and pos == 0:
+        try:
+            sent = await bot.send_photo(
+                chat_id=chat_id,
+                photo=BufferedInputFile(_VC_BANNER_BYTES, filename="suraaki_live.jpg"),
+                caption=caption,
+                reply_markup=kb,
+                reply_to_message_id=track.request_msg_id or None,
+                allow_sending_without_reply=True,
+            )
+        except TelegramAPIError:
+            try:
+                sent = await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=BufferedInputFile(_VC_BANNER_BYTES, filename="suraaki_live.jpg"),
+                    caption=caption,
+                    reply_markup=_strip_kb(kb),
+                    reply_to_message_id=track.request_msg_id or None,
+                    allow_sending_without_reply=True,
+                )
+            except TelegramAPIError:
+                sent = None
+    if sent is None:
+        try:
+            sent = await bot.send_message(
+                chat_id=chat_id,
+                text=caption,
+                reply_markup=kb,
+                reply_to_message_id=track.request_msg_id or None,
+                allow_sending_without_reply=True,
+            )
+        except TelegramAPIError:
+            sent = await bot.send_message(
+                chat_id=chat_id,
+                text=caption,
+                reply_markup=_strip_kb(kb),
+            )
+    if sent is not None and pos == 0:
+        _last_card_msg[chat_id] = sent.message_id
+
+
+# ──────────────────── Group-Only Interactive Commands Menu ────────────────────
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    Command("commands", "music"),
+)
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
+)
+async def on_vc_commands_menu(message: Message) -> None:
+    await _reply_banner(message, _menu_text("main"), _menu_main_kb(message.chat.id), filename="suraaki_menu.jpg")
+
+
+@vc_router.callback_query(F.data.startswith("vcm:"))
+async def on_vc_menu_callback(callback: CallbackQuery) -> None:
+    if not callback.data or not callback.message:
+        await callback.answer()
+        return
+    parts = callback.data.split(":")
+    section = parts[1] if len(parts) > 1 else "main"
+    cid = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else callback.message.chat.id
+
+    if section == "dev" and callback.from_user.id != _DEV_ID:
+        await callback.answer("هذا القسم مخصّص للمطوّر فقط.", show_alert=True)
+        return
+
+    await callback.answer()
+    text = _menu_text(section)
+    kb = _menu_main_kb(cid) if section == "main" else _menu_back_kb(cid)
+    try:
+        if callback.message.photo:
+            await callback.message.edit_caption(caption=text, reply_markup=kb)
+        else:
+            await callback.message.edit_text(text=text, reply_markup=kb)
+    except TelegramAPIError:
+        try:
+            if callback.message.photo:
+                await callback.message.edit_caption(caption=text, reply_markup=_strip_kb(kb))
+            else:
+                await callback.message.edit_text(text=text, reply_markup=_strip_kb(kb))
+        except TelegramAPIError:
+            pass
+
+
+# ──────────────────── Group-Only Extra Working Commands ────────────────────
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*تحديث\s*$"),
+)
+async def on_vc_refresh_admins(message: Message, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    try:
+        admins = await bot.get_chat_administrators(message.chat.id)
+        _admin_cache[message.chat.id] = (time.monotonic(), {a.user.id for a in admins})
+        await message.reply(f"{_ce('check_blue')} <b>{_BRAND}</b>\nتم تحديث ذاكرة المشرفين بنجاح.")
+    except TelegramAPIError:
+        await message.reply(f"{_ce('warn')} تعذّر تحديث قائمة المشرفين.")
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*ال[اأ]غاني\s*$"),
+)
+async def on_vc_queue_list(message: Message) -> None:
+    cid = message.chat.id
+    cur = _current.get(cid)
+    q = _queues.get(cid)
+    if not cur and not q:
+        await message.reply(f"{_ce('warn')} قائمة الانتظار فارغة حالياً.")
+        return
+    lines: list[str] = [f"{_ce('sparkle')} <b>{_BRAND}</b>", f"<code>{_DIV}</code>"]
+    if cur:
+        lines.append(f"{_ce('bolt_blue')} <b>يشتغل الآن :</b> {_esc(cur.title[:45])} (<code>{_fmt_dur(_vc_elapsed(cid))} / {_fmt_dur(cur.duration_sec)}</code>)")
+    if q:
+        lines.append("")
+        lines.append(f"{_ce('doc')} <b>في الانتظار :</b>")
+        for i, t in enumerate(list(q)[:10], 1):
+            lines.append(f"  {i}. {_esc(t.title[:40])} (<code>{_fmt_dur(t.duration_sec)}</code>)")
+    await message.reply("\n".join(lines))
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*بنك\s*$"),
+)
+async def on_vc_ping(message: Message) -> None:
+    t0 = time.monotonic()
+    sent = await message.reply(f"{_ce('dots')} جارٍ قياس السرعة...")
+    ms = int((time.monotonic() - t0) * 1000)
+    vc_state = f"{_ce('check_blue')} متصل" if _vc_ready else f"{_ce('warn')} غير مفعّل"
+    active_calls = len(_current)
+    await sent.edit_text(
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <b>السرعة :</b> <code>{ms}ms</code>\n"
+        f"{_ce('shield')} <b>المساعد :</b> {vc_state}\n"
+        f"{_ce('clock')} <b>المكالمات النشطة :</b> <code>{active_calls}</code>"
+        f"</blockquote>"
+    )
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(تقديم|رجوع)\s+(\d+)\s*$"),
+)
+async def on_vc_seek_cmd(message: Message) -> None:
+    if not message.text or not _vc_ready:
+        return
+    cid = message.chat.id
+    cur = _current.get(cid)
+    if not cur:
+        await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
+        return
+    parts = message.text.strip().split()
+    direction, secs = parts[0], max(1, min(600, int(parts[1])))
+    now_pos = _vc_elapsed(cid)
+    new_pos = min(cur.duration_sec or (now_pos + secs), now_pos + secs) if direction == "تقديم" else max(0, now_pos - secs)
+    try:
+        await _play_stream(cid, cur, start_at=new_pos)
+        _paused[cid] = False
+        await message.reply(
+            f"{_ce('check_blue')} تم {direction} المقطع إلى <code>{_fmt_dur(new_pos)}</code>.",
+            reply_markup=_vc_controls_kb(cid),
+        )
+    except Exception:
+        await message.reply(f"{_ce('warn')} تعذّر تعديل وقت المقطع.")
+
+
+# ──────────────────── Main Group-Only Play Handler ────────────────────
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*تشغيل(?:\s+(.+))?\s*$"),
+)
+async def on_vc_play(message: Message, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    if not message.text or not message.from_user:
+        return
+
+    parts = message.text.strip().split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    reply = message.reply_to_message
+    has_reply_media = bool(reply and (reply.audio or reply.voice or reply.video))
+
+    if not query and not has_reply_media:
+        await _send_usage_card(message)
+        return
+
+    if not _vc_ready:
+        await message.reply(
+            f"{_ce('warn')} ميزة المكالمة مش مفعّلة بعد — ضيف <code>API_ID</code> و<code>API_HASH</code> و<code>STRING_SESSION</code> في إعدادات السيرفر."
+        )
+        return
+
+    status = await message.reply(
+        f"{_ce('dots')} <b>{_BRAND}</b>\n"
+        f"{_ce('bolt_blue')} جارٍ فك القيود وتجهيز المساعد والمقطع..."
+    )
+
+    joined, reason = await _ensure_assistant_in_chat(bot, message.chat.id)
+    if not joined:
+        await status.edit_text(f"{_ce('close')} ما قدرتش نضيف الحساب المساعد.\n{_ce('warn')} {_esc(reason)}")
+        return
+
+    track: VCTrack | None = None
+    if has_reply_media:
+        track = await _download_replied_media(bot, message)
+    else:
+        track = await _download_search_for_vc(query, message.from_user.full_name, message.message_id)
+
+    if not track:
+        await status.edit_text(f"{_ce('close')} تعذّر تجهيز المقطع الصوتي للمكالمة.")
+        return
+
+    try:
+        pos = await _enqueue_and_play(message.chat.id, track)
+    except Exception as err:
+        low = str(err).lower()
+        if "no active" in low or "groupcall" in low or "not found" in low or "call" in low:
+            await status.edit_text(
+                f"{_ce('warn')} <b>{_BRAND}</b>\n"
+                f"لم يتم العثور على مكالمة نشطة — يرجى بدء المكالمة أولاً."
+            )
+        else:
+            await status.edit_text(
+                f"{_ce('close')} تعذّر الدخول للمكالمة.\n"
+                f"{_ce('warn')} تأكد إن المكالمة مفتوحة وإن الحساب المساعد داخل المجموعة."
+            )
+        return
+
+    try:
+        await status.delete()
+    except TelegramAPIError:
+        pass
+    await _send_vc_card(bot, message.chat.id, track, pos)
+
+
+# ──────────────────── Group-Only Text Playback Controls ────────────────────
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:وقف|توقف|توقف\s+مؤقت|ايقاف\s+مؤقت|كمل|كملي|استئناف|تخطي|ايقاف|إيقاف|انهاء|إنهاء|اسكت|كافي|كتم|الغاء\s+الكتم)\s*$"),
+)
+async def on_vc_text_control(message: Message, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    if not message.text or not _vc_ready:
+        return
+    t = message.text.strip()
+    cid = message.chat.id
+    try:
+        if t in {"وقف", "توقف"} or "مؤقت" in t:
+            cur = _current.get(cid)
+            if cur and not _paused.get(cid):
+                cur.offset_sec += time.monotonic() - cur.started_at
+            await _tgcalls.pause(cid)
+            _paused[cid] = True
+            await message.reply(f"{_ce('dots')} تم إيقاف التشغيل مؤقتاً.", reply_markup=_vc_controls_kb(cid))
+        elif t in {"كمل", "كملي", "استئناف"}:
+            cur = _current.get(cid)
+            if cur and _paused.get(cid):
+                cur.started_at = time.monotonic()
+            await _tgcalls.resume(cid)
+            _paused[cid] = False
+            await message.reply(f"{_ce('check_blue')} تم استئناف التشغيل.", reply_markup=_vc_controls_kb(cid))
+        elif t == "كتم":
+            await _tgcalls.mute(cid)
+            _muted[cid] = True
+            await message.reply(f"{_ce('warn')} تم كتم صوت المساعد.", reply_markup=_vc_controls_kb(cid))
+        elif "الغاء" in t:
+            await _tgcalls.unmute(cid)
+            _muted[cid] = False
+            await message.reply(f"{_ce('shield')} تم إلغاء الكتم.", reply_markup=_vc_controls_kb(cid))
+        elif t == "تخطي":
+            await _play_next(cid, notify_end=True)
+            await message.reply(f"{_ce('refresh')} تم تخطي المقطع.")
+        elif t in {"ايقاف", "إيقاف", "انهاء", "إنهاء", "اسكت", "كافي"}:
+            async with _lock:
+                q = _queues.pop(cid, None)
+                if q:
+                    while q:
+                        _cleanup_track(q.popleft())
+                _cleanup_track(_current.pop(cid, None))
+                _paused[cid] = False
+                _muted[cid] = False
+                _last_card_msg.pop(cid, None)
+            await _leave_call_safe(cid)
+            await message.reply(f"{_ce('close')} تم إيقاف البثّ والخروج من المكالمة.")
+    except Exception as err:
+        logger.warning("vc control failed: %s", err)
+        await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
+
+
+# ──────────────────── Inline Control Callbacks ────────────────────
+
+@vc_router.callback_query(F.data.startswith("vc:"))
+async def on_vc_callback(callback: CallbackQuery, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    if not callback.data or not callback.message:
+        await callback.answer()
+        return
+    parts = callback.data.split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    cid = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else callback.message.chat.id
+
+    if action == "close":
+        await callback.answer("تم الإغلاق")
+        try:
+            await callback.message.delete()
+        except TelegramAPIError:
+            pass
+        return
+
+    if not _vc_ready:
+        await callback.answer("المكالمة غير مفعّلة.", show_alert=True)
+        return
+
+    try:
+        if action in {"toggle", "pause", "resume"}:
+            cur = _current.get(cid)
+            if _paused.get(cid):
+                if cur:
+                    cur.started_at = time.monotonic()
+                await _tgcalls.resume(cid)
+                _paused[cid] = False
+                await callback.answer("تم الاستئناف")
+            else:
+                if cur:
+                    cur.offset_sec += time.monotonic() - cur.started_at
+                await _tgcalls.pause(cid)
+                _paused[cid] = True
+                await callback.answer("تم الإيقاف المؤقت")
+            await callback.message.edit_reply_markup(reply_markup=_vc_controls_kb(cid))
+        elif action == "mute":
+            if _muted.get(cid):
+                await _tgcalls.unmute(cid)
+                _muted[cid] = False
+                await callback.answer("تم إلغاء الكتم")
+            else:
+                await _tgcalls.mute(cid)
+                _muted[cid] = True
+                await callback.answer("تم كتم الصوت")
+            await callback.message.edit_reply_markup(reply_markup=_vc_controls_kb(cid))
+        elif action == "replay":
+            cur = _current.get(cid)
+            if not cur:
+                await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
+                return
+            await _play_stream(cid, cur, start_at=0)
+            _paused[cid] = False
+            await callback.answer("تمت إعادة المقطع من البداية")
+            await callback.message.edit_reply_markup(reply_markup=_vc_controls_kb(cid))
+        elif action in {"seekb", "seekf"}:
+            cur = _current.get(cid)
+            if not cur:
+                await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
+                return
+            now_pos = _vc_elapsed(cid)
+            new_pos = max(0, now_pos - 15) if action == "seekb" else min(cur.duration_sec or (now_pos + 15), now_pos + 15)
+            await _play_stream(cid, cur, start_at=new_pos)
+            _paused[cid] = False
+            await callback.answer(f"الوقت: {_fmt_dur(new_pos)}")
+            await callback.message.edit_reply_markup(reply_markup=_vc_controls_kb(cid))
+        elif action == "time":
+            cur = _current.get(cid)
+            if not cur:
+                await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
+                return
+            await callback.answer(f"{_fmt_dur(_vc_elapsed(cid))} / {_fmt_dur(cur.duration_sec)}")
+            await callback.message.edit_reply_markup(reply_markup=_vc_controls_kb(cid))
+        elif action == "queue":
+            q = _queues.get(cid)
+            if not q:
+                await callback.answer("قائمة الانتظار فارغة حالياً.", show_alert=True)
+            else:
+                lines = [f"{i+1}. {t.title[:35]} ({_fmt_dur(t.duration_sec)})" for i, t in enumerate(list(q)[:6])]
+                await callback.answer("قائمة الانتظار:\n" + "\n".join(lines), show_alert=True)
+        elif action == "skip":
+            await _play_next(cid, notify_end=True)
+            await callback.answer("تم التخطي")
+        elif action == "stop":
+            async with _lock:
+                q = _queues.pop(cid, None)
+                if q:
+                    while q:
+                        _cleanup_track(q.popleft())
+                _cleanup_track(_current.pop(cid, None))
+                _paused[cid] = False
+                _muted[cid] = False
+                _last_card_msg.pop(cid, None)
+            await _leave_call_safe(cid)
+            await callback.answer("تم الإيقاف")
+            try:
+                await callback.message.delete()
+            except TelegramAPIError:
+                pass
+    except Exception:
+        await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
