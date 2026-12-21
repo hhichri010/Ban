@@ -497,32 +497,12 @@ _CACHED_BOT_TAG: str | None = None
 
 
 def _resolve_cookies_file() -> str | None:
-    """Resolve YouTube cookies file from persistent /data file or env vars."""
+    """Resolve YouTube cookies from server env vars first, then local server files."""
     global _RUNTIME_COOKIES_PATH
-    for candidate in (
-        Path("/data/m.youtube.com_cookies.txt"),
-        Path("m.youtube.com_cookies.txt"),
-        Path("cookies.txt"),
-    ):
-        if candidate.exists() and candidate.stat().st_size > 50:
-            _RUNTIME_COOKIES_PATH = str(candidate)
-            return _RUNTIME_COOKIES_PATH
-
-    if _RUNTIME_COOKIES_PATH and Path(_RUNTIME_COOKIES_PATH).exists():
-        return _RUNTIME_COOKIES_PATH
-
     env_path = os.getenv("YT_COOKIES_FILE", "").strip()
-    if env_path and Path(env_path).exists():
+    if env_path and Path(env_path).exists() and Path(env_path).stat().st_size > 50:
         _RUNTIME_COOKIES_PATH = env_path
         return env_path
-
-    env_raw = os.getenv("YT_COOKIES_RAW", "").strip()
-    if env_raw:
-        tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
-        tmp.write_text(env_raw + "\n", encoding="utf-8")
-        tmp.chmod(0o600)
-        _RUNTIME_COOKIES_PATH = str(tmp)
-        return _RUNTIME_COOKIES_PATH
 
     env_gz = os.getenv("YT_COOKIES_GZ_B64", "").strip()
     if env_gz:
@@ -547,6 +527,26 @@ def _resolve_cookies_file() -> str | None:
             return _RUNTIME_COOKIES_PATH
         except Exception as err:
             logger.warning("Failed to decode YT_COOKIES_B64: %s", err)
+
+    env_raw = os.getenv("YT_COOKIES_RAW", "").strip()
+    if env_raw:
+        tmp = Path(tempfile.gettempdir()) / "yt_cookies_runtime.txt"
+        tmp.write_text(env_raw + "\n", encoding="utf-8")
+        tmp.chmod(0o600)
+        _RUNTIME_COOKIES_PATH = str(tmp)
+        return _RUNTIME_COOKIES_PATH
+
+    for candidate in (
+        Path("/data/m.youtube.com_cookies.txt"),
+        Path("m.youtube.com_cookies.txt"),
+        Path("cookies.txt"),
+    ):
+        if candidate.exists() and candidate.stat().st_size > 50:
+            _RUNTIME_COOKIES_PATH = str(candidate)
+            return _RUNTIME_COOKIES_PATH
+
+    if _RUNTIME_COOKIES_PATH and Path(_RUNTIME_COOKIES_PATH).exists():
+        return _RUNTIME_COOKIES_PATH
     return None
 
 
@@ -810,12 +810,15 @@ async def _fetch_invidious_media(video_id: str, want_video: bool = False) -> tup
                     ]
                     if not streams:
                         continue
-                    # Prefer <=720p stream
+                    # Prefer fast lightweight 360p/480p progressive MP4 (no HD required)
                     picked = sorted(
                         streams,
                         key=lambda s: int(str(s.get("resolution") or "0").rstrip("p") or 0),
                     )
-                    best = next((s for s in reversed(picked) if int(str(s.get("resolution") or "0").rstrip("p") or 0) <= 720), picked[0])
+                    best = next(
+                        (s for s in picked if 360 <= int(str(s.get("resolution") or "0").rstrip("p") or 0) <= 480),
+                        picked[0],
+                    )
                     media_url = str(best.get("url") or "")
                 else:
                     afs = [
@@ -842,7 +845,31 @@ async def _fetch_invidious_media(video_id: str, want_video: bool = False) -> tup
 
 
 async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
-    """Cookie-free YouTube audio download: Invidious public API (for URLs) + yt-dlp fallback clients."""
+    """Server-cookies-first YouTube audio download with Invidious & cookie-free fallbacks."""
+    cookies = _resolve_cookies_file()
+    proxy = bool(_yt_proxy())
+    target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
+    first_err = ""
+
+    if cookies:
+        for label, ext_arg, t_s in (
+            ("yt_def_ck", None, 22),
+            ("yt_tv_ck", "youtube:player_client=tv_downgraded,web", 18),
+            ("yt_mweb_ck", "youtube:player_client=mweb,web_safari", 16),
+        ):
+            raw, dur, ext, err = await _run_ytdlp_download(
+                target,
+                label=label,
+                use_cookies=True,
+                ext_arg=ext_arg,
+                use_proxy=proxy,
+                timeout_s=t_s,
+            )
+            if raw:
+                return raw, dur, ext, ""
+            if not first_err and err:
+                first_err = err
+
     if is_url:
         vid = _yt_id_from_url(target_or_query)
         if vid:
@@ -850,15 +877,10 @@ async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, 
             if raw:
                 return raw, dur, ".mp3", ""
 
-    proxy = bool(_yt_proxy())
-    target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
-    attempts: list[tuple[str, str | None, int]] = [
-        ("yt_vr_nock", "youtube:player_client=android_vr", 16),
-        ("yt_def_nock", None, 16),
-        ("yt_mweb_nock", "youtube:player_client=mweb,web_safari", 15),
-    ]
-    first_err = ""
-    for label, ext_arg, t_s in attempts:
+    for label, ext_arg, t_s in (
+        ("yt_vr_nock", "youtube:player_client=android_vr", 15),
+        ("yt_def_nock", None, 15),
+    ):
         raw, dur, ext, err = await _run_ytdlp_download(
             target,
             label=label,
@@ -1007,12 +1029,19 @@ async def _resolve_youtube_oembed(url: str) -> tuple[str, str, str]:
 def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
     """Download YouTube MP4 (<=720p, <=48MB) trying multiple clients & cookie modes."""
     import subprocess
+    ck_src = _resolve_cookies_file()
     proxy = _yt_proxy()
-    attempts: list[tuple[str, bool, str | None]] = [
+    attempts: list[tuple[str, bool, str | None]] = []
+    if ck_src:
+        attempts.extend([
+            ("vid_def_ck", True, None),
+            ("vid_tv_ck", True, "youtube:player_client=tv_downgraded,web"),
+            ("vid_mweb_ck", True, "youtube:player_client=mweb,web_safari"),
+        ])
+    attempts.extend([
         ("vid_vr_nock", False, "youtube:player_client=android_vr"),
         ("vid_def_nock", False, None),
-        ("vid_mweb_nock", False, "youtube:player_client=mweb,web_safari"),
-    ]
+    ])
 
     last_err = ""
     for label, use_ck, ext_arg in attempts:
@@ -1029,7 +1058,7 @@ def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
                 "--socket-timeout", "8",
                 "--retries", "1",
                 "--remote-components", "ejs:github",
-                "-f", "bv*[ext=mp4][height<=720][filesize<48M]+ba[ext=m4a]/b[ext=mp4][height<=720]/b[ext=mp4]/b",
+                "-f", "b[ext=mp4][height<=480]/b[ext=mp4][height<=360]/bv*[ext=mp4][height<=480]+ba[ext=m4a]/b[ext=mp4]/b",
                 "--merge-output-format", "mp4",
                 "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
                 "-o", out_tmpl,
@@ -1164,16 +1193,21 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
         vid = _yt_id_from_url(src_url)
         author = "YouTube"
         yt_err = ""
-        raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
-        if not raw:
+        if _resolve_cookies_file():
             raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
+            if not raw:
+                raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
+        else:
+            raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
+            if not raw:
+                raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
         if not cover and vid:
             cover = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
         if not raw:
             if yt_err == "too_large":
                 msg_err = f"{_ce('close')} الفيديو أكبر من الحد المسموح (50MB)."
             else:
-                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً بدون كوكيز (جرّب رابط تيك توك)."
+                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً (تأكد من الكوكيز في السيرفر)."
             if wait:
                 try:
                     await wait.edit_text(msg_err)
@@ -2115,38 +2149,15 @@ async def cmd_ytcheck(message: Message) -> None:
 
 @music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/setcookies\b"))
 async def cmd_setcookies(message: Message, bot: Bot) -> None:
-    global _RUNTIME_COOKIES_PATH
     if not message.from_user or message.from_user.id != _dev_id():
         return
-    reply = message.reply_to_message
-    if not reply or not reply.document or not (reply.document.file_name or "").endswith(".txt"):
-        await _safe_reply(
-            message,
-            f"{_ce('doc')} ردّ على ملف <code>cookies.txt</code> في الخاص بالأمر <code>/setcookies</code>.",
-        )
-        return
-    target = Path("/data/m.youtube.com_cookies.txt") if Path("/data").exists() else Path("m.youtube.com_cookies.txt")
-    try:
-        fi = await bot.get_file(reply.document.file_id)
-        if not fi.file_path:
-            return
-        await bot.download_file(fi.file_path, destination=target)
-        try:
-            target.chmod(0o600)
-        except OSError:
-            pass
-        _RUNTIME_COOKIES_PATH = str(target)
-        try:
-            from cloud_sync import push_to_cloud
-            db_p = Path(os.getenv("DB_PATH", "spam_title_bot.db"))
-            synced = await push_to_cloud(bot, db_p, force=True)
-        except Exception:
-            synced = False
-        sync_note = f"\n{_ce('shield')} وتم حفظها في قناة النسخ الاحتياطي تلقائياً." if synced else ""
-        await _safe_reply(
-            message,
-            f"{_ce('check_blue')} تم حفظ الكوكيز وتفعيلها فوراً (<code>{target.stat().st_size}</code> بايت).{sync_note}",
-        )
-    except Exception as err:
-        logger.warning("setcookies failed: %s", err)
-        await _safe_reply(message, f"{_ce('close')} فشل حفظ ملف الكوكيز.")
+    await _safe_reply(
+        message,
+        f"{_ce('bolt_blue')} <b>الكوكيز تُضاف من السيرفر فقط</b>\n"
+        f"<blockquote>"
+        f"استعمل متغير بيئة على <code>blitz.cloud</code>:\n"
+        f"<code>YT_COOKIES_GZ_B64</code> أو <code>YT_COOKIES_B64</code>\n"
+        f"أو ارفع ملف <code>cookies.txt</code> داخل السيرفر."
+        f"</blockquote>\n"
+        f"{_ce('sparkle')} للتحقق من الحالة اكتب <code>/ytcheck</code>.",
+    )
