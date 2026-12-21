@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v32.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v33.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -655,7 +655,12 @@ async def _run_ytdlp_download(
         if use_cookies:
             cookies = _resolve_cookies_file()
             if cookies:
-                args += ["--cookies", cookies]
+                ck_copy = tmp_dir / "cookies_copy.txt"
+                try:
+                    shutil.copy2(cookies, ck_copy)
+                    args += ["--cookies", str(ck_copy)]
+                except OSError:
+                    args += ["--cookies", cookies]
         args += ["-o", out_tpl, target]
 
         proc = await asyncio.create_subprocess_exec(
@@ -693,17 +698,19 @@ async def _run_ytdlp_download(
 
 
 async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
-    """Try clean non-conflicting YouTube player clients (avoids cookies+android_vr format error)."""
+    """Try cookies-first with realistic Deno timeout, safe cookie copy, and preserve real cookies error."""
     cookies = _resolve_cookies_file()
     proxy = bool(_yt_proxy())
     target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
     attempts: list[tuple[str, bool, str | None, int]] = []
     if cookies:
-        attempts.append(("yt_def_ck", True, None, 10))
-    attempts.append(("yt_def_nock", False, None, 10))
-    attempts.append(("yt_vr", False, "youtube:player_client=android_vr", 10))
+        attempts.append(("yt_def_ck", True, None, 22))
+        attempts.append(("yt_mweb_ck", True, "youtube:player_client=mweb,web_safari", 18))
+    else:
+        attempts.append(("yt_def_nock", False, None, 15))
+        attempts.append(("yt_vr", False, "youtube:player_client=android_vr", 12))
 
-    last_err = ""
+    first_err = ""
     for label, use_ck, ext_arg, t_s in attempts:
         raw, dur, ext, err = await _run_ytdlp_download(
             target,
@@ -715,8 +722,9 @@ async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, 
         )
         if raw:
             return raw, dur, ext, ""
-        last_err = err
-    return b"", 0, "", last_err or "[yt] failed"
+        if not first_err and err:
+            first_err = err
+    return b"", 0, "", first_err or "[yt] failed"
 
 
 async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
@@ -1152,7 +1160,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v32)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v33)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"
