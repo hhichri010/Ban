@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v47.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v48.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -847,7 +847,7 @@ async def on_harvest_titled_audio(message: Message) -> None:
     ckey = _norm_cache_key(title, artist)
     if not ckey:
         return
-    _cache_put(ckey, message.audio.file_id, title, artist, dur, "")
+    _cache_put(ckey, message.audio.file_id, title, artist, dur, "harvested")
     logger.info("Auto-cached titled audio: %s (%ss)", ckey[:60], dur)
 
 
@@ -979,9 +979,21 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 ),
             ]])
             try:
+                audio_payload: Any = c_fid
+                if c_art == "harvested" and thumb is not None:
+                    # Re-upload harvested audio ONCE with our clean SURAAKI cover so Telegram shows the right thumbnail
+                    try:
+                        fi = await bot.get_file(c_fid)
+                        if fi.file_path:
+                            buf = await bot.download_file(fi.file_path)
+                            raw_b = buf.read() if buf else b""
+                            if raw_b:
+                                audio_payload = BufferedInputFile(raw_b, filename="track.mp3")
+                    except Exception:
+                        audio_payload = c_fid
                 sent_cached = await bot.send_audio(
                     chat_id=sess.chat_id,
-                    audio=c_fid,
+                    audio=audio_payload,
                     title=c_title,
                     performer=c_artist,
                     duration=c_dur or track.duration_sec,
@@ -991,14 +1003,16 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     reply_to_message_id=sess.request_msg_id or None,
                     allow_sending_without_reply=True,
                 )
+                if sent_cached and sent_cached.audio and c_art == "harvested" and isinstance(audio_payload, BufferedInputFile):
+                    _cache_put(ckey, sent_cached.audio.file_id, c_title, c_artist, c_dur or track.duration_sec, "")
                 try:
                     await callback.message.delete()
                 except TelegramAPIError:
                     pass
-                if sent_cached and (c_art or track.artwork_url):
+                if sent_cached and ((c_art and c_art != "harvested") or track.artwork_url):
                     if len(_cover_cache) >= _COVER_CACHE_MAX:
                         _cover_cache.pop(next(iter(_cover_cache)), None)
-                    _cover_cache[(sess.chat_id, sent_cached.message_id)] = (c_title, c_art or track.artwork_url)
+                    _cover_cache[(sess.chat_id, sent_cached.message_id)] = (c_title, ("" if c_art == "harvested" else c_art) or track.artwork_url)
                 logger.info("music cache HIT key=%s", ckey[:40])
                 return
             except TelegramAPIError:
@@ -1275,7 +1289,7 @@ async def cmd_ytcheck(message: Message) -> None:
     cover_info = f"{len(_STATIC_COVER_BYTES)} bytes" if _STATIC_COVER_BYTES else "missing"
     proxy_set = bool(_yt_proxy())
     text = (
-        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v47)</b>\n"
+        f"{_ce('sparkle')} <b>فحص مشغّل الصوت (v48)</b>\n"
         f"{_ce('bolt_blue')} yt-dlp: <code>{_esc(yt_ver)}</code> | proxy: <code>{proxy_set}</code>\n"
         f"{_ce('check_blue' if _HAS_FFMPEG else 'close')} ffmpeg: <code>{_HAS_FFMPEG}</code> | deno/ejs: <code>auto</code>\n"
         f"{_ce('doc')} cookies: <code>{_esc(ck_info)}</code>\n"

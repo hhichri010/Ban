@@ -2471,14 +2471,20 @@ async def main() -> None:
     await restore_from_cloud(bot, DB_PATH)
     db = Database(DB_PATH)
     dp = Dispatcher()
+    dp.include_router(router)
     from music_bot import music_router
     dp.include_router(music_router)
 
-    # VC temporarily disabled per user request (v47)
+    await setup_bot_commands(bot)
+    watcher = asyncio.create_task(expire_watcher_loop(bot))
+    reporter = asyncio.create_task(daily_report_loop(bot))
+    sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH))
 
-    logger.info("Starting %s v47 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    # VC temporarily disabled per user request (v48)
+
+    logger.info("Starting %s v48 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
-        # await start_vc_client()  # VC temporarily disabled (v47)
+        # await start_vc_client()  # VC temporarily disabled (v48)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         watcher.cancel()
@@ -2489,7 +2495,7 @@ async def main() -> None:
         except Exception:
             pass
         db.close()
-        # await stop_vc_client()  # VC temporarily disabled (v47)
+        # await stop_vc_client()  # VC temporarily disabled (v48)
         await bot.session.close()
 
 
