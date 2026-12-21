@@ -316,7 +316,21 @@ def _cache_search(query: str, limit: int = 5) -> list[tuple[str, str, str, int, 
                     continue
             scored.append((score, int(created or 0), str(fid), str(title or ""), str(artist or ""), int(dur or 0), str(art or ""), ck))
         scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
-        return [(x[7], x[2], x[3], x[4], x[5], x[6]) for x in scored[:limit]]
+        out: list[tuple[str, str, str, int, str]] = []
+        seen_fids: set[str] = set()
+        seen_titles: set[str] = set()
+        for item in scored:
+            ck, fid, title, artist, dur, art = item[7], item[2], item[3], item[4], item[5], item[6]
+            tkey = _norm_cache_key(title)
+            if fid in seen_fids or (tkey and tkey in seen_titles):
+                continue
+            seen_fids.add(fid)
+            if tkey:
+                seen_titles.add(tkey)
+            out.append((ck, fid, title, artist, dur, art))
+            if len(out) >= limit:
+                break
+        return out
     except Exception as err:
         logger.warning("music_cache search failed: %s", err)
         return []
@@ -769,10 +783,12 @@ async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, 
     attempts: list[tuple[str, bool, str | None, int]] = []
     if cookies:
         attempts.append(("yt_def_ck", True, None, 22))
-        attempts.append(("yt_mweb_ck", True, "youtube:player_client=mweb,web_safari", 18))
+        attempts.append(("yt_tv_ck", True, "youtube:player_client=tv_downgraded,web", 18))
+        attempts.append(("yt_mweb_ck", True, "youtube:player_client=mweb,web_safari", 16))
+        attempts.append(("yt_vr_nock", False, "youtube:player_client=android_vr", 14))
     else:
-        attempts.append(("yt_def_nock", False, None, 15))
-        attempts.append(("yt_vr", False, "youtube:player_client=android_vr", 12))
+        attempts.append(("yt_def_nock", False, None, 16))
+        attempts.append(("yt_vr_nock", False, "youtube:player_client=android_vr", 14))
 
     first_err = ""
     for label, use_ck, ext_arg, t_s in attempts:
@@ -885,7 +901,7 @@ async def _fetch_tiktok_video_tikwm(url: str) -> tuple[bytes, str, str, int, str
             title = str(data.get("title") or minfo.get("title") or "TikTok Video").strip()[:90]
             author = str(minfo.get("author") or "TikTok").strip()[:60]
             dur = int(data.get("duration") or minfo.get("duration") or 0)
-            cover = str(data.get("cover") or minfo.get("cover") or "").strip()
+            cover = str(data.get("origin_cover") or data.get("cover") or "").strip()
             if not vid_url:
                 return b"", title, author, dur, cover, music_url
             async with session.get(vid_url, headers={"User-Agent": "Mozilla/5.0"}) as vresp:
@@ -900,79 +916,138 @@ async def _fetch_tiktok_video_tikwm(url: str) -> tuple[bytes, str, str, int, str
         return b"", "", "", 0, "", ""
 
 
-def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str]:
-    """Download YouTube MP4 (<=720p, <=48MB) using yt-dlp + safe cookies copy."""
-    import subprocess
-    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vid_"))
+async def _resolve_youtube_oembed(url: str) -> tuple[str, str, str]:
+    """Fetch YouTube (title, author, thumbnail_url) via free public oEmbed (no cookies/bot check)."""
     try:
-        out_tmpl = str(tmp_dir / "video.%(ext)s")
-        cmd = [
-            "yt-dlp",
-            "--no-playlist",
-            "--force-ipv4",
-            "--remote-components", "ejs:github",
-            "-f", "best[ext=mp4][height<=720][filesize<48M]/bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "--merge-output-format", "mp4",
-            "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
-            "-o", out_tmpl,
-        ]
-        ck_src = _resolve_cookies_file()
-        if ck_src:
-            ck_tmp = tmp_dir / "cookies.txt"
-            shutil.copy2(ck_src, ck_tmp)
-            cmd.extend(["--cookies", str(ck_tmp)])
-        proxy = os.getenv("YT_PROXY", "").strip()
-        if proxy:
-            cmd.extend(["--proxy", proxy])
-        cmd.append(url)
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        mp4s = list(tmp_dir.glob("*.mp4")) or list(tmp_dir.glob("video.*"))
-        if not mp4s:
-            return b"", "", 0, ""
-        raw = mp4s[0].read_bytes()
-        if len(raw) < 2048 or len(raw) > 49 * 1024 * 1024:
-            return b"", "", 0, ""
-        title, dur, thumb = "YouTube Video", 0, ""
-        for line in reversed((res.stdout or "").splitlines()):
-            if "|||" in line:
-                pts = line.split("|||")
-                title = (pts[0] or "YouTube Video").strip()[:90]
-                dur = int(float(pts[1])) if len(pts) > 1 and pts[1].replace(".", "", 1).isdigit() else 0
-                thumb = (pts[2] if len(pts) > 2 else "").strip()
-                break
-        return raw, title, dur, thumb
+        api = f"https://www.youtube.com/oembed?url={urllib.parse.quote(url, safe='')}&format=json"
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
+                if resp.status != 200:
+                    return "", "", ""
+                data = await resp.json(content_type=None)
+                return (
+                    str(data.get("title") or "").strip()[:100],
+                    str(data.get("author_name") or "").strip()[:60],
+                    str(data.get("thumbnail_url") or "").strip(),
+                )
     except Exception as err:
-        logger.warning("yt video download failed: %s", err)
-        return b"", "", 0, ""
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
+        logger.warning("youtube oembed failed: %s", err)
+        return "", "", ""
+
+
+def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
+    """Download YouTube MP4 (<=720p, <=48MB) trying multiple clients & cookie modes."""
+    import subprocess
+    ck_src = _resolve_cookies_file()
+    proxy = _yt_proxy()
+    attempts: list[tuple[str, bool, str | None]] = []
+    if ck_src:
+        attempts.append(("vid_def_ck", True, None))
+        attempts.append(("vid_tv_ck", True, "youtube:player_client=tv_downgraded,web"))
+        attempts.append(("vid_vr_nock", False, "youtube:player_client=android_vr"))
+    else:
+        attempts.append(("vid_def_nock", False, None))
+        attempts.append(("vid_vr_nock", False, "youtube:player_client=android_vr"))
+
+    last_err = ""
+    for label, use_ck, ext_arg in attempts:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vid_"))
+        try:
+            out_tmpl = str(tmp_dir / "video.%(ext)s")
+            cmd = [
+                "yt-dlp",
+                "--no-playlist",
+                "--no-warnings",
+                "--geo-bypass",
+                "--force-ipv4",
+                "--no-check-certificates",
+                "--socket-timeout", "8",
+                "--retries", "1",
+                "--remote-components", "ejs:github",
+                "-f", "bv*[ext=mp4][height<=720][filesize<48M]+ba[ext=m4a]/b[ext=mp4][height<=720]/b[ext=mp4]/b",
+                "--merge-output-format", "mp4",
+                "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
+                "-o", out_tmpl,
+            ]
+            if ext_arg:
+                cmd.extend(["--extractor-args", ext_arg])
+            if use_ck and ck_src:
+                ck_tmp = tmp_dir / "cookies.txt"
+                shutil.copy2(ck_src, ck_tmp)
+                cmd.extend(["--cookies", str(ck_tmp)])
+            if proxy:
+                cmd.extend(["--proxy", proxy])
+            cmd.append(url)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+            mp4s = list(tmp_dir.glob("*.mp4")) or list(tmp_dir.glob("video.*"))
+            if mp4s:
+                raw = mp4s[0].read_bytes()
+                if len(raw) > 49 * 1024 * 1024:
+                    return b"", "", 0, "", "too_large"
+                if len(raw) >= 2048:
+                    title, dur, thumb = "YouTube Video", 0, ""
+                    for line in reversed((res.stdout or "").splitlines()):
+                        if "|||" in line:
+                            pts = line.split("|||")
+                            title = (pts[0] or "YouTube Video").strip()[:90]
+                            dur = int(float(pts[1])) if len(pts) > 1 and pts[1].replace(".", "", 1).isdigit() else 0
+                            thumb = (pts[2] if len(pts) > 2 else "").strip()
+                            break
+                    logger.info("yt video ok (%s) size=%d dur=%ds", label, len(raw), dur)
+                    return raw, title, dur, thumb, ""
+            err_lines = (res.stderr or "").strip().splitlines()
+            short_err = " | ".join(err_lines[-2:])[:180] if err_lines else f"rc={res.returncode}"
+            logger.warning("yt video fail [%s] %s", label, short_err)
+            last_err = short_err
+        except Exception as err:
+            logger.warning("yt video exc [%s] %s", label, err)
+            last_err = str(err)[:120]
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return b"", "", 0, "", last_err
 
 
 async def _handle_youtube_audio_direct(message: Message, bot: Bot, url: str) -> None:
     wait = await _safe_reply(message, f"{_ce('dots')} جاري تجهيز الصوت من الرابط...")
+    yt_title, yt_author, yt_thumb = await _resolve_youtube_oembed(url)
     res = await _try_youtube_fast(url, is_url=True)
     raw, dur, ext = res[0], res[1], res[2]
+    # Smart fallback when YouTube blocks cloud IP: search exact oEmbed title on SoundCloud / Audius / Bandcamp
+    if not raw and yt_title:
+        clean_q = re.sub(r"#\S+", "", yt_title).strip()[:90]
+        if clean_q:
+            raw, dur, ext, _err = await _try_soundcloud_fast("", clean_q)
+            if not raw:
+                raw, dur, ext, _err = await _try_audius_fast("", clean_q)
+            if not raw:
+                raw, dur, ext, _err = await _try_bandcamp_fast("", clean_q)
     if not raw:
+        hint = ""
+        err_l = (res[3] or "").lower()
+        if "bot" in err_l or "sign in" in err_l or "cookies" in err_l:
+            hint = "\n" + f"{_ce('bolt_blue')} يوتيوب يطلب تحديث الكوكيز (<code>/setcookies</code>) من الخاص."
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من الرابط حالياً.")
+                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من رابط يوتيوب حالياً.{hint}")
             except TelegramAPIError:
                 pass
         return
     vid = _yt_id_from_url(url)
-    cover = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg" if vid else ""
+    cover = yt_thumb or (f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg" if vid else "")
+    display_title = (yt_title or "YouTube Audio")[:90]
+    display_author = (yt_author or "SURAAKI Music")[:60]
     bot_tag = await _get_bot_tag(bot)
     thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
     caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        _mbtn("شاركها", switch_inline_query=f"يوت {url}", style="success", icon_key="tg_outline"),
+        _mbtn("شاركها", switch_inline_query=f"يوت {display_title[:40]}", style="success", icon_key="tg_outline"),
     ]])
     try:
         sent = await bot.send_audio(
             chat_id=message.chat.id,
             audio=BufferedInputFile(raw, filename=f"track{ext}"),
-            title="YouTube Audio",
-            performer="SURAAKI Music",
+            title=display_title,
+            performer=display_author,
             duration=dur,
             thumbnail=thumb,
             caption=caption,
@@ -983,7 +1058,7 @@ async def _handle_youtube_audio_direct(message: Message, bot: Bot, url: str) -> 
         if sent and cover:
             if len(_cover_cache) >= _COVER_CACHE_MAX:
                 _cover_cache.pop(next(iter(_cover_cache)), None)
-            _cover_cache[(message.chat.id, sent.message_id)] = ("YouTube", cover)
+            _cover_cache[(message.chat.id, sent.message_id)] = (display_title, cover)
         if wait:
             try:
                 await wait.delete()
@@ -1025,11 +1100,25 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
     if tt_m:
         raw, title, author, dur, cover, _music_u = await _fetch_tiktok_video_tikwm(src_url)
     else:
-        raw, title, dur, cover = await asyncio.to_thread(_download_yt_video_sync, src_url)
+        raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
         author = "YouTube"
         vid = _yt_id_from_url(src_url)
         if not cover and vid:
             cover = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
+        if not raw:
+            err_l = (yt_err or "").lower()
+            if yt_err == "too_large":
+                msg_err = f"{_ce('close')} الفيديو أكبر من الحد المسموح (50MB)."
+            elif "bot" in err_l or "sign in" in err_l or "cookies" in err_l:
+                msg_err = f"{_ce('close')} يوتيوب حجب السيرفر حالياً — حدّث الكوكيز عبر <code>/setcookies</code> من الخاص."
+            else:
+                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً (جرّب رابط تيك توك أو حدّث الكوكيز)."
+            if wait:
+                try:
+                    await wait.edit_text(msg_err)
+                except TelegramAPIError:
+                    pass
+            return
 
     if not raw:
         if wait:
@@ -1162,15 +1251,19 @@ async def on_extract_audio_reply(message: Message, bot: Bot) -> None:
                 pass
 
 
-_SPOTIFY_URL_RE = re.compile(r"https?://open\.spotify\.com/(?:intl-[a-z]{2}/)?track/[A-Za-z0-9]+", re.IGNORECASE)
+_SPOTIFY_URL_RE = re.compile(r"https?://(?:open\.spotify\.com/(?:intl-[a-z]{2}/)?track/[A-Za-z0-9]+|spotify\.link/[A-Za-z0-9]+)\S*", re.IGNORECASE)
 _TIKTOK_URL_RE = re.compile(r"https?://(?:www\.|vm\.|vt\.|m\.)?tiktok\.com/\S+", re.IGNORECASE)
 
 
 async def _resolve_spotify_oembed(url: str) -> tuple[str, str]:
-    """Resolve Spotify track URL -> (title, thumbnail_url) using public oEmbed (no auth)."""
+    """Resolve Spotify track/short URL -> (title, thumbnail_url) using public oEmbed (no auth)."""
     try:
-        api = f"https://open.spotify.com/oembed?url={urllib.parse.quote(url, safe='')}"
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
+        target_url = url.strip()
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            if "spotify.link" in target_url.lower():
+                async with session.get(target_url, allow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as rdir:
+                    target_url = str(rdir.url)
+            api = f"https://open.spotify.com/oembed?url={urllib.parse.quote(target_url, safe='')}"
             async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
                 if resp.status != 200:
                     return "", ""
@@ -1196,7 +1289,7 @@ async def _fetch_tiktok_audio_tikwm(url: str) -> tuple[bytes, str, str, int, str
             title = str(minfo.get("title") or data.get("title") or "TikTok Audio").strip()[:90]
             author = str(minfo.get("author") or "TikTok").strip()[:60]
             dur = int(minfo.get("duration") or data.get("duration") or 0)
-            cover = str(minfo.get("cover") or data.get("cover") or "").strip()
+            cover = str(data.get("origin_cover") or data.get("cover") or "").strip()
             if not music_url:
                 return b"", title, author, dur, cover
             async with session.get(music_url, headers={"User-Agent": "Mozilla/5.0"}) as aresp:
@@ -1263,7 +1356,7 @@ async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
 
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
-    F.text.regexp(r"^\s*يوت(?:\s+(.+))?\s*$"),
+    F.text.regexp(r"^\s*(?:يوت|سبوتيفاي|سبوتي)(?:\s+(.+))?\s*$"),
 )
 async def on_yout_trigger(message: Message) -> None:
     if not message.from_user or not message.text:
@@ -1289,42 +1382,62 @@ async def on_yout_trigger(message: Message) -> None:
     if yt_m and message.bot:
         await _handle_youtube_audio_direct(message, message.bot, yt_m.group(0))
         return
-    # Direct Spotify track link support via public oEmbed -> resolves exact title
+    # Direct Spotify track link support via public oEmbed -> resolves exact title + HD cover
+    sp_art = ""
     sp_m = _SPOTIFY_URL_RE.search(query)
     if sp_m:
-        sp_title, _sp_art = await _resolve_spotify_oembed(sp_m.group(0))
-        if sp_title:
-            query = sp_title[:120]
+        sp_title, sp_art = await _resolve_spotify_oembed(sp_m.group(0))
+        if not sp_title:
+            await _safe_reply(message, f"{_ce('close')} تعذّر قراءة رابط سبوتيفاي حالياً — تأكد إنه رابط أغنية عام.")
+            return
+        query = sp_title[:120]
     query = query[:120]
+
+    # Strong deduplication by normalized title AND button label so no song appears twice
+    def _track_dedup_key(title: str) -> str:
+        norm = re.sub(r"\s+", " ", _norm_cache_key(title)).strip()
+        return norm or _short_btn_label(title).casefold().strip()
+
+    tracks: list[TrackItem] = []
+    seen_titles: set[str] = set()
+    seen_labels: set[str] = set()
+
+    def _add_unique(item: TrackItem) -> None:
+        tk = _track_dedup_key(item.title)
+        lk = _short_btn_label(item.title).casefold().strip()
+        if (tk and tk in seen_titles) or (lk and lk in seen_labels):
+            return
+        if tk:
+            seen_titles.add(tk)
+        if lk:
+            seen_labels.add(lk)
+        if sp_art and (not item.artwork_url or item.artwork_url == "harvested"):
+            item.artwork_url = sp_art
+        tracks.append(item)
+
     # 0. Instant local SQLite cache search (works even if YouTube cookies/DRM fail!)
-    cached_hits = _cache_search(query, limit=5)
-    cache_tracks: list[TrackItem] = [
-        TrackItem(
+    for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
+        _add_unique(TrackItem(
             source="cache",
             title=c_title or query,
             artist=c_artist or "",
             duration_sec=c_dur,
             url=f"cache://{c_key}",
             artwork_url=c_art,
-        )
-        for c_key, _fid, c_title, c_artist, c_dur, c_art in cached_hits
-    ]
-    tracks: list[TrackItem] = list(cache_tracks)
-    # Fill remaining slots from online sources only if cache has fewer than 5 matches
+        ))
+    # Fill remaining slots from online sources only if we have fewer than 5 unique matches
     if len(tracks) < 5:
-        online = await _search_ytdlp("scsearch", query, "soundcloud", limit=5, use_cookies=False)
+        online = await _search_ytdlp("scsearch", query, "soundcloud", limit=8, use_cookies=False)
         if not online:
-            online = await _search_ytdlp("ytsearch", query, "youtube", limit=5, use_cookies=bool(_resolve_cookies_file()))
+            online = await _search_ytdlp("ytsearch", query, "youtube", limit=8, use_cookies=bool(_resolve_cookies_file()))
         if not online:
-            online = await _search_audius(query, limit=5)
+            online = await _search_audius(query, limit=8)
         if not online:
-            online = await _search_bandcamp(query, limit=5)
-        seen_keys = {_norm_cache_key(t.title, t.artist) for t in tracks}
+            online = await _search_bandcamp(query, limit=8)
         for ot in online:
-            ok = _norm_cache_key(ot.title, ot.artist)
-            if ok not in seen_keys:
-                tracks.append(ot)
-                seen_keys.add(ok)
+            _add_unique(ot)
+            if len(tracks) >= 5:
+                break
     if not tracks:
         await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
@@ -1668,18 +1781,31 @@ async def on_cover_reply(message: Message) -> None:
     title = (cached[0] if cached else "") or default_t.strip()
     art_url = cached[1] if cached else ""
 
-    # 1. Try studio HD 1200x1200 album art first (iTunes)
-    img_bytes = await _fetch_itunes_hd_cover(title) if title else None
+    artist_hint = (reply.audio.performer or "").strip() if reply.audio else ""
+    title_l = title.casefold().strip()
+    is_orig_sound = bool(
+        re.match(
+            r"^(?:original\s+sound|son\s+original|originalton|som\s+original|suara\s+asli|الصوت\s+الأصلي)",
+            title_l,
+        )
+    )
+    img_bytes: bytes | None = None
+    # 1. Always search for the REAL official HD 1200x1200 album cover first (iTunes)
+    if title and not is_orig_sound:
+        clean_artist = artist_hint if artist_hint.casefold() not in title_l and artist_hint.lower() not in ("youtube", "tiktok", "suraaki music") else ""
+        itunes_q = f"{clean_artist} {title}".strip() if clean_artist else title
+        img_bytes = await _fetch_itunes_hd_cover(itunes_q)
 
-    # 2. Fallback to upgraded HD SoundCloud/YouTube artwork (-original / -t1080x1080 / maxresdefault)
-    if not img_bytes:
-        if not art_url and title:
-            q = f"{reply.audio.performer or ''} {title}".strip()[:90]
-            found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
-            if not found:
-                found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=bool(_resolve_cookies_file()))
-            if found and found[0].artwork_url:
-                art_url = found[0].artwork_url
+    # 2. If not found on iTunes, search SoundCloud for the track's HD artwork
+    if not img_bytes and title and not is_orig_sound:
+        clean_artist = artist_hint if artist_hint.casefold() not in title_l and artist_hint.lower() not in ("youtube", "tiktok", "suraaki music") else ""
+        q = f"{clean_artist} {title}".strip()[:90]
+        found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
+        if found and found[0].artwork_url:
+            img_bytes = await _fetch_cover_bytes(found[0].artwork_url)
+
+    # 3. Last-resort fallback to source artwork (video cover / Spotify / YT — never TikTok sound avatar)
+    if not img_bytes and art_url and art_url != "harvested":
         img_bytes = await _fetch_cover_bytes(art_url)
 
     if not img_bytes:
@@ -1694,6 +1820,35 @@ async def on_cover_reply(message: Message) -> None:
         await message.reply_photo(photo=photo, caption=_strip_ce(caption))
 
 
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.text.regexp(r"^\s*[أا]وامر\s+(?:ال)?ميوزك\s*$"),
+)
+async def on_music_help(message: Message) -> None:
+    text = (
+        f"{_ce('sparkle')} <b>أوامر الميوزك للجميع</b>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <code>يوت اسم الأغنية</code>\n"
+        f"بحث فوري مع قائمة اختيار بدون تكرار\n\n"
+        f"{_ce('bolt_blue')} <code>يوت رابط تيك توك</code>\n"
+        f"تحميل الصوت مباشرة من تيك توك\n\n"
+        f"{_ce('bolt_blue')} <code>يوت رابط سبوتيفاي</code>\n"
+        f"أو <code>سبوتيفاي رابط</code> — يجيب الأغنية وغلافها\n\n"
+        f"{_ce('bolt_blue')} <code>يوت رابط يوتيوب</code>\n"
+        f"تحميل الصوت من رابط يوتيوب (أو بديله تلقائياً)\n\n"
+        f"{_ce('bolt_blue')} <code>فيديو رابط تيك توك / يوتيوب</code>\n"
+        f"تحميل الفيديو HD بدون علامة مائية\n\n"
+        f"{_ce('bolt_blue')} رد بـ <code>غلاف</code> على أي صوت أو فيديو\n"
+        f"يرسل لك صورة الغلاف الأصلية بجودة عالية\n\n"
+        f"{_ce('bolt_blue')} رد بـ <code>صوت</code> على أي فيديو\n"
+        f"يستخرج الصوت MP3 من الفيديو مباشرة\n\n"
+        f"{_ce('bolt_blue')} أرسل أي ملف صوتي بعنوانه\n"
+        f"يُحفظ تلقائياً في الكاش للبحث السريع"
+        f"</blockquote>"
+    )
+    await _safe_reply(message, text)
 
 
 @music_router.message(F.chat.type == ChatType.PRIVATE, F.text.regexp(r"^/ytcheck\b"))
