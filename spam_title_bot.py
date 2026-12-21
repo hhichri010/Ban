@@ -2477,7 +2477,7 @@ async def main() -> None:
     from vc_player import start_vc_client, stop_vc_client, vc_router
     dp.include_router(vc_router)
 
-    logger.info("Starting %s v43 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v45 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

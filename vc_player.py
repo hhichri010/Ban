@@ -1,4 +1,4 @@
-"""SURAAKI Audio Engine — Group Voice Chat Music Player for BanShield AI v43.
+"""SURAAKI Audio Engine — Group Voice Chat Music Player for BanShield AI v45.
 
 Requires environment variables on the host (NEVER committed to Git):
   - API_ID          (integer from my.telegram.org)
@@ -32,6 +32,7 @@ import html
 import logging
 import os
 import shutil
+import sqlite3
 import tempfile
 import time
 from collections import deque
@@ -90,7 +91,13 @@ _VC_BANNER_BYTES: bytes | None = (
     else (_COVER_PATH.read_bytes() if _COVER_PATH.exists() else None)
 )
 
+_VC_IMPORT_ERROR: str = ""
 try:
+    # Python 3.12 fix for Pyrogram 2.0.106 sync_to_async import-time get_event_loop()
+    try:
+        asyncio.get_event_loop()
+    except RuntimeError:
+        asyncio.set_event_loop(asyncio.new_event_loop())
     from pyrogram import Client as PyroClient
     from pytgcalls import PyTgCalls
     from pytgcalls.types import MediaStream
@@ -101,7 +108,8 @@ except Exception as _imp_err:
     PyTgCalls = None  # type: ignore[assignment]
     MediaStream = None  # type: ignore[assignment]
     _HAS_PYTGCALLS = False
-    logger.info("Voice chat module inactive (optional libs missing): %s", _imp_err)
+    _VC_IMPORT_ERROR = f"{type(_imp_err).__name__}: {_imp_err}"
+    logger.warning("Voice chat module inactive (optional libs missing): %s", _VC_IMPORT_ERROR)
 
 
 def _ce(key: str) -> str:
@@ -360,27 +368,75 @@ _muted: dict[int, bool] = {}
 _last_card_msg: dict[int, int] = {}
 _admin_cache: dict[int, tuple[float, set[int]]] = {}
 _lock = asyncio.Lock()
+_vc_init_error: str = ""
+_DB_PATH = os.getenv("DB_PATH", "spam_title_bot.db")
+
+
+def _vc_db_conn() -> sqlite3.Connection:
+    conn = sqlite3.connect(_DB_PATH)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS vc_config (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+    )
+    return conn
+
+
+def _save_vc_creds(api_id: str, api_hash: str, session_str: str) -> None:
+    with _vc_db_conn() as conn:
+        conn.executemany(
+            "INSERT INTO vc_config (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [("API_ID", api_id), ("API_HASH", api_hash), ("STRING_SESSION", session_str)],
+        )
+        conn.commit()
+
+
+def _load_vc_creds() -> tuple[str, str, str]:
+    db_vals: dict[str, str] = {}
+    try:
+        with _vc_db_conn() as conn:
+            for k, v in conn.execute("SELECT key, value FROM vc_config").fetchall():
+                db_vals[str(k)] = str(v)
+    except Exception:
+        pass
+    api_id = (db_vals.get("API_ID") or os.getenv("API_ID", "")).strip()
+    api_hash = (db_vals.get("API_HASH") or os.getenv("API_HASH", "")).strip()
+    session_str = (db_vals.get("STRING_SESSION") or os.getenv("STRING_SESSION", "")).strip()
+    return api_id, api_hash, session_str
+
+
+def _looks_like_telethon(session_str: str) -> bool:
+    return len(session_str) > 250 and session_str.startswith("1")
 
 
 def vc_is_configured() -> bool:
-    return bool(
-        _HAS_PYTGCALLS
-        and os.getenv("API_ID", "").strip().isdigit()
-        and os.getenv("API_HASH", "").strip()
-        and os.getenv("STRING_SESSION", "").strip()
-    )
+    api_id, api_hash, session_str = _load_vc_creds()
+    return bool(_HAS_PYTGCALLS and api_id.isdigit() and api_hash and session_str)
 
 
 async def start_vc_client() -> bool:
     """Start Pyrogram assistant + PyTgCalls if configured; never crash main bot on error."""
-    global _pyro_app, _tgcalls, _vc_ready, _assistant_id
-    if not vc_is_configured():
-        logger.info("Voice chat assistant not configured (set API_ID, API_HASH, STRING_SESSION)")
+    global _pyro_app, _tgcalls, _vc_ready, _assistant_id, _vc_init_error
+    _vc_init_error = ""
+    if not _HAS_PYTGCALLS:
+        _vc_init_error = f"libs_missing: {_VC_IMPORT_ERROR}"
+        logger.warning("Voice chat assistant skipped (%s)", _vc_init_error)
         return False
+    api_id_s, api_hash, session_str = _load_vc_creds()
+    if not (api_id_s.isdigit() and api_hash and session_str):
+        _vc_init_error = "missing_credentials"
+        logger.info("Voice chat assistant not configured (use /vcset in private dev chat or env vars)")
+        return False
+    if _looks_like_telethon(session_str):
+        _vc_init_error = "telethon_session_detected: تحتاج جلسة Pyrogram v2 وليس Telethon"
+        logger.warning("Voice chat assistant skipped (%s)", _vc_init_error)
+        return False
+    if _pyro_app:
+        try:
+            await _pyro_app.stop()
+        except Exception:
+            pass
     try:
-        api_id = int(os.getenv("API_ID", "0").strip())
-        api_hash = os.getenv("API_HASH", "").strip()
-        session_str = os.getenv("STRING_SESSION", "").strip()
+        api_id = int(api_id_s)
         _pyro_app = PyroClient(
             name="banshield_vc_assistant",
             api_id=api_id,
@@ -409,7 +465,8 @@ async def start_vc_client() -> bool:
         logger.info("Voice chat assistant started (id=%s)", _assistant_id)
         return True
     except Exception as err:
-        logger.warning("Voice chat assistant failed to start: %s", err)
+        _vc_init_error = f"{type(err).__name__}: {err}"
+        logger.warning("Voice chat assistant failed to start: %s", _vc_init_error)
         _vc_ready = False
         return False
 
@@ -974,9 +1031,15 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
         return
 
     if not _vc_ready:
-        await message.reply(
-            f"{_ce('warn')} ميزة المكالمة مش مفعّلة بعد — ضيف <code>API_ID</code> و<code>API_HASH</code> و<code>STRING_SESSION</code> في إعدادات السيرفر."
-        )
+        if message.from_user.id == _DEV_ID and _vc_init_error:
+            await message.reply(
+                f"{_ce('warn')} ميزة المكالمة مش مفعّلة حالياً.\n"
+                f"{_ce('bolt_blue')} <code>{_esc(_vc_init_error[:280])}</code>"
+            )
+        else:
+            await message.reply(
+                f"{_ce('warn')} ميزة المكالمة غير مفعّلة حالياً."
+            )
         return
 
     status = await message.reply(
@@ -1184,3 +1247,81 @@ async def on_vc_callback(callback: CallbackQuery, bot: Bot) -> None:
                 pass
     except Exception:
         await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
+
+
+# ──────────────────── Dev-Only Private VC Setup ────────────────────
+
+@vc_router.message(F.chat.type == ChatType.PRIVATE, Command("vcstatus"))
+async def on_vc_status_dev(message: Message) -> None:
+    if not message.from_user or message.from_user.id != _DEV_ID:
+        return
+    api_id_s, api_hash, session_str = _load_vc_creds()
+    fmt_note = "Telethon (خاطئة)" if _looks_like_telethon(session_str) else ("Pyrogram v2" if session_str else "غير مضافة")
+    err_line = f"\n{_ce('warn')} <b>الخطأ :</b> <code>{_esc(_vc_init_error[:260])}</code>" if _vc_init_error else ""
+    await message.reply(
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <b>المكتبات :</b> <code>{'ON' if _HAS_PYTGCALLS else 'OFF'}</code>\n"
+        f"{_ce('bolt_blue')} <b>API_ID :</b> <code>{'OK' if api_id_s.isdigit() else 'MISSING'}</code>\n"
+        f"{_ce('bolt_blue')} <b>API_HASH :</b> <code>{'OK' if api_hash else 'MISSING'}</code>\n"
+        f"{_ce('bolt_blue')} <b>STRING_SESSION :</b> <code>{fmt_note}</code>\n"
+        f"{_ce('shield')} <b>الحالة :</b> <code>{'READY (id=' + str(_assistant_id) + ')' if _vc_ready else 'NOT READY'}</code>"
+        f"</blockquote>{err_line}"
+    )
+
+
+@vc_router.message(F.chat.type == ChatType.PRIVATE, Command("vcset"))
+async def on_vc_set_dev(message: Message, bot: Bot) -> None:
+    if not message.from_user or message.from_user.id != _DEV_ID:
+        return
+    raw = (message.text or "").strip()
+    parts = raw.split(maxsplit=3)
+    # Delete the message containing credentials right away
+    try:
+        await message.delete()
+    except TelegramAPIError:
+        pass
+    if len(parts) < 4:
+        await bot.send_message(
+            message.chat.id,
+            f"{_ce('warn')} <b>الاستخدام :</b>\n"
+            f"<code>/vcset API_ID API_HASH STRING_SESSION</code>\n\n"
+            f"{_ce('bolt_blue')} البوت يحذف رسالتك فوراً، يحفظ البيانات، ويشغّل المساعد بدون Restart.",
+        )
+        return
+    api_id_s, api_hash, session_str = parts[1].strip(), parts[2].strip(), parts[3].strip()
+    if not api_id_s.isdigit() or not api_hash or not session_str:
+        await bot.send_message(message.chat.id, f"{_ce('close')} القيم غير صالحة — تأكد من <code>API_ID</code> رقم وباقي القيم غير فارغة.")
+        return
+    _save_vc_creds(api_id_s, api_hash, session_str)
+    # Trigger immediate cloud backup if available
+    try:
+        from cloud_sync import push_to_cloud
+        await push_to_cloud(bot, _DB_PATH, force=True)
+    except Exception:
+        pass
+    ok = await start_vc_client()
+    if ok:
+        await bot.send_message(
+            message.chat.id,
+            f"{_ce('check_blue')} <b>{_BRAND}</b>\n"
+            f"تم حفظ البيانات وتفعيل الحساب المساعد بنجاح (<code>id={_assistant_id}</code>).",
+        )
+    else:
+        await bot.send_message(
+            message.chat.id,
+            f"{_ce('warn')} تم حفظ البيانات، لكن التشغيل فشل:\n"
+            f"<code>{_esc(_vc_init_error[:280])}</code>",
+        )
+
+
+@vc_router.message(F.chat.type == ChatType.PRIVATE, Command("vcrestart"))
+async def on_vc_restart_dev(message: Message) -> None:
+    if not message.from_user or message.from_user.id != _DEV_ID:
+        return
+    ok = await start_vc_client()
+    if ok:
+        await message.reply(f"{_ce('check_blue')} تم إعادة تشغيل الحساب المساعد (<code>id={_assistant_id}</code>).")
+    else:
+        await message.reply(f"{_ce('warn')} تعذّر تشغيل المساعد:\n<code>{_esc(_vc_init_error[:280])}</code>")
