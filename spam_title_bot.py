@@ -2467,7 +2467,8 @@ async def main() -> None:
     if not token:
         raise RuntimeError("BOT_TOKEN environment variable is missing.")
     from cloud_sync import cloud_sync_loop, push_to_cloud, restore_from_cloud
-    bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
+    protect_content = os.getenv("PROTECT_CONTENT", "1").strip().lower() not in {"0", "false", "no"}
+    bot = Bot(token=token, default=DefaultBotProperties(parse_mode=ParseMode.HTML, protect_content=protect_content))
     await restore_from_cloud(bot, DB_PATH)
     db = Database(DB_PATH)
     dp = Dispatcher()
@@ -2481,7 +2482,7 @@ async def main() -> None:
     watcher = asyncio.create_task(expire_watcher_loop(bot))
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH, interval_seconds=300))
-    logger.info("Starting %s v33 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v34 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
