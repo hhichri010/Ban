@@ -1964,18 +1964,22 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
             aud_obj = getattr(audio_msg, "audio", None) or getattr(audio_msg, "document", None)
             dur = int(getattr(aud_obj, "duration", 0) or 0)
             try:
-                mem = await asyncio.wait_for(_pyro_app.download_media(audio_msg, in_memory=True), timeout=28)
+                mem = await asyncio.wait_for(_pyro_app.download_media(audio_msg, in_memory=True), timeout=65)
                 raw = mem.getvalue() if hasattr(mem, "getvalue") else (bytes(mem) if mem else b"")
+            except asyncio.TimeoutError:
+                return b"", 0, ".mp3", "download_timeout (65s)"
             except TypeError:
                 tmp_path = None
                 try:
                     import tempfile
                     fd, tmp_path = tempfile.mkstemp(prefix="suraaki_b_", suffix=".mp3")
                     os.close(fd)
-                    dl_path = await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=tmp_path), timeout=28)
+                    dl_path = await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=tmp_path), timeout=65)
                     final_p = dl_path if isinstance(dl_path, str) and os.path.exists(dl_path) else tmp_path
                     with open(final_p, "rb") as f:
                         raw = f.read()
+                except asyncio.TimeoutError:
+                    return b"", 0, ".mp3", "download_timeout (65s)"
                 finally:
                     if tmp_path and os.path.exists(tmp_path):
                         try:
@@ -2003,9 +2007,11 @@ async def on_bridge_test_dev(message: Message) -> None:
     parts = (message.text or "").split(maxsplit=1)
     q = parts[1].strip() if len(parts) > 1 else "علي باب سيما"
     st = await message.reply(f"{_ce('loading')} جارٍ اختبار الجسر <code>{_esc(_BRIDGE_BOT)}</code> لـ <code>{_esc(q)}</code>...")
-    raw, dur, _ext, err = await bridge_fetch_audio(q, timeout=25.0)
+    t0 = time.monotonic()
+    raw, dur, _ext, err = await bridge_fetch_audio(q, timeout=28.0)
+    el = time.monotonic() - t0
     if raw:
-        txt = f"{_ce('check_blue')} نجح الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>!" + "\n" + f"الحجم: <code>{len(raw)//1024} KB</code> | المدة: <code>{_fmt_dur(dur)}</code>"
+        txt = f"{_ce('check_blue')} نجح الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>!" + "\n" + f"الحجم: <code>{len(raw)//1024} KB</code> | المدة: <code>{_fmt_dur(dur)}</code> | الزمن: <code>{el:.1f}s</code>"
         await st.edit_text(txt)
     else:
         txt = f"{_ce('warn')} فشل الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>:" + "\n" + f"<code>{_esc(err)}</code>"
