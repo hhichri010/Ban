@@ -1735,6 +1735,8 @@ _BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VoiceShazamBot").strip() or "@Voi
 _bridge_lock = asyncio.Lock()
 _bridge_joined: set[str] = set()
 _bridge_waiters: dict[str, asyncio.Future[tuple[str, int, str, str]]] = {}
+_bridge_last_seen: str = "none"
+bridge_relay_router = Router(name="bridge_relay_router")
 
 _FORCE_SUB_WORDS = (
     "اشترك", "اشتراك", "انضم", "قناة", "قنوات", "عضوية", "تحقق",
@@ -1857,25 +1859,32 @@ async def _bridge_click_cb(target: str, msg_obj: Any, row_idx: int, col_idx: int
             return False
 
 
-@vc_router.message(F.chat.type == ChatType.PRIVATE, F.audio, F.caption.startswith("#BRG_"))
+@bridge_relay_router.message(F.chat.type == ChatType.PRIVATE, F.audio | F.document)
 async def on_bridge_relay_audio(message: Message) -> None:
     """Receive server-copied audio from the assistant account, grab its file_id, and delete instantly."""
-    if not message.from_user or message.from_user.id != _assistant_id:
-        return
+    global _bridge_last_seen
     cap = (message.caption or "").strip()
-    tok = cap.removeprefix("#BRG_").strip().split()[0] if cap.startswith("#BRG_") else ""
-    aud = message.audio
+    m_tok = re.search(r"#BRG_([0-9a-fA-F]+)", cap)
+    if not m_tok:
+        return
+    uid = int(message.from_user.id) if message.from_user else 0
+    _bridge_last_seen = f"from={uid} asst={_assistant_id} tok={m_tok.group(1)} audio={bool(message.audio)} doc={bool(message.document)}"
+    logger.info("bridge relay received: %s", _bridge_last_seen)
+    if _assistant_id and uid != _assistant_id:
+        return
+    tok = m_tok.group(1)
+    media = message.audio or message.document
     try:
         await message.delete()
     except Exception:
         pass
     fut = _bridge_waiters.get(tok)
-    if fut and not fut.done() and aud and aud.file_id:
+    if fut and not fut.done() and media and media.file_id:
         fut.set_result((
-            str(aud.file_id),
-            int(aud.duration or 0),
-            str(aud.title or ""),
-            str(aud.performer or ""),
+            str(media.file_id),
+            int(getattr(media, "duration", 0) or 0),
+            str(getattr(media, "title", "") or ""),
+            str(getattr(media, "performer", "") or ""),
         ))
 
 
@@ -1998,14 +2007,15 @@ async def bridge_fetch_file_id(query: str, bot_username: str, timeout: float = 2
                     caption=f"#BRG_{tok}",
                 )
                 relay_msg_id = int(getattr(copied, "id", 0) or 0)
+                logger.info("bridge copy_message ok bot=%s tok=%s mid=%s", bot_user, tok, relay_msg_id)
             except Exception as copy_err:
                 return "", 0, "", "", f"relay_copy_failed: {type(copy_err).__name__}: {str(copy_err)[:80]}"
 
             try:
-                fid, dur, title, perf = await asyncio.wait_for(fut, timeout=10.0)
+                fid, dur, title, perf = await asyncio.wait_for(fut, timeout=15.0)
                 return fid, dur, title, perf, ""
             except asyncio.TimeoutError:
-                return "", 0, "", "", "relay_wait_timeout (10s)"
+                return "", 0, "", "", f"relay_wait_timeout(15s) mid={relay_msg_id} bot={bot_user} last={_bridge_last_seen[:60]}"
         except Exception as err:
             logger.warning("bridge_fetch_file_id failed bot=%s q=%s: %s", target, q[:40], err)
             return "", 0, "", "", f"{type(err).__name__}: {str(err)[:80]}"
