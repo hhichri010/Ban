@@ -1963,9 +1963,25 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
 
             aud_obj = getattr(audio_msg, "audio", None) or getattr(audio_msg, "document", None)
             dur = int(getattr(aud_obj, "duration", 0) or 0)
-            buf = io.BytesIO()
-            await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=buf), timeout=28)
-            raw = buf.getvalue()
+            try:
+                mem = await asyncio.wait_for(_pyro_app.download_media(audio_msg, in_memory=True), timeout=28)
+                raw = mem.getvalue() if hasattr(mem, "getvalue") else (bytes(mem) if mem else b"")
+            except TypeError:
+                tmp_path = None
+                try:
+                    import tempfile
+                    fd, tmp_path = tempfile.mkstemp(prefix="suraaki_b_", suffix=".mp3")
+                    os.close(fd)
+                    dl_path = await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=tmp_path), timeout=28)
+                    final_p = dl_path if isinstance(dl_path, str) and os.path.exists(dl_path) else tmp_path
+                    with open(final_p, "rb") as f:
+                        raw = f.read()
+                finally:
+                    if tmp_path and os.path.exists(tmp_path):
+                        try:
+                            os.unlink(tmp_path)
+                        except OSError:
+                            pass
             if not raw or len(raw) < 2048:
                 return b"", 0, ".mp3", "empty_download"
             return raw, dur, ".mp3", ""
