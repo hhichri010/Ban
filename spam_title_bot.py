@@ -73,7 +73,6 @@ BOT_DESC = os.getenv(
     "• تحقق فوري من رسائل @SpamBot الرسمية ورفع تلقائي بلقب «محظور».\n"
     "• حماية 24/7 من التصيّد والروابط والكلمات الممنوعة + مساعد AI أمني.\n"
     "• بحث وتحميل الأغاني (يوت / سبوتيفاي)، تعرّف شازام، وبث المكالمات الصوتية (VC).\n"
-    "• يدعم 3 لغات: العربية / English / Português (BR).",
 )
 CUSTOM_TITLE = os.getenv("CUSTOM_TITLE", "محظور")
 DB_PATH = Path(os.getenv("DB_PATH", "spam_title_bot.db"))
@@ -770,14 +769,6 @@ class Database:
                     checked  INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, item_key)
                 );
-                CREATE TABLE IF NOT EXISTS user_langs (
-                    user_id INTEGER PRIMARY KEY,
-                    lang    TEXT NOT NULL DEFAULT 'ar'
-                );
-                CREATE TABLE IF NOT EXISTS group_langs (
-                    chat_id INTEGER PRIMARY KEY,
-                    lang    TEXT NOT NULL DEFAULT 'ar'
-                );
                 """
             )
             for tbl, col, defn in [
@@ -854,42 +845,6 @@ class Database:
         self.get_group(chat_id)
         with self.conn:
             self.conn.execute(f"UPDATE groups SET {field} = ? WHERE chat_id = ?", (value, chat_id))
-
-    def get_user_lang(self, user_id: int) -> str:
-        with self._connect() as conn:
-            row = conn.execute("SELECT lang FROM user_langs WHERE user_id = ?", (int(user_id),)).fetchone()
-            if row and row[0] in ("ar", "en", "pt"):
-                return str(row[0])
-        return "ar"
-
-    def get_group_lang(self, chat_id: int) -> str:
-        with self._connect() as conn:
-            row = conn.execute("SELECT lang FROM group_langs WHERE chat_id = ?", (int(chat_id),)).fetchone()
-            if row and row[0] in ("ar", "en", "pt"):
-                return str(row[0])
-        return ""
-
-    def set_group_lang(self, chat_id: int, lang: str) -> None:
-        s_l = str(lang).lower()
-        val = "pt" if s_l.startswith("pt") else ("en" if s_l.startswith("en") else "ar")
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO group_langs (chat_id, lang) VALUES (?, ?) "
-                "ON CONFLICT(chat_id) DO UPDATE SET lang = excluded.lang",
-                (int(chat_id), val),
-            )
-            conn.commit()
-
-    def set_user_lang(self, user_id: int, lang: str) -> None:
-        s_l = str(lang).lower()
-        val = "pt" if s_l.startswith("pt") else ("en" if s_l.startswith("en") else "ar")
-        with self._connect() as conn:
-            conn.execute(
-                "INSERT INTO user_langs (user_id, lang) VALUES (?, ?) "
-                "ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang",
-                (int(user_id), val),
-            )
-            conn.commit()
 
     def set_pending_prompt(self, chat_id: int, user_id: int, message_id: int) -> None:
         with self.conn:
@@ -1296,197 +1251,7 @@ def make_captcha(mode: str = "math") -> tuple[str, int, InlineKeyboardMarkup]:
 # القوائم الرئيسية ولوحة التحكم (عربي + إيموجي مميّز)
 # ---------------------------------------------------------------------------
 
-_lang_mem: dict[int, str] = {}
-_group_lang_mem: dict[int, str] = {}
-
-
-def get_group_lang(chat_id: int | None) -> str:
-    if not chat_id:
-        return ""
-    cid = int(chat_id)
-    cached = _group_lang_mem.get(cid)
-    if cached in ("ar", "en", "pt"):
-        return cached
-    try:
-        val = get_db().get_group_lang(cid)
-    except Exception:
-        val = ""
-    if val in ("ar", "en", "pt"):
-        _group_lang_mem[cid] = val
-    return val
-
-
-def set_group_lang(chat_id: int, lang: str) -> str:
-    s_l = str(lang).lower()
-    val = "pt" if s_l.startswith("pt") else ("en" if s_l.startswith("en") else "ar")
-    _group_lang_mem[int(chat_id)] = val
-    try:
-        get_db().set_group_lang(int(chat_id), val)
-    except Exception:
-        pass
-    return val
-
-
-def get_chat_lang(chat_id: int | None, user_id: int | None = None) -> str:
-    if chat_id and int(chat_id) < 0:
-        gl = get_group_lang(chat_id)
-        if gl in ("ar", "en", "pt"):
-            return gl
-    return get_lang(user_id)
-
-
-def build_group_lang_picker_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
-    cur = get_group_lang(chat_id) or "ar"
-    cur_name = {"ar": "العربية", "en": "English", "pt": "Português (BR)"}.get(cur, "العربية")
-    title = (
-        f"{ce('globe')} <b>لغة المجموعة / Group Language / Idioma do Grupo</b>\n\n"
-        f"{ce('dot_lime')} الحالية / Current: <b>{cur_name}</b>"
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            btn("العربية", style="success" if cur == "ar" else "primary", callback_data="glang:ar", emoji_id=ce_id("check" if cur == "ar" else "globe")),
-            btn("English", style="success" if cur == "en" else "primary", callback_data="glang:en", emoji_id=ce_id("check" if cur == "en" else "globe")),
-        ],
-        [
-            btn("Português (BR)", style="success" if cur == "pt" else "primary", callback_data="glang:pt", emoji_id=ce_id("check" if cur == "pt" else "globe")),
-        ],
-    ])
-    return title, kb
-
-
-def build_music_commands_text(lang: str = "ar") -> str:
-    if lang == "pt":
-        return (
-            f"{ce('sparkle')} <b>Comandos de Música, Shazam & Call (VC)</b>\n\n"
-            f"{ce('dot_lime')} <code>يوت &lt;nome&gt;</code> / <code>سبوتيفاي &lt;nome&gt;</code> — Buscar e baixar MP3\n"
-            f"{ce('dot_lime')} <code>تعريف</code> / <code>شازام</code> / <code>shazam</code> — Identificar música (responda um áudio/vídeo)\n"
-            f"{ce('dot_lime')} Links TikTok / IG / X — Baixar vídeo/áudio direto\n\n"
-            f"{ce('bolt_blue')} <b>Chamada de Voz (VC):</b>\n"
-            f"{ce('dot_lime')} <code>تشغيل &lt;nome ou link&gt;</code> — Tocar na call\n"
-            f"{ce('dot_lime')} <code>وقف</code> | <code>كمل</code> | <code>تخطي</code> — Pausar / Retomar / Pular\n"
-            f"{ce('dot_lime')} <code>قائمة</code> | <code>شغال الآن</code> — Fila / Tocando agora\n"
-            f"{ce('dot_lime')} <code>مستوى &lt;1-200&gt;</code> | <code>تفريغ الانتظار</code> — Volume / Limpar fila\n"
-            f"{ce('dot_lime')} <code>بث</code> — Rádio ao vivo (somente dev)\n\n"
-            f"{ce('globe')} Use <code>/lang</code> para mudar o idioma do grupo."
-        )
-    if lang == "en":
-        return (
-            f"{ce('sparkle')} <b>Music, Shazam & Voice Chat Commands</b>\n\n"
-            f"{ce('dot_lime')} <code>يوت &lt;song&gt;</code> / <code>سبوتيفاي &lt;song&gt;</code> — Search & download MP3\n"
-            f"{ce('dot_lime')} <code>تعريف</code> / <code>شازام</code> / <code>shazam</code> — Identify song (reply to audio/video)\n"
-            f"{ce('dot_lime')} TikTok / IG / X links — Direct download\n\n"
-            f"{ce('bolt_blue')} <b>Voice Chat (VC):</b>\n"
-            f"{ce('dot_lime')} <code>تشغيل &lt;song or url&gt;</code> — Stream in VC\n"
-            f"{ce('dot_lime')} <code>وقف</code> | <code>كمل</code> | <code>تخطي</code> — Pause / Resume / Skip\n"
-            f"{ce('dot_lime')} <code>قائمة</code> | <code>شغال الآن</code> — Queue / Now playing\n"
-            f"{ce('dot_lime')} <code>مستوى &lt;1-200&gt;</code> | <code>تفريغ الانتظار</code> — Volume / Clear queue\n"
-            f"{ce('dot_lime')} <code>بث</code> — Live radio (dev only)\n\n"
-            f"{ce('globe')} Use <code>/lang</code> to change group language."
-        )
-    return (
-        f"{ce('sparkle')} <b>أوامر الميوزك والشازام والمكالمة الصوتية</b>\n\n"
-        f"{ce('dot_lime')} <code>يوت &lt;اسم&gt;</code> / <code>سبوتيفاي &lt;اسم&gt;</code> — بحث وتحميل MP3\n"
-        f"{ce('dot_lime')} <code>تعريف</code> / <code>شازام</code> / <code>shazam</code> — معرفة الأغنية (ردّ على صوت/فيديو)\n"
-        f"{ce('dot_lime')} روابط TikTok / IG / X — تحميل مباشر\n\n"
-        f"{ce('bolt_blue')} <b>المكالمة الصوتية (VC):</b>\n"
-        f"{ce('dot_lime')} <code>تشغيل &lt;اسم أو رابط&gt;</code> — تشغيل في المكالمة\n"
-        f"{ce('dot_lime')} <code>وقف</code> | <code>كمل</code> | <code>تخطي</code> — إيقاف مؤقت / إكمال / تخطي\n"
-        f"{ce('dot_lime')} <code>قائمة</code> | <code>شغال الآن</code> — قائمة الانتظار / الحالي\n"
-        f"{ce('dot_lime')} <code>مستوى &lt;1-200&gt;</code> | <code>تفريغ الانتظار</code> — مستوى الصوت / مسح القائمة\n"
-        f"{ce('dot_lime')} <code>بث</code> — بث راديو وقرآن مباشر (للمطور)\n\n"
-        f"{ce('globe')} استخدم <code>/lang</code> لتغيير لغة المجموعة."
-    )
-
-_CHECKLIST_EN: dict[str, str] = {
-    "2fa": "Enable Two-Step Verification (2FA)",
-    "email": "Link a recovery email",
-    "sessions": "Review active sessions & devices",
-    "privacy": "Hide phone number in Privacy settings",
-    "username": "Set a unique @username",
-}
-
-_CHECKLIST_PT: dict[str, str] = {
-    "2fa": "Ativar verificação em duas etapas (2FA)",
-    "email": "Vincular um e-mail de recuperação",
-    "sessions": "Revisar sessões e dispositivos ativos",
-    "privacy": "Ocultar número de telefone na Privacidade",
-    "username": "Definir um @username único",
-}
-
-
-def get_lang(user_id: int | None) -> str:
-    if not user_id:
-        return "ar"
-    uid = int(user_id)
-    cached = _lang_mem.get(uid)
-    if cached in ("ar", "en", "pt"):
-        return cached
-    try:
-        val = get_db().get_user_lang(uid)
-    except Exception:
-        val = "ar"
-    _lang_mem[uid] = val
-    return val
-
-
-def set_lang(user_id: int, lang: str) -> str:
-    s_l = str(lang).lower()
-    val = "pt" if s_l.startswith("pt") else ("en" if s_l.startswith("en") else "ar")
-    _lang_mem[int(user_id)] = val
-    try:
-        get_db().set_user_lang(int(user_id), val)
-    except Exception:
-        pass
-    return val
-
-
-def build_lang_picker_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
-    cur = get_lang(user_id)
-    cur_name = {"ar": "العربية", "en": "English", "pt": "Português (BR)"}.get(cur, "العربية")
-    title = (
-        f"{ce('globe')} <b>اختر اللغة / Language / Idioma</b>\n\n"
-        f"{ce('dot_lime')} الحالية / Current: <b>{cur_name}</b>"
-    )
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [
-            btn("العربية", style="success" if cur == "ar" else "primary", callback_data="home:setlang:ar", emoji_id=ce_id("check" if cur == "ar" else "globe")),
-            btn("English", style="success" if cur == "en" else "primary", callback_data="home:setlang:en", emoji_id=ce_id("check" if cur == "en" else "globe")),
-        ],
-        [
-            btn("Português (BR)", style="success" if cur == "pt" else "primary", callback_data="home:setlang:pt", emoji_id=ce_id("check" if cur == "pt" else "globe")),
-        ],
-        [btn("Back / رجوع / Voltar", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))],
-    ])
-    return title, kb
-
-
 def build_home_caption(user_name: str, lang: str = "ar") -> str:
-    if lang == "pt":
-        ai_badge = "Gemini AI" if GEMINI_API_KEY else "IA de Segurança Integrada"
-        return (
-            f"{ce('crown_gold')} <b>Bem-vindo {safe_name(user_name)} ao {safe_name(BOT_NAME)}</b>\n\n"
-            f"O guardião do seu grupo para verificação automática do <b>@SpamBot</b> e proteção com IA.\n\n"
-            f"{ce('sparkle')} <b>Recursos:</b>\n"
-            f"{ce('bolt_blue')} Verificação e título automático (<b>«{CUSTOM_TITLE}»</b>) com remoção ao sair.\n"
-            f"{ce('ai')} Assistente de segurança com IA ({ai_badge}).\n"
-            f"{ce('check_blue')} Checklist de segurança, modelo de recurso oficial e proteção 24/7.\n"
-            f"{ce('sparkle')} Música, Shazam e Voice Chat (VC) — use <code>/music</code> para os comandos.\n\n"
-            f"{ce('shield')} Digite <b>/help</b> para ver os comandos ou <b>/lang</b> para mudar o idioma.\n"
-            f"{ce('owner')} <b>Desenvolvedor:</b> {DEV_NAME}"
-        )
-    if lang == "en":
-        ai_badge = "Gemini AI" if GEMINI_API_KEY else "Built-in Security AI"
-        return (
-            f"{ce('crown_gold')} <b>Welcome {safe_name(user_name)} to {safe_name(BOT_NAME)}</b>\n\n"
-            f"Your group guardian for automatic <b>@SpamBot</b> verification and AI-powered account protection.\n\n"
-            f"{ce('sparkle')} <b>Features:</b>\n"
-            f"{ce('bolt_blue')} Auto verification & title promotion (<b>«{CUSTOM_TITLE}»</b>) with instant removal on leave.\n"
-            f"{ce('ai')} Security AI assistant ({ai_badge}).\n"
-            f"{ce('check_blue')} Account security check, official appeal template, and 24/7 protection.\n"
-            f"{ce('sparkle')} Music download, Shazam recognition & Voice Chat (VC) — use <code>/music</code> for commands.\n\n"
-            f"{ce('shield')} Type <b>/help</b> for all commands, or <b>/lang</b> to switch language.\n"
-            f"{ce('owner')} <b>Developer:</b> {DEV_NAME}"
-        )
     ai_badge = "Gemini AI" if GEMINI_API_KEY else "الذكاء الأمني المدمج"
     return (
         f"{ce('crown_gold')} <b>مرحباً {safe_name(user_name)} في {safe_name(BOT_NAME)}</b>\n\n"
@@ -1503,34 +1268,6 @@ def build_home_caption(user_name: str, lang: str = "ar") -> str:
 
 def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
-    if lang == "pt":
-        return InlineKeyboardMarkup(inline_keyboard=[
-            [
-                btn("Iniciar Verificação", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
-                btn("Como Funciona", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
-            ],
-            [btn("Assistente de Segurança (IA)", style="primary", callback_data="home:ai", emoji_id=ce_id("ai"))],
-            [
-                btn("Checklist de Segurança", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
-                btn("Modelo de Recurso", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
-            ],
-            [btn("Idioma / Language", style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
-            [btn("Adicionar ao Grupo", style="success", url=add_url, emoji_id=ce_id("admin"))],
-        ])
-    if lang == "en":
-        return InlineKeyboardMarkup(inline_keyboard=[
-            [
-                btn("Start Verification", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
-                btn("How It Works", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
-            ],
-            [btn("AI Security Assistant", style="primary", callback_data="home:ai", emoji_id=ce_id("ai"))],
-            [
-                btn("Security Checklist", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
-                btn("Appeal Template", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
-            ],
-            [btn("Language / اللغة", style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
-            [btn("Add Me to Your Group", style="success", url=add_url, emoji_id=ce_id("admin"))],
-        ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
@@ -1541,17 +1278,30 @@ def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMa
             btn("فحص أمان حسابي", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
             btn("نموذج فك القيد", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
         ],
-        [btn("اللغة / Language", style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
         [btn("أضفني لمجموعتك", style="success", url=add_url, emoji_id=ce_id("admin"))],
     ])
 
 
+def build_music_commands_text() -> str:
+    return (
+        f"{ce('sparkle')} <b>أوامر الميوزك والشازام والمكالمة الصوتية</b>\n\n"
+        f"{ce('dot_lime')} <code>يوت &lt;اسم&gt;</code> / <code>سبوتيفاي &lt;اسم&gt;</code> — بحث وتحميل MP3\n"
+        f"{ce('dot_lime')} <code>تعريف</code> / <code>تعرف</code> / <code>شازام</code> / <code>shazam</code> — معرفة الأغنية (ردّ على صوت/فيديو)\n"
+        f"{ce('dot_lime')} روابط TikTok / IG / X — تحميل مباشر\n\n"
+        f"{ce('bolt_blue')} <b>المكالمة الصوتية (VC):</b>\n"
+        f"{ce('dot_lime')} <code>تشغيل &lt;اسم أو رابط&gt;</code> — تشغيل في المكالمة\n"
+        f"{ce('dot_lime')} <code>وقف</code> | <code>كمل</code> | <code>تخطي</code> — إيقاف مؤقت / إكمال / تخطي\n"
+        f"{ce('dot_lime')} <code>قائمة</code> | <code>شغال الآن</code> — قائمة الانتظار / الحالي\n"
+        f"{ce('dot_lime')} <code>مستوى &lt;1-200&gt;</code> | <code>تفريغ الانتظار</code> — مستوى الصوت / مسح القائمة\n"
+        f"{ce('dot_lime')} <code>بث</code> — بث راديو وقرآن مباشر (للمطور)"
+    )
+
+
 def build_checklist_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
-    lang = get_lang(user_id)
     done = get_db().get_checklist(user_id)
     lines, rows = [], []
     for key, label in CHECKLIST_ITEMS:
-        lbl = _CHECKLIST_PT.get(key, label) if lang == "pt" else (_CHECKLIST_EN.get(key, label) if lang == "en" else label)
+        lbl = label
         is_done = key in done
         lines.append(f"{ce('check_bold') if is_done else ce('ban')} {safe_name(lbl)}")
         rows.append([btn(lbl, style="success" if is_done else "primary", callback_data=f"chk:{key}", emoji_id=ce_id("check" if is_done else "shield"))])
@@ -2379,41 +2129,9 @@ async def cmd_ai(message: Message, command: CommandObject) -> None:
     await safe_answer(message, f"{ce('ai')} {safe_name(await ask_security_ai(q))}")
 
 
-@router.message(Command("lang", "language"))
-async def cmd_lang(message: Message) -> None:
-    if not message.from_user:
-        return
-    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        txt, kb = build_group_lang_picker_view(message.chat.id)
-    else:
-        txt, kb = build_lang_picker_view(message.from_user.id)
-    await safe_answer(message, txt, reply_markup=kb)
-
-
-@router.callback_query(F.data.startswith("glang:"))
-async def on_group_lang_cb(callback: CallbackQuery, bot: Bot) -> None:
-    if not callback.message or not callback.from_user:
-        return
-    chat_id = callback.message.chat.id
-    try:
-        m = await bot.get_chat_member(chat_id, callback.from_user.id)
-        if m.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR) and callback.from_user.id != DEV_ID:
-            await callback.answer("Admins only / للمشرفين فقط", show_alert=True)
-            return
-    except TelegramAPIError:
-        pass
-    chosen = (callback.data or "").split(":", 1)[1]
-    new_l = set_group_lang(chat_id, chosen)
-    await callback.answer({"ar": "تم تغيير لغة المجموعة للعربية", "en": "Group language set to English", "pt": "Idioma do grupo alterado para Português"}.get(new_l, "OK"))
-    txt, kb = build_group_lang_picker_view(chat_id)
-    await safe_edit_view(callback.message, txt, kb)
-
-
 @router.message(Command("music"))
 async def cmd_music_help(message: Message) -> None:
-    uid = message.from_user.id if message.from_user else None
-    lang = get_chat_lang(message.chat.id, uid)
-    await safe_answer(message, build_music_commands_text(lang))
+    await safe_answer(message, build_music_commands_text())
 
 
 @router.message(Command("id"))
@@ -2422,15 +2140,13 @@ async def cmd_id_card(message: Message) -> None:
     u = message.from_user
     if not u:
         return
-    lang = get_chat_lang(message.chat.id, u.id)
     rep = message.reply_to_message.from_user if (message.reply_to_message and message.reply_to_message.from_user) else None
     lines = [
-        f"{ce('owner')} <b>ID Card</b>" if lang == "en" else (f"{ce('owner')} <b>Cartão ID</b>" if lang == "pt" else f"{ce('owner')} <b>بطاقة المعرّف (ID)</b>"),
+        f"{ce('owner')} <b>بطاقة المعرّف (ID)</b>",
         f"{ce('dot_lime')} User ID: <code>{u.id}</code>",
-        f"{ce('globe')} Lang: <code>{lang.upper()}</code>",
     ]
     if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-        lines.insert(2, f"{ce('admin')} Chat ID: <code>{message.chat.id}</code>")
+        lines.append(f"{ce('admin')} Chat ID: <code>{message.chat.id}</code>")
     if rep:
         lines.append(f"{ce('user_ok')} Reply ID: <code>{rep.id}</code> ({safe_name(rep.full_name)})")
     await safe_answer(message, "\n".join(lines))
@@ -2438,114 +2154,39 @@ async def cmd_id_card(message: Message) -> None:
 
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^(اوامر|أوامر|اوامر الميوزك|أوامر الميوزك|ميوزك)$"))
 async def cmd_music_help_ar(message: Message) -> None:
-    uid = message.from_user.id if message.from_user else None
-    lang = get_chat_lang(message.chat.id, uid)
-    await safe_answer(message, build_music_commands_text(lang))
-
-
-@router.my_chat_member()
-async def on_bot_added_to_group(event: ChatMemberUpdated, bot: Bot) -> None:
-    chat = event.chat
-    if chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-        return
-    old_st = event.old_chat_member.status
-    new_st = event.new_chat_member.status
-    if old_st in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED) and new_st in (ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR):
-        adder_lang = get_lang(event.from_user.id if event.from_user else None)
-        set_group_lang(chat.id, adder_lang)
-        if adder_lang == "en":
-            msg = (
-                f"{ce('crown_gold')} <b>Thanks for adding {safe_name(BOT_NAME)}!</b>\n\n"
-                f"{ce('globe')} Group language synced to <b>English</b> (admins can change anytime with <code>/lang</code>).\n"
-                f"{ce('sparkle')} Use <code>/music</code> for Music/Shazam/VC commands, and <code>/panel</code> for admin settings."
-            )
-        elif adder_lang == "pt":
-            msg = (
-                f"{ce('crown_gold')} <b>Obrigado por adicionar o {safe_name(BOT_NAME)}!</b>\n\n"
-                f"{ce('globe')} Idioma do grupo definido para <b>Português (BR)</b> (admins podem alterar com <code>/lang</code>).\n"
-                f"{ce('sparkle')} Use <code>/music</code> para comandos de Música/Shazam/VC e <code>/panel</code> para configurações."
-            )
-        else:
-            msg = (
-                f"{ce('crown_gold')} <b>شكراً لإضافة {safe_name(BOT_NAME)}!</b>\n\n"
-                f"{ce('globe')} لغة المجموعة مضبوطة على <b>العربية</b> (يمكن للمشرفين تغييرها عبر <code>/lang</code>).\n"
-                f"{ce('sparkle')} اكتب <code>/music</code> أو <b>اوامر الميوزك</b> لأوامر الأغاني والشازام والمكالمة، و<code>/panel</code> للوحة المشرفين."
-            )
-        try:
-            await bot.send_message(chat.id, msg)
-        except Exception:
-            pass
+    await safe_answer(message, build_music_commands_text())
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    lang = get_chat_lang(message.chat.id, message.from_user.id if message.from_user else None)
-    if lang == "pt":
-        text = (
-            f"{ce('crest')} <b>Comandos do {safe_name(BOT_NAME)}</b>\n\n"
-            f"{ce('owner')} <b>Privado:</b>\n"
-            f"{ce('dot_lime')} <code>/start</code> — Menu principal\n"
-            f"{ce('dot_lime')} <code>/lang</code> — Idioma (AR / EN / PT)\n"
-            f"{ce('dot_lime')} <code>/ai</code> — Assistente de segurança IA\n"
-            f"{ce('folder')} <code>/backup</code> e <code>/restore</code> — Backup na nuvem\n"
-            f"{ce('dot_lime')} <code>/cancel</code> — Cancelar ação atual\n\n"
-            f"{ce('admin')} <b>Grupos (Admins):</b>\n"
-            f"{ce('gears_blue')} <code>/panel</code> — Painel de controle\n"
-            f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
-            f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
-            f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
-            f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
-            f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
-            f"{ce('crown_gold')} <b>Desenvolvedor:</b> {DEV_NAME}"
-        )
-    elif lang == "en":
-        text = (
-            f"{ce('crest')} <b>{safe_name(BOT_NAME)} Commands</b>\n\n"
-            f"{ce('owner')} <b>Private:</b>\n"
-            f"{ce('dot_lime')} <code>/start</code> — Main menu\n"
-            f"{ce('dot_lime')} <code>/lang</code> — Switch language (AR / EN)\n"
-            f"{ce('dot_lime')} <code>/ai</code> — Security AI assistant\n"
-            f"{ce('folder')} <code>/backup</code> & <code>/restore</code> — Cloud backup\n"
-            f"{ce('dot_lime')} <code>/cancel</code> — Cancel current action\n\n"
-            f"{ce('admin')} <b>Groups (Admins):</b>\n"
-            f"{ce('gears_blue')} <code>/panel</code> — Control panel\n"
-            f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
-            f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
-            f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
-            f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
-            f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
-            f"{ce('crown_gold')} <b>Developer:</b> {DEV_NAME}"
-        )
-    else:
-        text = (
-            f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)}</b>\n\n"
-            f"{ce('owner')} <b>الخاص:</b>\n"
-            f"{ce('dot_lime')} <code>/start</code> — القائمة الرئيسية\n"
-            f"{ce('dot_lime')} <code>/lang</code> — تغيير اللغة (العربية / English)\n"
-            f"{ce('dot_lime')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
-            f"{ce('crown_gold')} اكتب <b>مطور</b> — معلومات المطور من تلجرام\n"
-            f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
-            f"{ce('dot_lime')} <code>/cancel</code> — إلغاء العملية الحالية\n\n"
-            f"{ce('admin')} <b>المجموعات (للمشرفين):</b>\n"
-            f"{ce('gears_blue')} <code>/panel</code> — لوحة التحكم الكاملة\n"
-            f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
-            f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
-            f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
-            f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
-            f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
-            f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
-        )
+    text = (
+        f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)}</b>\n\n"
+        f"{ce('owner')} <b>الخاص:</b>\n"
+        f"{ce('dot_lime')} <code>/start</code> — القائمة الرئيسية\n"
+        f"{ce('dot_lime')} <code>/music</code> — أوامر الميوزك والشازام والمكالمة\n"
+        f"{ce('dot_lime')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
+        f"{ce('crown_gold')} اكتب <b>مطور</b> — معلومات المطور من تلجرام\n"
+        f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
+        f"{ce('dot_lime')} <code>/cancel</code> — إلغاء العملية الحالية\n\n"
+        f"{ce('admin')} <b>المجموعات (للمشرفين):</b>\n"
+        f"{ce('gears_blue')} <code>/panel</code> — لوحة التحكم الكاملة\n"
+        f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
+        f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
+        f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
+        f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
+        f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
+        f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
+    )
     await safe_answer(message, text)
+
 
 @router.message(Command("cancel"), F.chat.type == ChatType.PRIVATE)
 async def cmd_cancel(message: Message) -> None:
-    lang = get_lang(message.from_user.id if message.from_user else None)
     if message.from_user:
         sessions.pop(message.from_user.id, None)
         pending_retry.pop(message.from_user.id, None)
         ai_chat_users.discard(message.from_user.id)
-    msg_txt = f"{ce('check')} Ação atual cancelada." if lang == "pt" else (f"{ce('check')} Current action canceled." if lang == "en" else f"{ce('check')} تم إلغاء العملية الحالية.")
-    await safe_answer(message, msg_txt)
+    await safe_answer(message, f"{ce('check')} تم إلغاء العملية الحالية.")
 
 
 @router.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
@@ -2562,9 +2203,8 @@ async def cmd_start_dm(message: Message, command: CommandObject, bot: Bot) -> No
         await start_verification_session(message, bot, user.id, retry_info[0], group_prompt_msg_id=retry_info[1], bypass_cooldown=True)
         return
     me = await bot.get_me()
-    lang = get_lang(user.id)
-    caption = build_home_caption(user.full_name, lang)
-    kb = build_home_keyboard(me.username or "", lang)
+    caption = build_home_caption(user.full_name)
+    kb = build_home_keyboard(me.username or "")
     if BANNER_PATH.exists():
         await safe_answer_photo(message, FSInputFile(str(BANNER_PATH)), caption=caption, reply_markup=kb)
     else:
@@ -2593,57 +2233,25 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     action = data.split(":", 1)[1]
-    lang = get_lang(user.id)
-    back_label = "Voltar ao Menu" if lang == "pt" else ("Back to Menu" if lang == "en" else "رجوع للقائمة")
-    back_kb = InlineKeyboardMarkup(inline_keyboard=[[btn(back_label, style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))]])
-    if action == "lang":
-        t, kb = build_lang_picker_view(user.id)
-        await safe_edit_view(callback.message, t, kb)
-    elif action.startswith("setlang:"):
-        chosen = action.split(":", 1)[1]
-        new_l = set_lang(user.id, chosen)
-        me = await bot.get_me()
-        await safe_edit_view(callback.message, build_home_caption(user.full_name, new_l), build_home_keyboard(me.username or "", new_l))
-    elif action == "back":
+    back_kb = InlineKeyboardMarkup(inline_keyboard=[[btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))]])
+    if action == "back":
         ai_chat_users.discard(user.id)
         me = await bot.get_me()
-        await safe_edit_view(callback.message, build_home_caption(user.full_name, lang), build_home_keyboard(me.username or "", lang))
+        await safe_edit_view(callback.message, build_home_caption(user.full_name), build_home_keyboard(me.username or ""))
     elif action == "ai":
         ai_chat_users.add(user.id)
-        ai_msg = (
-            f"{ce('ai')} <b>Modo IA Ativado</b>\nPergunte qualquer coisa sobre segurança no Telegram, 2FA, phishing ou @SpamBot."
-            if lang == "pt"
-            else (
-                f"{ce('ai')} <b>AI Mode Enabled</b>\nAsk me anything about Telegram security, 2FA, phishing, or @SpamBot."
-                if lang == "en"
-                else f"{ce('ai')} <b>وضع الذكاء الاصطناعي مفعّل</b>\nاكتب سؤالك الآن عن حماية حساب تلجرام، 2FA، التصيّد، أو @SpamBot."
-            )
-        )
-        await safe_edit_view(callback.message, ai_msg, back_kb)
+        await safe_edit_view(callback.message, f"{ce('ai')} <b>وضع الذكاء الاصطناعي مفعّل</b>\nاكتب سؤالك الآن عن حماية حساب تلجرام، 2FA، التصيّد، أو @SpamBot.", back_kb)
     elif action == "checklist":
         t, kb = build_checklist_view(user.id)
         await safe_edit_view(callback.message, t, kb)
     elif action == "appeal":
         appeal = "Hello Telegram Support, my account seems to be limited by mistake. I follow all Telegram Terms of Service and do not send spam. Could you please review and lift the restriction? Thank you."
-        hdr = f"{ce('doc')} <b>Modelo de Recurso @SpamBot (Toque para Copiar)</b>" if lang == "pt" else (f"{ce('doc')} <b>@SpamBot Appeal Template (Tap to Copy)</b>" if lang == "en" else f"{ce('doc')} <b>نموذج التماس @SpamBot (جاهز للنسخ)</b>")
-        await safe_edit_view(callback.message, f"{hdr}\n\n<code>{safe_name(appeal)}</code>", back_kb)
+        await safe_edit_view(callback.message, f"{ce('doc')} <b>نموذج التماس @SpamBot (جاهز للنسخ)</b>\n\n<code>{safe_name(appeal)}</code>", back_kb)
     elif action == "profile":
         s = get_db().get_user_summary(user.id)
-        if lang == "pt":
-            ptxt = f"{ce('stats')} <b>Seu Status</b>\n\n{ce('user_ok')} Grupos com título: <b>{s['promoted_groups']}</b>\n{ce('check')} Mensagens limpas: <b>{s['clean_messages']}</b>\n{ce('warn')} Avisos: <b>{s['warnings']}</b>\n{ce('ban')} Lista negra: <b>{s['blacklisted_groups']}</b>"
-        elif lang == "en":
-            ptxt = f"{ce('stats')} <b>Your Status</b>\n\n{ce('user_ok')} Promoted groups: <b>{s['promoted_groups']}</b>\n{ce('check')} Clean messages: <b>{s['clean_messages']}</b>\n{ce('warn')} Warnings: <b>{s['warnings']}</b>\n{ce('ban')} Blacklisted: <b>{s['blacklisted_groups']}</b>"
-        else:
-            ptxt = f"{ce('stats')} <b>حالتك</b>\n\n{ce('user_ok')} مجموعات بلقب: <b>{s['promoted_groups']}</b>\n{ce('check')} رسائل نظيفة: <b>{s['clean_messages']}</b>\n{ce('warn')} إنذارات: <b>{s['warnings']}</b>\n{ce('ban')} القائمة السوداء: <b>{s['blacklisted_groups']}</b>"
-        await safe_edit_view(callback.message, ptxt, back_kb)
+        await safe_edit_view(callback.message, f"{ce('stats')} <b>حالتك</b>\n\n{ce('user_ok')} مجموعات بلقب: <b>{s['promoted_groups']}</b>\n{ce('check')} رسائل نظيفة: <b>{s['clean_messages']}</b>\n{ce('warn')} إنذارات: <b>{s['warnings']}</b>\n{ce('ban')} القائمة السوداء: <b>{s['blacklisted_groups']}</b>", back_kb)
     elif action == "guide":
-        if lang == "pt":
-            gtxt = f"{ce('info')} <b>Como Funciona</b>\n\n1. Toque no botão Verificar no grupo ou escolha um grupo abaixo.\n2. Resolva o captcha rápido.\n3. Abra o <b>@SpamBot</b>, toque em <code>/start</code> e faça <b>Encaminhar</b> da resposta para cá.\n4. O bot verifica e libera o título <b>«{CUSTOM_TITLE}»</b> automaticamente."
-        elif lang == "en":
-            gtxt = f"{ce('info')} <b>How It Works</b>\n\n1. Tap the Verify button in the group or pick a group below.\n2. Solve the quick captcha.\n3. Open <b>@SpamBot</b>, press <code>/start</code>, then <b>Forward</b> its reply here.\n4. The bot verifies you and grants the <b>«{CUSTOM_TITLE}»</b> title automatically."
-        else:
-            gtxt = f"{ce('info')} <b>طريقة العمل</b>\n\n1. اضغط زر التحقق في المجموعة أو اختر المجموعة من القائمة.\n2. حلّ الكابتشا السريعة.\n3. افتح <b>@SpamBot</b> واضغط <code>/start</code> ثم اعمل <b>Forward</b> لرده إلى هنا.\n4. يتحقق البوت، يحذف رسالة القروب، ويرفعك تلقائياً بلقب <b>«{CUSTOM_TITLE}»</b>."
-        await safe_edit_view(callback.message, gtxt, back_kb)
+        await safe_edit_view(callback.message, f"{ce('info')} <b>طريقة العمل</b>\n\n1. اضغط زر التحقق في المجموعة أو اختر المجموعة من القائمة.\n2. حلّ الكابتشا السريعة.\n3. افتح <b>@SpamBot</b> واضغط <code>/start</code> ثم اعمل <b>Forward</b> لرده إلى هنا.\n4. يتحقق البوت، يحذف رسالة القروب، ويرفعك تلقائياً بلقب <b>«{CUSTOM_TITLE}»</b>.", back_kb)
     elif action == "pick_group":
         rows = []
         for g in get_db().list_groups(limit=12):
@@ -2655,12 +2263,10 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
             except TelegramAPIError:
                 pass
         if not rows:
-            none_txt = f"{ce('info')} Nenhum grupo em comum encontrado com sua conta ainda." if lang == "pt" else (f"{ce('info')} No shared groups found with your account yet." if lang == "en" else f"{ce('info')} لم أجد مجموعات مشتركة مع حسابك بعد.")
-            await safe_edit_view(callback.message, none_txt, back_kb)
+            await safe_edit_view(callback.message, f"{ce('info')} لم أجد مجموعات مشتركة مع حسابك بعد.", back_kb)
         else:
-            rows.append([btn(back_label, style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))])
-            choose_txt = f"{ce('globe')} <b>Escolha um grupo:</b>" if lang == "pt" else (f"{ce('globe')} <b>Choose a group:</b>" if lang == "en" else f"{ce('globe')} <b>اختر المجموعة:</b>")
-            await safe_edit_view(callback.message, choose_txt, InlineKeyboardMarkup(inline_keyboard=rows))
+            rows.append([btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))])
+            await safe_edit_view(callback.message, f"{ce('globe')} <b>اختر المجموعة:</b>", InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("pick:"))
@@ -3008,7 +2614,6 @@ async def setup_bot_commands(bot: Bot) -> None:
     try:
         await bot.set_my_commands([
             BotCommand(command="start", description="القائمة الرئيسية"),
-            BotCommand(command="lang", description="Language / اللغة / Idioma"),
             BotCommand(command="music", description="أوامر الميوزك والشازام والمكالمة"),
             BotCommand(command="ai", description="مساعد الذكاء الاصطناعي الأمني"),
             BotCommand(command="backup", description="نسخة احتياطية لإعدادات مجموعاتك"),
@@ -3019,7 +2624,6 @@ async def setup_bot_commands(bot: Bot) -> None:
         await bot.set_my_commands([
             BotCommand(command="panel", description="لوحة تحكم المشرفين"),
             BotCommand(command="music", description="أوامر الميوزك والشازام والمكالمة"),
-            BotCommand(command="lang", description="تغيير لغة المجموعة / Group language"),
             BotCommand(command="addword", description="إضافة كلمة ممنوعة"),
             BotCommand(command="delword", description="حذف كلمة ممنوعة"),
             BotCommand(command="words", description="عرض الكلمات الممنوعة"),
@@ -3074,7 +2678,7 @@ async def main() -> None:
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH))
 
-    logger.info("Starting %s v90 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v91 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
