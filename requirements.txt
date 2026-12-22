@@ -2,5 +2,4 @@ aiogram>=3.25,<4.0
 aiohttp>=3.9
 yt-dlp[default,deno]>=2026.12
 pyrogram==2.0.106
-TgCrypto>=1.2.5
 py-tgcalls>=2.0.6
