@@ -2090,11 +2090,66 @@ def _extract_shazam_info(out: Any) -> dict[str, str]:
     }
 
 
+_shazam_mem_cache: dict[str, dict[str, str]] = {}
+
+
+def _shazam_cache_get(fuid: str) -> dict[str, str] | None:
+    if not fuid:
+        return None
+    if fuid in _shazam_mem_cache:
+        return _shazam_mem_cache[fuid]
+    try:
+        db_path = Path(os.getenv("DB_PATH", "spam_title_bot.db"))
+        if not db_path.exists():
+            return None
+        with sqlite3.connect(str(db_path), timeout=5) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS shazam_cache (file_unique_id TEXT PRIMARY KEY, info_json TEXT, updated_at INTEGER)"
+            )
+            row = conn.execute(
+                "SELECT info_json FROM shazam_cache WHERE file_unique_id = ?", (fuid,)
+            ).fetchone()
+        if row and row[0]:
+            data = json.loads(row[0])
+            if isinstance(data, dict) and data.get("title"):
+                _shazam_mem_cache[fuid] = data
+                return data
+    except Exception as err:
+        logger.debug("shazam cache get failed: %s", err)
+    return None
+
+
+def _shazam_cache_set(fuid: str, info: dict[str, str]) -> None:
+    if not fuid or not info or not info.get("title"):
+        return
+    if len(_shazam_mem_cache) >= 500:
+        _shazam_mem_cache.pop(next(iter(_shazam_mem_cache)), None)
+    _shazam_mem_cache[fuid] = info
+    try:
+        db_path = Path(os.getenv("DB_PATH", "spam_title_bot.db"))
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(str(db_path), timeout=5) as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS shazam_cache (file_unique_id TEXT PRIMARY KEY, info_json TEXT, updated_at INTEGER)"
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO shazam_cache (file_unique_id, info_json, updated_at) VALUES (?, ?, ?)",
+                (fuid, json.dumps(info, ensure_ascii=False), int(time.time())),
+            )
+    except Exception as err:
+        logger.debug("shazam cache set failed: %s", err)
+
+
 async def _shazam_identify_media(bot: Bot, reply: Message) -> tuple[dict[str, str], str]:
     """Run real Shazam audio fingerprinting on replied audio/voice/video/video_note."""
     media = reply.audio or reply.voice or reply.video or reply.video_note
     if not media:
         return {}, "no_media"
+    fuid = str(getattr(media, "file_unique_id", "") or "")
+    if fuid:
+        cached_hit = _shazam_cache_get(fuid)
+        if cached_hit:
+            return cached_hit, "cache"
     size = int(getattr(media, "file_size", 0) or 0)
     if size > 19 * 1024 * 1024:
         return {}, "too_large"
@@ -2138,10 +2193,16 @@ async def _shazam_identify_media(bot: Bot, reply: Message) -> tuple[dict[str, st
             except asyncio.TimeoutError:
                 proc.kill()
 
-        shazam = Shazam()
-        out = await asyncio.wait_for(shazam.recognize(str(target_for_shazam)), timeout=18)
+        if hasattr(Shazam, "__aenter__"):
+            async with Shazam() as shazam:
+                out = await asyncio.wait_for(shazam.recognize(str(target_for_shazam)), timeout=18)
+        else:
+            shazam = Shazam()
+            out = await asyncio.wait_for(shazam.recognize(str(target_for_shazam)), timeout=18)
         info = _extract_shazam_info(out)
         if info:
+            if fuid:
+                _shazam_cache_set(fuid, info)
             return info, "ok"
         return {}, "no_match"
     except Exception as err:
