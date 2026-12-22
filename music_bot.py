@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v67.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v68.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -546,6 +546,9 @@ def _cleanup_sessions() -> None:
     stale = [k for k, v in _sessions.items() if now - v.created_at > _SESSION_TTL]
     for k in stale:
         _sessions.pop(k, None)
+
+
+_CACHED_BOT_TAG = ""
 
 
 async def _get_bot_tag(bot: Bot) -> str:

@@ -373,7 +373,7 @@ LIMITED_MARKERS = (
 )
 FREE_MARKERS = (
     "good news", "no limits", "free as a bird", "no restrictions",
-    "أخبار سارة", "لا توجد قيود", "لا يوجد أي قيود", "غير مقيد", "غير مقيّد", "حر كالطائر",
+    "أخبار سارة", "لا توجد قيود", "لاتوجد قيود", "لا يوجد أي قيود", "لا قيود", "غير مقيد", "غير مقيّد", "حر كالطائر", "حر طليق", "أنت حر",
     "bonne nouvelle", "aucune limite", "libre comme un oiseau", "pas de limite",
 )
 
