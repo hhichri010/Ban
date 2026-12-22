@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v65.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v66.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -794,13 +794,15 @@ async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[by
 
     # If direct upload was DRM-protected or preview-only, quickly try alternate uploads
     if fallback_query:
-        alts = await _search_ytdlp("scsearch", fallback_query, "soundcloud", limit=3, use_cookies=False)
+        alts = await _search_ytdlp("scsearch", fallback_query, "soundcloud", limit=2, use_cookies=False)
+        tried = 0
         for cand in alts:
-            if cand.url in seen:
+            if cand.url in seen or tried >= 1:
                 continue
             seen.add(cand.url)
+            tried += 1
             raw, dur, ext, err = await _run_ytdlp_download(
-                cand.url, label="sc_alt", use_cookies=False, timeout_s=9,
+                cand.url, label="sc_alt", use_cookies=False, timeout_s=10,
             )
             if raw and (dur == 0 or dur > 35):
                 return raw, dur, ext, ""
@@ -860,32 +862,62 @@ def _yt_id_from_url(url: str) -> str:
     return m.group(1) if m else ""
 
 
+def _clean_tiktok_url(url: str) -> str:
+    """Strip bloated mobile tracking query params from TikTok video URLs."""
+    clean = (url or "").strip()
+    if re.search(r"tiktok\.com/@[^/]+/(?:video|photo)/\d+", clean, re.I):
+        return clean.split("?", 1)[0].split("#", 1)[0]
+    return clean
+
+
 async def _fetch_tiktok_video_tikwm(url: str) -> tuple[bytes, str, str, int, str, str]:
-    """Download TikTok no-watermark MP4 video via free tikwm.com API. Returns (video_bytes, title, author, dur, cover, music_url)."""
+    """Download TikTok no-watermark MP4 video via free tikwm.com API (POST+GET, hdplay->play fallback)."""
+    clean_url = _clean_tiktok_url(url)
+    headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0"}
     try:
-        api = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}&hd=1"
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
-                if resp.status != 200:
-                    return b"", "", "", 0, "", ""
-                payload = await resp.json(content_type=None)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=22)) as session:
+            payload: dict[str, Any] = {}
+            try:
+                async with session.post(
+                    "https://www.tikwm.com/api/",
+                    data={"url": clean_url, "hd": "1"},
+                    headers=headers,
+                ) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json(content_type=None)
+            except Exception as perr:
+                logger.warning("tikwm POST failed: %s", perr)
+            if not (payload.get("data") or {}):
+                api = f"https://www.tikwm.com/api/?url={urllib.parse.quote(clean_url, safe='')}&hd=1"
+                async with session.get(api, headers=headers) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json(content_type=None)
             data = payload.get("data") or {}
-            vid_url = str(data.get("hdplay") or data.get("play") or "").strip()
+            candidates = [
+                str(data.get("hdplay") or "").strip(),
+                str(data.get("play") or "").strip(),
+            ]
             music_url = str(data.get("music") or "").strip()
             minfo = data.get("music_info") or {}
             title = str(data.get("title") or minfo.get("title") or "TikTok Video").strip()[:90]
             author = str(minfo.get("author") or "TikTok").strip()[:60]
             dur = int(data.get("duration") or minfo.get("duration") or 0)
             cover = str(data.get("origin_cover") or data.get("cover") or "").strip()
-            if not vid_url:
-                return b"", title, author, dur, cover, music_url
-            async with session.get(vid_url, headers={"User-Agent": "Mozilla/5.0"}) as vresp:
-                if vresp.status != 200:
-                    return b"", title, author, dur, cover, music_url
-                raw = await vresp.read()
-                if len(raw) < 2048 or len(raw) > 49 * 1024 * 1024:
-                    return b"", title, author, dur, cover, music_url
-                return raw, title, author, dur, cover, music_url
+            for vid_url in candidates:
+                if not vid_url:
+                    continue
+                if vid_url.startswith("/"):
+                    vid_url = f"https://www.tikwm.com{vid_url}"
+                try:
+                    async with session.get(vid_url, headers=headers) as vresp:
+                        if vresp.status != 200:
+                            continue
+                        raw = await vresp.read()
+                        if 2048 <= len(raw) <= 49 * 1024 * 1024:
+                            return raw, title, author, dur, cover, music_url
+                except Exception:
+                    continue
+            return b"", title, author, dur, cover, music_url
     except Exception as err:
         logger.warning("tikwm video fetch failed: %s", err)
         return b"", "", "", 0, "", ""
@@ -974,16 +1006,34 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
 
     wait = await _safe_reply(message, f"{_ce('loading')} جاري تجهيز الفيديو...")
     raw = b""
-    title, author, dur, cover, src_url = "", "", 0, "", (tt_m.group(0) if tt_m else mv_m.group(0))
-    if tt_m:
-        raw, title, author, dur, cover, _music_u = await _fetch_tiktok_video_tikwm(src_url)
-    else:
-        raw, _cfn = await _fetch_cobalt_media(src_url, want_video=True)
-        if raw:
-            title, author, dur, cover = "Video", "Media", 0, ""
+    title, author, dur, cover = "", "", 0, ""
+    src_url = _clean_tiktok_url(tt_m.group(0)) if tt_m else mv_m.group(0)
+    try:
+        if tt_m:
+            raw, title, author, dur, cover, _music_u = await asyncio.wait_for(
+                _fetch_tiktok_video_tikwm(src_url), timeout=24,
+            )
+            if not raw:
+                raw, _cfn = await asyncio.wait_for(_fetch_cobalt_media(src_url, want_video=True), timeout=18)
+            if not raw:
+                yt_raw, yt_t, yt_d, yt_c = await asyncio.wait_for(
+                    asyncio.to_thread(_download_other_video_sync, src_url), timeout=28,
+                )
+                if yt_raw:
+                    raw, title, dur, cover, author = yt_raw, yt_t or title, yt_d or dur, yt_c or cover, author or "TikTok"
         else:
-            raw, title, dur, cover = await asyncio.to_thread(_download_other_video_sync, src_url)
-            author = "Media"
+            raw, _cfn = await asyncio.wait_for(_fetch_cobalt_media(src_url, want_video=True), timeout=20)
+            if raw:
+                title, author, dur, cover = "Video", "Media", 0, ""
+            else:
+                raw, title, dur, cover = await asyncio.wait_for(
+                    asyncio.to_thread(_download_other_video_sync, src_url), timeout=35,
+                )
+                author = "Media"
+    except asyncio.TimeoutError:
+        logger.warning("video trigger timed out for %s", src_url[:80])
+    except Exception as verr:
+        logger.warning("video trigger error: %s", verr)
 
     if not raw:
         if wait:
@@ -1141,13 +1191,22 @@ async def _resolve_spotify_oembed(url: str) -> tuple[str, str]:
 
 async def _fetch_tiktok_audio_tikwm(url: str) -> tuple[bytes, str, str, int, str]:
     """Download TikTok audio via free tikwm.com public JSON API (no cookies/key)."""
+    clean_url = _clean_tiktok_url(url)
+    headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0"}
     try:
-        api = f"https://www.tikwm.com/api/?url={urllib.parse.quote(url, safe='')}"
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
-                if resp.status != 200:
-                    return b"", "", "", 0, ""
-                payload = await resp.json(content_type=None)
+            payload: dict[str, Any] = {}
+            try:
+                async with session.post("https://www.tikwm.com/api/", data={"url": clean_url}, headers=headers) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json(content_type=None)
+            except Exception:
+                pass
+            if not (payload.get("data") or {}):
+                api = f"https://www.tikwm.com/api/?url={urllib.parse.quote(clean_url, safe='')}"
+                async with session.get(api, headers=headers) as resp:
+                    if resp.status == 200:
+                        payload = await resp.json(content_type=None)
             data = payload.get("data") or {}
             music_url = str(data.get("music") or "").strip()
             minfo = data.get("music_info") or {}
@@ -1437,38 +1496,43 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         au_err = ""
         bc_err = ""
 
-        if track.source == "bandcamp":
-            bc_res = await _try_bandcamp_fast(track.url, f"{track.title} {sess.query}"[:80])
-            if bc_res[0]:
-                audio_bytes, real_dur, ext, _ = bc_res
+        async def _download_chain() -> tuple[bytes, int, str, str, str, str]:
+            _sc_e = _au_e = _bc_e = ""
+            q_hint = f"{track.title} {sess.query}"[:80]
+            if track.source == "bandcamp":
+                r = await _try_bandcamp_fast(track.url, q_hint)
+                if r[0]:
+                    return r[0], r[1], r[2], "", "", ""
+                _bc_e = r[3]
+            elif track.source == "audius":
+                r = await _try_audius_fast(au_url, q_hint)
+                if r[0]:
+                    return r[0], r[1], r[2], "", "", ""
+                _au_e = r[3]
             else:
-                bc_err = bc_res[3]
-        elif track.source == "audius":
-            au_res = await _try_audius_fast(au_url, f"{track.title} {sess.query}"[:80])
-            if au_res[0]:
-                audio_bytes, real_dur, ext, _ = au_res
-            else:
-                au_err = au_res[3]
-        else:
-            sc_res = await _try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80])
-            if sc_res[0]:
-                audio_bytes, real_dur, ext, _ = sc_res
-            else:
-                sc_err = sc_res[3]
+                r = await _try_soundcloud_fast(sc_url, q_hint)
+                if r[0]:
+                    return r[0], r[1], r[2], "", "", ""
+                _sc_e = r[3]
+            if track.source != "audius":
+                r = await _try_audius_fast("", q_hint)
+                if r[0]:
+                    return r[0], r[1], r[2], _sc_e, "", _bc_e
+                _au_e = r[3]
+            if track.source != "bandcamp":
+                r = await _try_bandcamp_fast("", q_hint)
+                if r[0]:
+                    return r[0], r[1], r[2], _sc_e, _au_e, ""
+                _bc_e = r[3]
+            return b"", 0, ".mp3", _sc_e, _au_e, _bc_e
 
-        if not audio_bytes and track.source != "audius":
-            au_res = await _try_audius_fast("", f"{track.title} {sess.query}"[:80])
-            if au_res[0]:
-                audio_bytes, real_dur, ext, _ = au_res
-            else:
-                au_err = au_res[3]
-
-        if not audio_bytes and track.source != "bandcamp":
-            bc_res = await _try_bandcamp_fast("", f"{track.title} {sess.query}"[:80])
-            if bc_res[0]:
-                audio_bytes, real_dur, ext, _ = bc_res
-            else:
-                bc_err = bc_res[3]
+        try:
+            audio_bytes, real_dur, ext, sc_err, au_err, bc_err = await asyncio.wait_for(
+                _download_chain(), timeout=34,
+            )
+        except asyncio.TimeoutError:
+            sc_err = "download timeout (34s)"
+            audio_bytes = b""
 
         if not audio_bytes:
             combined_err = f"{yt_err} || {sc_err} || {au_err} || {bc_err}".strip(" |")
@@ -1492,7 +1556,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 "شاركها",
                 switch_inline_query=f"يوت {track.title}",
                 style="success",
-                icon_key="tg_outline",
+                icon_key="share_green",
             ),
         ]])
         thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
@@ -1543,6 +1607,19 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 )
         if sent_msg and sent_msg.audio and sent_msg.audio.file_id:
             _cache_put(ckey, sent_msg.audio.file_id, track.title, track.artist, duration_sec, track.artwork_url)
+            arch_raw = os.getenv("MUSIC_ARCHIVE_CHAT_ID", "").strip()
+            if arch_raw.lstrip("-").isdigit():
+                try:
+                    await bot.send_audio(
+                        chat_id=int(arch_raw),
+                        audio=sent_msg.audio.file_id,
+                        title=track.title,
+                        performer=track.artist,
+                        duration=duration_sec,
+                        caption=f"{_ce('music_note')} {track.artist} — {track.title}"[:200],
+                    )
+                except TelegramAPIError:
+                    pass
         if sent_msg and track.artwork_url:
             if len(_cover_cache) >= _COVER_CACHE_MAX:
                 _cover_cache.pop(next(iter(_cover_cache)), None)
@@ -1782,30 +1859,12 @@ async def _fetch_track_info(query: str) -> dict[str, str]:
     return {}
 
 
-@music_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
-    F.reply_to_message,
-    F.text.regexp(r"^\s*(?:ال)?تعريف\s*$"),
-)
-async def on_track_info_reply(message: Message) -> None:
-    reply = message.reply_to_message
-    if not reply or not (reply.audio or reply.video):
-        return
-    cached = _cover_cache.get((message.chat.id, reply.message_id))
-    default_t = (reply.audio.title if reply.audio else (reply.video.file_name if reply.video else "")) or ""
-    title = (cached[0] if cached else "") or default_t.strip()
-    artist = (reply.audio.performer or "").strip() if reply.audio else ""
-    q_full = _clean_cover_query(title, artist) if title else ""
-    q_title = _clean_cover_query(title, "") if title else ""
-    if not q_full and not q_title:
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش اسم أغنية في الملف هذا باش نبحث عليه.")
-        return
-
+async def _reply_track_info_card(message: Message, q_full: str, q_title: str) -> None:
     info = await _fetch_track_info(q_full or q_title)
     if not info and q_title and q_title != q_full:
         info = await _fetch_track_info(q_title)
     if not info:
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش معلومات متاع <code>{_esc(q_title or title)}</code> حالياً.")
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش معلومات متاع <code>{_esc(q_title or q_full)}</code> حالياً.")
         return
 
     lines = [
@@ -1824,11 +1883,17 @@ async def on_track_info_reply(message: Message) -> None:
     if info.get("duration"):
         lines.append(f"{_ce('bolt_blue')} المدة ↦ <code>{_esc(info['duration'])}</code>")
     lines.append("</blockquote>")
-    kb = None
+
+    kb_rows: list[list[InlineKeyboardButton]] = []
     if info.get("link"):
-        kb = InlineKeyboardMarkup(inline_keyboard=[[
-            _mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="share_green"),
-        ]])
+        kb_rows.append([_mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="play")])
+    lid = f"{message.chat.id}_{message.message_id}"
+    if len(_lyrics_btn_cache) >= _LYRICS_CACHE_MAX:
+        _lyrics_btn_cache.pop(next(iter(_lyrics_btn_cache)), None)
+    _lyrics_btn_cache[lid] = f"{info.get('artist', '')} {info.get('title', '')}".strip() or q_title or q_full
+    kb_rows.append([_mbtn("كلمات الأغنية", callback_data=f"mlyr:{lid}", icon_key="music_note")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
     caption = "\n".join(lines)
     cover_bytes = await _fetch_cover_bytes(info.get("cover") or "")
     if cover_bytes:
@@ -1843,6 +1908,204 @@ async def on_track_info_reply(message: Message) -> None:
             except TelegramAPIError:
                 pass
     await _safe_reply(message, caption, reply_markup=kb)
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.reply_to_message,
+    F.text.regexp(r"^\s*(?:ال)?تعريف\s*$"),
+)
+async def on_track_info_reply(message: Message) -> None:
+    reply = message.reply_to_message
+    if not reply or not (reply.audio or reply.video):
+        return
+    cached = _cover_cache.get((message.chat.id, reply.message_id))
+    default_t = (reply.audio.title if reply.audio else (reply.video.file_name if reply.video else "")) or ""
+    title = (cached[0] if cached else "") or default_t.strip()
+    artist = (reply.audio.performer or "").strip() if reply.audio else ""
+    q_full = _clean_cover_query(title, artist) if title else ""
+    q_title = _clean_cover_query(title, "") if title else ""
+    if not q_full and not q_title:
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش اسم أغنية في الملف هذا باش نبحث عليه.")
+        return
+    await _reply_track_info_card(message, q_full, q_title)
+
+_LRC_TIME_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*")
+_RADIO_ALIASES: dict[str, str] = {
+    "تونس": "Tunisia",
+    "تونسية": "Tunisia",
+    "مصر": "Egypt",
+    "مصرية": "Egypt",
+    "المغرب": "Morocco",
+    "الجزائر": "Algeria",
+    "السعودية": "Saudi Arabia",
+    "الإمارات": "United Arab Emirates",
+    "فرنسا": "France",
+    "قرآن": "quran",
+    "القرآن": "quran",
+}
+_lyrics_btn_cache: dict[str, str] = {}
+_LYRICS_CACHE_MAX = 200
+
+
+async def _fetch_lrclib_lyrics(query: str) -> tuple[str, str, str]:
+    """Fetch free song lyrics from LRCLIB (no key, no cookies). Returns (title, artist, lyrics_text)."""
+    q = (query or "").strip()[:100]
+    if not q:
+        return "", "", ""
+    headers = {"User-Agent": "BanShieldAI/v66 (https://t.me/suraakibot)"}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.get("https://lrclib.net/api/search", params={"q": q}, headers=headers) as resp:
+                if resp.status != 200:
+                    return "", "", ""
+                items = await resp.json(content_type=None)
+            if not isinstance(items, list) or not items:
+                return "", "", ""
+            for it in items:
+                plain = str(it.get("plainLyrics") or "").strip()
+                synced = str(it.get("syncedLyrics") or "").strip()
+                text = plain or _LRC_TIME_RE.sub("", synced).strip()
+                if text:
+                    return str(it.get("trackName") or q), str(it.get("artistName") or ""), text
+    except Exception as err:
+        logger.warning("lrclib fetch failed: %s", err)
+    return "", "", ""
+
+
+async def _send_lyrics_card(message: Message, query: str) -> None:
+    wait = await _safe_reply(message, f"{_ce('loading')} جاري جلب كلمات <b>{_esc(query[:60])}</b>...")
+    t_name, a_name, lyrics = await _fetch_lrclib_lyrics(query)
+    if not lyrics:
+        msg = f"{_ce('close_red')} ما لقيتش كلمات لـ <code>{_esc(query[:60])}</code> حالياً."
+        if wait:
+            try:
+                await wait.edit_text(msg)
+                return
+            except TelegramAPIError:
+                pass
+        await _safe_reply(message, msg)
+        return
+    header = f"{_ce('music_note')} <b>{_esc(t_name)}</b>"
+    if a_name:
+        header += f" — {_esc(a_name)}"
+    body = _esc(lyrics[:3500])
+    if len(lyrics) > 3500:
+        body += "\n..."
+    text = f"{header}\n<blockquote>{body}</blockquote>"
+    if wait:
+        try:
+            await wait.edit_text(text)
+            return
+        except TelegramAPIError:
+            pass
+    await _safe_reply(message, text)
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.text.regexp(r"^\s*(?:ال)?كلمات(?:\s+(.+))?\s*$"),
+)
+async def on_lyrics_cmd(message: Message) -> None:
+    text = (message.text or "").strip()
+    parts = text.split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query and message.reply_to_message:
+        rep = message.reply_to_message
+        cached = _cover_cache.get((message.chat.id, rep.message_id))
+        if cached and cached[0]:
+            query = cached[0]
+        elif rep.audio:
+            query = _clean_cover_query(rep.audio.title or "", rep.audio.performer or "")
+        elif rep.video and rep.video.file_name:
+            query = _clean_cover_query(rep.video.file_name, "")
+    if not query:
+        await _safe_reply(
+            message,
+            f"{_ce('music_note')} <b>اكتب كلمات + اسم الأغنية</b> أو رد بـ <code>كلمات</code> على أي أغنية\n"
+            f"{_ce('bolt_blue')} مثال ↦ <code>كلمات على باب سيما</code>",
+        )
+        return
+    await _send_lyrics_card(message, query)
+
+
+@music_router.callback_query(F.data.startswith("mlyr:"))
+async def on_lyrics_button(callback: CallbackQuery) -> None:
+    if not callback.message or not callback.data:
+        await callback.answer()
+        return
+    lid = callback.data.split(":", 1)[1]
+    query = _lyrics_btn_cache.get(lid, "")
+    if not query:
+        await callback.answer("انتهت صلاحية الزر.", show_alert=True)
+        return
+    await callback.answer("جاري جلب الكلمات...")
+    await _send_lyrics_card(callback.message, query)
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.text.regexp(r"^\s*(?:ال)?تعريف\s+(.+)\s*$"),
+)
+async def on_track_info_text(message: Message) -> None:
+    parts = (message.text or "").strip().split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        return
+    q = _clean_cover_query(parts[1].strip(), "") or parts[1].strip()
+    await _reply_track_info_card(message, q, q)
+
+
+@music_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
+    F.text.regexp(r"^\s*(?:ال)?راديو(?:\s+(.+))?\s*$"),
+)
+async def on_radio_cmd(message: Message) -> None:
+    parts = (message.text or "").strip().split(maxsplit=1)
+    raw_q = parts[1].strip() if len(parts) > 1 else "تونس"
+    mapped = _RADIO_ALIASES.get(raw_q, raw_q)
+    headers = {"User-Agent": "BanShieldAI/v66"}
+    stations: list[dict[str, Any]] = []
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            if mapped.lower() == "quran":
+                url = "https://de1.api.radio-browser.info/json/stations/byname/quran"
+                params = {"limit": "5", "order": "clickcount", "reverse": "true", "hidebroken": "true"}
+            else:
+                url = f"https://de1.api.radio-browser.info/json/stations/bycountry/{urllib.parse.quote(mapped, safe='')}"
+                params = {"limit": "5", "order": "clickcount", "reverse": "true", "hidebroken": "true"}
+            async with session.get(url, params=params, headers=headers) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, list):
+                        stations = data
+            if not stations:
+                async with session.get(
+                    "https://de1.api.radio-browser.info/json/stations/byname/" + urllib.parse.quote(mapped, safe=""),
+                    params={"limit": "5", "order": "clickcount", "reverse": "true", "hidebroken": "true"},
+                    headers=headers,
+                ) as resp:
+                    if resp.status == 200:
+                        data = await resp.json(content_type=None)
+                        if isinstance(data, list):
+                            stations = data
+    except Exception as err:
+        logger.warning("radio browser failed: %s", err)
+
+    rows = []
+    for st in stations[:5]:
+        sname = str(st.get("name") or "Radio").strip()[:36]
+        surl = str(st.get("url_resolved") or st.get("url") or "").strip()
+        if surl.startswith(("http://", "https://")):
+            rows.append([_mbtn(sname, url=surl, style="success", icon_key="play")])
+    if not rows:
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش محطات راديو لـ <code>{_esc(raw_q)}</code> حالياً.")
+        return
+    await _safe_reply(
+        message,
+        f"{_ce('disco')} <b>محطات راديو مباشرة</b> — <b>{_esc(raw_q)}</b>",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
+
 
 
 @music_router.message(
@@ -1863,8 +2126,12 @@ async def on_music_help(message: Message) -> None:
         f"جميع المنصات (تيك توك، إنستغرام، فيسبوك، X، Reddit، Pinterest، Vimeo...) ما عدا يوتيوب\n\n"
         f"{_ce('disco')} رد بـ <code>غلاف</code> على أي صوت أو فيديو\n"
         f"يرسل لك صورة الغلاف الأصلية بجودة عالية\n\n"
-        f"{_ce('verified_blue')} رد بـ <code>تعريف</code> على أي صوت أو فيديو\n"
-        f"يعرض معلومات الأغنية كاملة (فنان، ألبوم، سنة، نوع)\n\n"
+        f"{_ce('verified_blue')} <code>تعريف اسم الأغنية</code> أو رد بـ <code>تعريف</code>\n"
+        f"بطاقة معلومات كاملة مثل Shazam + غلاف HD + زر كلمات\n\n"
+        f"{_ce('music_note')} <code>كلمات اسم الأغنية</code> أو رد بـ <code>كلمات</code>\n"
+        f"كلمات الأغنية مجاناً من LRCLIB\n\n"
+        f"{_ce('disco')} <code>راديو</code> أو <code>راديو تونس / قرآن / مصر</code>\n"
+        f"محطات راديو مباشرة بدون تحميل\n\n"
         f"{_ce('download')} رد بـ <code>صوت</code> على أي فيديو\n"
         f"يستخرج الصوت MP3 من الفيديو مباشرة\n\n"
         f"{_ce('check_green')} أرسل أي ملف صوتي بعنوانه\n"
