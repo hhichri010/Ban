@@ -58,6 +58,7 @@ from aiogram.types import (
 DEV_NAME = os.getenv("DEV_NAME", "𓆩 𝑫𝑰𝑪𝑻𝑨𝑻𝑶𝑹 𓆪")
 DEV_USERNAME = os.getenv("DEV_USERNAME", "").strip().lstrip("@")
 DEV_ID = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
+ASSISTANT_ID = int(os.getenv("ASSISTANT_ID", "8636841903") or "8636841903")
 DEV_BIO = os.getenv("DEV_BIO", "الحمد لله دائماً مطمئناً")
 BOT_START_TIME = time.monotonic()
 BOT_NAME = os.getenv("BOT_NAME", "BanShield AI | درع التحقق")
@@ -1613,6 +1614,8 @@ async def on_new_members(message: Message, bot: Bot) -> None:
     for member in message.new_chat_members or []:
         if member.is_bot:
             continue
+        if member.id == ASSISTANT_ID:
+            continue
         if member.id == DEV_ID:
             await _send_dev_welcome(bot, message.chat.id)
             continue
@@ -2625,7 +2628,7 @@ async def main() -> None:
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH))
 
-    logger.info("Starting %s v69 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v71 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())

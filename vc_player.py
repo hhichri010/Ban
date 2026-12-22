@@ -717,27 +717,49 @@ async def _download_replied_media(bot: Bot, message: Message) -> VCTrack | None:
 
 
 async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -> VCTrack | None:
-    """Reuse music_bot's fast multi-source pipeline (SC/YT/Audius/Bandcamp)."""
+    """Fast VC audio resolver: local music_cache first, then SoundCloud -> Audius -> Bandcamp (zero YouTube/cookies)."""
     try:
         from music_bot import (
+            _cache_search,
             _search_audius,
             _search_bandcamp,
             _search_ytdlp,
             _try_audius_fast,
             _try_bandcamp_fast,
             _try_soundcloud_fast,
-            _try_youtube_fast,
         )
-    except Exception:
+    except Exception as imp_err:
+        logger.warning("vc music_bot import failed: %s", imp_err)
         return None
 
-    tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=1, use_cookies=False)
+    # 1. Instant local music_cache hit via Telegram file_id (no scraping!)
+    if _bot_ref is not None:
+        try:
+            hits = _cache_search(query, limit=1)
+            if hits:
+                _ckey, c_fid, c_title, c_artist, c_dur, _c_art = hits[0]
+                fi = await asyncio.wait_for(_bot_ref.get_file(c_fid), timeout=10)
+                if fi.file_path:
+                    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vc_"))
+                    ext = Path(fi.file_path).suffix or ".mp3"
+                    target = tmp_dir / f"track{ext}"
+                    await asyncio.wait_for(_bot_ref.download_file(fi.file_path, destination=target), timeout=20)
+                    if target.exists() and target.stat().st_size > 2048:
+                        logger.info("vc cache HIT title=%s", c_title[:40])
+                        return VCTrack(
+                            title=c_title or query, artist=c_artist or "", duration_sec=c_dur or 0,
+                            file_path=target, requester=requester, tmp_dir=tmp_dir, request_msg_id=req_msg_id,
+                        )
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception as cerr:
+            logger.warning("vc cache download failed: %s", cerr)
+
+    # 2. Live online search (SoundCloud -> Audius -> Bandcamp)
+    tracks = await _search_ytdlp("scsearch", query, "soundcloud", limit=2, use_cookies=False)
     if not tracks:
-        tracks = await _search_ytdlp("ytsearch", query, "youtube", limit=1, use_cookies=True)
+        tracks = await _search_audius(query, limit=2)
     if not tracks:
-        tracks = await _search_audius(query, limit=1)
-    if not tracks:
-        tracks = await _search_bandcamp(query, limit=1)
+        tracks = await _search_bandcamp(query, limit=2)
     if not tracks:
         return None
     t = tracks[0]
@@ -749,8 +771,8 @@ async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -
         raw, r_dur, r_ext, _ = await _try_soundcloud_fast(t.url, query)
         if raw:
             dur, ext = r_dur or dur, r_ext
-    if not raw:
-        raw, r_dur, r_ext, _ = await _try_youtube_fast(t.url if t.source == "youtube" else t.title, is_url=(t.source == "youtube"))
+    if not raw and t.source == "audius":
+        raw, r_dur, r_ext, _ = await _try_audius_fast(t.url, query)
         if raw:
             dur, ext = r_dur or dur, r_ext
     if not raw:
@@ -758,7 +780,7 @@ async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -
         if raw:
             dur, ext = r_dur or dur, r_ext
     if not raw:
-        raw, r_dur, r_ext, _ = await _try_bandcamp_fast("", query)
+        raw, r_dur, r_ext, _ = await _try_bandcamp_fast(t.url if t.source == "bandcamp" else "", query)
         if raw:
             dur, ext = r_dur or dur, r_ext
     if not raw:
@@ -1043,8 +1065,8 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
         return
 
     status = await message.reply(
-        f"{_ce('dots')} <b>{_BRAND}</b>\n"
-        f"{_ce('bolt_blue')} جارٍ فك القيود وتجهيز المساعد والمقطع..."
+        f"{_ce('loading')} <b>{_BRAND}</b> {_ce('music_note')}\n"
+        f"{_ce('wave_green')} جارٍ تجهيز المساعد والمقطع..."
     )
 
     joined, reason = await _ensure_assistant_in_chat(bot, message.chat.id)
@@ -1066,15 +1088,16 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
         pos = await _enqueue_and_play(message.chat.id, track)
     except Exception as err:
         low = str(err).lower()
-        if "no active" in low or "groupcall" in low or "not found" in low or "call" in low:
+        dev_note = f"\n{_ce('doc')} <code>{_esc(f'{type(err).__name__}: {err}'[:220])}</code>" if message.from_user.id == _DEV_ID else ""
+        if "no active" in low or "groupcall" in low or "not found" in low:
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
-                f"لم يتم العثور على مكالمة نشطة — يرجى بدء المكالمة أولاً."
+                f"لم يتم العثور على مكالمة نشطة — يرجى بدء المكالمة أولاً.{dev_note}"
             )
         else:
             await status.edit_text(
-                f"{_ce('close')} تعذّر الدخول للمكالمة.\n"
-                f"{_ce('warn')} تأكد إن المكالمة مفتوحة وإن الحساب المساعد داخل المجموعة."
+                f"{_ce('close_red')} تعذّر الدخول للمكالمة.\n"
+                f"{_ce('warn')} تأكد إن المكالمة مفتوحة وإن الحساب المساعد داخل المجموعة.{dev_note}"
             )
         return
 
