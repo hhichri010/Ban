@@ -1395,6 +1395,58 @@ async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
                 pass
 
 
+async def _search_shazam_fast(query: str, limit: int = 5) -> list[TrackItem]:
+    """Ultra-light Shazam/Apple Music text search (no yt-dlp subprocess, max 8s)."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    try:
+        from shazamio import Shazam
+    except Exception:
+        return []
+    results: list[TrackItem] = []
+    try:
+        if hasattr(Shazam, "__aenter__"):
+            async with Shazam() as shazam:
+                fn = getattr(shazam, "search_tracks_via_itunes", None)
+                if fn is None:
+                    return []
+                items = await asyncio.wait_for(fn(q, limit=limit), timeout=8)
+        else:
+            shazam = Shazam()
+            fn = getattr(shazam, "search_tracks_via_itunes", None)
+            if fn is None:
+                return []
+            items = await asyncio.wait_for(fn(q, limit=limit), timeout=8)
+        for tr in items or []:
+            if isinstance(tr, dict):
+                title = str(tr.get("title") or "").strip()
+                artist = str(tr.get("subtitle") or tr.get("artist") or "").strip()
+                imgs = tr.get("images") or {}
+                art = str(imgs.get("coverarthq") or imgs.get("coverart") or "").strip()
+            else:
+                title = str(getattr(tr, "title", "") or "").strip()
+                artist = str(getattr(tr, "subtitle", "") or getattr(tr, "artist", "") or "").strip()
+                art = str(getattr(tr, "cover_url", "") or "").strip()
+            if not title:
+                continue
+            display_title = f"{artist} - {title}" if artist else title
+            results.append(TrackItem(
+                source="shazam",
+                title=display_title[:90],
+                artist=artist[:60],
+                duration_sec=0,
+                url="",
+                artwork_url=art,
+            ))
+            if len(results) >= limit:
+                break
+    except Exception as err:
+        logger.debug("shazam text search failed q=%s: %s", q[:40], err)
+    return results
+
+
+
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
     F.text.regexp(r"^\s*(?:يوت|سبوتيفاي|سبوتي)(?:\s+(.+))?\s*$"),
@@ -1459,7 +1511,7 @@ async def on_yout_trigger(message: Message) -> None:
             item.artwork_url = sp_art
         tracks.append(item)
 
-    # 0. Instant local SQLite cache search (works even if YouTube cookies/DRM fail!)
+    # 0. Instant local SQLite cache search
     for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
         _add_unique(TrackItem(
             source="cache",
@@ -1469,15 +1521,27 @@ async def on_yout_trigger(message: Message) -> None:
             url=f"cache://{c_key}",
             artwork_url=c_art,
         ))
-    # Fill remaining slots from online sources only if we have fewer than 5 unique matches
+    # 1. Ultra-light Shazam/Apple Music search (exact names & covers, zero yt-dlp!)
     if len(tracks) < 5:
-        online = await _search_ytdlp("scsearch", query, "soundcloud", limit=8, use_cookies=False)
-        if not online:
-            online = await _search_audius(query, limit=8)
-        if not online:
-            online = await _search_bandcamp(query, limit=8)
-        for ot in online:
-            _add_unique(ot)
+        shz_tracks = await _search_shazam_fast(query, limit=5)
+        for st in shz_tracks:
+            _add_unique(st)
+            if len(tracks) >= 5:
+                break
+    # 2. Fill any remaining slots to always reach 5 results (pure HTTP first, yt-dlp last)
+    if len(tracks) < 5:
+        for au in await _search_audius(query, limit=6):
+            _add_unique(au)
+            if len(tracks) >= 5:
+                break
+    if len(tracks) < 5:
+        for bc in await _search_bandcamp(query, limit=6):
+            _add_unique(bc)
+            if len(tracks) >= 5:
+                break
+    if len(tracks) < 5:
+        for sc in await _search_ytdlp("scsearch", query, "soundcloud", limit=6, use_cookies=False):
+            _add_unique(sc)
             if len(tracks) >= 5:
                 break
     if not tracks:
@@ -1604,17 +1668,22 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
 
         async def _download_chain() -> tuple[bytes, int, str, str, str, str]:
             _sc_e = _au_e = _bc_e = ""
-            q_hint = f"{track.title} {sess.query}"[:80]
+            q_hint = (track.title if track.source == "shazam" else f"{track.title} {sess.query}")[:80]
             if track.source == "bandcamp":
                 r = await _try_bandcamp_fast(track.url, q_hint)
                 if r[0]:
                     return r[0], r[1], r[2], "", "", ""
                 _bc_e = r[3]
-            elif track.source == "audius":
+            elif track.source in {"audius", "shazam"}:
                 r = await _try_audius_fast(au_url, q_hint)
                 if r[0]:
                     return r[0], r[1], r[2], "", "", ""
                 _au_e = r[3]
+                if track.source == "shazam":
+                    r_sc = await _try_soundcloud_fast("", q_hint)
+                    if r_sc[0]:
+                        return r_sc[0], r_sc[1], r_sc[2], "", "", ""
+                    _sc_e = r_sc[3]
             else:
                 r = await _try_soundcloud_fast(sc_url, q_hint)
                 if r[0]:
