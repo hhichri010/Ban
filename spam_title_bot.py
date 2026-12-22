@@ -770,6 +770,10 @@ class Database:
                     checked  INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (user_id, item_key)
                 );
+                CREATE TABLE IF NOT EXISTS user_langs (
+                    user_id INTEGER PRIMARY KEY,
+                    lang    TEXT NOT NULL DEFAULT 'ar'
+                );
                 """
             )
             for tbl, col, defn in [
@@ -846,6 +850,23 @@ class Database:
         self.get_group(chat_id)
         with self.conn:
             self.conn.execute(f"UPDATE groups SET {field} = ? WHERE chat_id = ?", (value, chat_id))
+
+    def get_user_lang(self, user_id: int) -> str:
+        with self._connect() as conn:
+            row = conn.execute("SELECT lang FROM user_langs WHERE user_id = ?", (int(user_id),)).fetchone()
+            if row and row[0] in ("ar", "en"):
+                return str(row[0])
+        return "ar"
+
+    def set_user_lang(self, user_id: int, lang: str) -> None:
+        val = "en" if str(lang).lower().startswith("en") else "ar"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO user_langs (user_id, lang) VALUES (?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET lang = excluded.lang",
+                (int(user_id), val),
+            )
+            conn.commit()
 
     def set_pending_prompt(self, chat_id: int, user_id: int, message_id: int) -> None:
         with self.conn:
@@ -1252,7 +1273,71 @@ def make_captcha(mode: str = "math") -> tuple[str, int, InlineKeyboardMarkup]:
 # القوائم الرئيسية ولوحة التحكم (عربي + إيموجي مميّز)
 # ---------------------------------------------------------------------------
 
-def build_home_caption(user_name: str) -> str:
+_lang_mem: dict[int, str] = {}
+
+_CHECKLIST_EN: dict[str, str] = {
+    "2fa": "Enable Two-Step Verification (2FA)",
+    "email": "Link a recovery email",
+    "sessions": "Review active sessions & devices",
+    "privacy": "Hide phone number in Privacy settings",
+    "username": "Set a unique @username",
+}
+
+
+def get_lang(user_id: int | None) -> str:
+    if not user_id:
+        return "ar"
+    uid = int(user_id)
+    cached = _lang_mem.get(uid)
+    if cached in ("ar", "en"):
+        return cached
+    try:
+        val = get_db().get_user_lang(uid)
+    except Exception:
+        val = "ar"
+    _lang_mem[uid] = val
+    return val
+
+
+def set_lang(user_id: int, lang: str) -> str:
+    val = "en" if str(lang).lower().startswith("en") else "ar"
+    _lang_mem[int(user_id)] = val
+    try:
+        get_db().set_user_lang(int(user_id), val)
+    except Exception:
+        pass
+    return val
+
+
+def build_lang_picker_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    cur = get_lang(user_id)
+    title = (
+        f"{ce('globe')} <b>اختر لغة البوت / Choose Bot Language</b>\n\n"
+        f"{ce('dot_lime')} الحالية: <b>{'English' if cur == 'en' else 'العربية'}</b>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            btn("العربية", style="success" if cur == "ar" else "primary", callback_data="home:setlang:ar", emoji_id=ce_id("check" if cur == "ar" else "globe")),
+            btn("English", style="success" if cur == "en" else "primary", callback_data="home:setlang:en", emoji_id=ce_id("check" if cur == "en" else "globe")),
+        ],
+        [btn("Back / رجوع", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))],
+    ])
+    return title, kb
+
+
+def build_home_caption(user_name: str, lang: str = "ar") -> str:
+    if lang == "en":
+        ai_badge = "Gemini AI" if GEMINI_API_KEY else "Built-in Security AI"
+        return (
+            f"{ce('crown_gold')} <b>Welcome {safe_name(user_name)} to {safe_name(BOT_NAME)}</b>\n\n"
+            f"Your group guardian for automatic <b>@SpamBot</b> verification and AI-powered account protection.\n\n"
+            f"{ce('sparkle')} <b>Features:</b>\n"
+            f"{ce('bolt_blue')} Auto verification & title promotion (<b>«{CUSTOM_TITLE}»</b>) with instant removal on leave.\n"
+            f"{ce('ai')} Security AI assistant ({ai_badge}).\n"
+            f"{ce('check_blue')} Account security check, official appeal template, and 24/7 protection.\n\n"
+            f"{ce('shield')} Type <b>/help</b> for all commands, or <b>/lang</b> to switch language.\n"
+            f"{ce('owner')} <b>Developer:</b> {DEV_NAME}"
+        )
     ai_badge = "Gemini AI" if GEMINI_API_KEY else "الذكاء الأمني المدمج"
     return (
         f"{ce('crown_gold')} <b>مرحباً {safe_name(user_name)} في {safe_name(BOT_NAME)}</b>\n\n"
@@ -1266,8 +1351,22 @@ def build_home_caption(user_name: str) -> str:
     )
 
 
-def build_home_keyboard(bot_username: str) -> InlineKeyboardMarkup:
+def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
+    if lang == "en":
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [
+                btn("Start Verification", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
+                btn("How It Works", style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
+            ],
+            [btn("AI Security Assistant", style="primary", callback_data="home:ai", emoji_id=ce_id("ai"))],
+            [
+                btn("Security Checklist", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
+                btn("Appeal Template", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
+            ],
+            [btn("Language / اللغة", style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
+            [btn("Add Me to Your Group", style="success", url=add_url, emoji_id=ce_id("admin"))],
+        ])
     return InlineKeyboardMarkup(inline_keyboard=[
         [
             btn("ابدأ التحقق التلقائي", style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
@@ -1278,16 +1377,20 @@ def build_home_keyboard(bot_username: str) -> InlineKeyboardMarkup:
             btn("فحص أمان حسابي", style="primary", callback_data="home:checklist", emoji_id=ce_id("shield_silver")),
             btn("نموذج فك القيد", style="primary", callback_data="home:appeal", emoji_id=ce_id("doc")),
         ],
+        [btn("اللغة / Language", style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
         [btn("أضفني لمجموعتك", style="success", url=add_url, emoji_id=ce_id("admin"))],
     ])
 
+
 def build_checklist_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    lang = get_lang(user_id)
     done = get_db().get_checklist(user_id)
     lines, rows = [], []
     for key, label in CHECKLIST_ITEMS:
+        lbl = _CHECKLIST_EN.get(key, label) if lang == "en" else label
         is_done = key in done
-        lines.append(f"{ce('check_bold') if is_done else ce('ban')} {safe_name(label)}")
-        rows.append([btn(label, style="success" if is_done else "primary", callback_data=f"chk:{key}", emoji_id=ce_id("check" if is_done else "shield"))])
+        lines.append(f"{ce('check_bold') if is_done else ce('ban')} {safe_name(lbl)}")
+        rows.append([btn(lbl, style="success" if is_done else "primary", callback_data=f"chk:{key}", emoji_id=ce_id("check" if is_done else "shield"))])
     rows.append([btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))])
     return f"{ce('shield')} <b>فحص أمان الحساب ({len(done)}/{len(CHECKLIST_ITEMS)})</b>\n\n" + "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -2112,34 +2215,65 @@ async def cmd_ai(message: Message, command: CommandObject) -> None:
     await safe_answer(message, f"{ce('ai')} {safe_name(await ask_security_ai(q))}")
 
 
+@router.message(Command("lang", "language"))
+async def cmd_lang(message: Message) -> None:
+    if not message.from_user:
+        return
+    txt, kb = build_lang_picker_view(message.from_user.id)
+    await safe_answer(message, txt, reply_markup=kb)
+
+
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    text = (
-        f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)}</b>\n\n"
-        f"{ce('owner')} <b>الخاص:</b>\n"
-        f"{ce('dot_lime')} <code>/start</code> — القائمة الرئيسية\n"
-        f"{ce('dot_lime')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
-        f"{ce('crown_gold')} اكتب <b>مطور</b> — معلومات المطور من تلجرام\n"
-        f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
-        f"{ce('dot_lime')} <code>/cancel</code> — إلغاء العملية الحالية\n\n"
-        f"{ce('admin')} <b>المجموعات (للمشرفين):</b>\n"
-        f"{ce('gears_blue')} <code>/panel</code> — لوحة التحكم الكاملة\n"
-        f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
-        f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
-        f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
-        f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
-        f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
-        f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
-    )
+    lang = get_lang(message.from_user.id if message.from_user else None)
+    if lang == "en":
+        text = (
+            f"{ce('crest')} <b>{safe_name(BOT_NAME)} Commands</b>\n\n"
+            f"{ce('owner')} <b>Private:</b>\n"
+            f"{ce('dot_lime')} <code>/start</code> — Main menu\n"
+            f"{ce('dot_lime')} <code>/lang</code> — Switch language (AR / EN)\n"
+            f"{ce('dot_lime')} <code>/ai</code> — Security AI assistant\n"
+            f"{ce('folder')} <code>/backup</code> & <code>/restore</code> — Cloud backup\n"
+            f"{ce('dot_lime')} <code>/cancel</code> — Cancel current action\n\n"
+            f"{ce('admin')} <b>Groups (Admins):</b>\n"
+            f"{ce('gears_blue')} <code>/panel</code> — Control panel\n"
+            f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
+            f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
+            f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
+            f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
+            f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
+            f"{ce('crown_gold')} <b>Developer:</b> {DEV_NAME}"
+        )
+    else:
+        text = (
+            f"{ce('crest')} <b>أوامر {safe_name(BOT_NAME)}</b>\n\n"
+            f"{ce('owner')} <b>الخاص:</b>\n"
+            f"{ce('dot_lime')} <code>/start</code> — القائمة الرئيسية\n"
+            f"{ce('dot_lime')} <code>/lang</code> — تغيير اللغة (العربية / English)\n"
+            f"{ce('dot_lime')} <code>/ai</code> — مساعد الذكاء الاصطناعي الأمني\n"
+            f"{ce('crown_gold')} اكتب <b>مطور</b> — معلومات المطور من تلجرام\n"
+            f"{ce('folder')} <code>/backup</code> و <code>/restore</code> — النسخ الاحتياطي\n"
+            f"{ce('dot_lime')} <code>/cancel</code> — إلغاء العملية الحالية\n\n"
+            f"{ce('admin')} <b>المجموعات (للمشرفين):</b>\n"
+            f"{ce('gears_blue')} <code>/panel</code> — لوحة التحكم الكاملة\n"
+            f"{ce('ban_badge')} <code>/addword</code> | <code>/delword</code> | <code>/words</code>\n"
+            f"{ce('free_solid')} <code>/wl</code> | <code>/unwl</code> | <code>/wllist</code>\n"
+            f"{ce('pin')} <code>/setlog</code> | <code>/clearlog</code> | <code>/report</code>\n"
+            f"{ce('sparkle')} <code>/setwelcome</code> | <code>/resetwelcome</code>\n"
+            f"{ce('no_entry')} <code>/untitle</code> | <code>/banreq</code> | <code>/unbanreq</code>\n\n"
+            f"{ce('crown_gold')} <b>المطور:</b> {DEV_NAME}"
+        )
     await safe_answer(message, text)
 
 @router.message(Command("cancel"), F.chat.type == ChatType.PRIVATE)
 async def cmd_cancel(message: Message) -> None:
+    lang = get_lang(message.from_user.id if message.from_user else None)
     if message.from_user:
         sessions.pop(message.from_user.id, None)
         pending_retry.pop(message.from_user.id, None)
         ai_chat_users.discard(message.from_user.id)
-    await safe_answer(message, f"{ce('check')} تم إلغاء العملية الحالية.")
+    msg_txt = f"{ce('check')} Current action canceled." if lang == "en" else f"{ce('check')} تم إلغاء العملية الحالية."
+    await safe_answer(message, msg_txt)
 
 
 @router.message(CommandStart(), F.chat.type == ChatType.PRIVATE)
@@ -2156,8 +2290,9 @@ async def cmd_start_dm(message: Message, command: CommandObject, bot: Bot) -> No
         await start_verification_session(message, bot, user.id, retry_info[0], group_prompt_msg_id=retry_info[1], bypass_cooldown=True)
         return
     me = await bot.get_me()
-    caption = build_home_caption(user.full_name)
-    kb = build_home_keyboard(me.username or "")
+    lang = get_lang(user.id)
+    caption = build_home_caption(user.full_name, lang)
+    kb = build_home_keyboard(me.username or "", lang)
     if BANNER_PATH.exists():
         await safe_answer_photo(message, FSInputFile(str(BANNER_PATH)), caption=caption, reply_markup=kb)
     else:
@@ -2186,25 +2321,49 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     action = data.split(":", 1)[1]
-    back_kb = InlineKeyboardMarkup(inline_keyboard=[[btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))]])
-    if action == "back":
+    lang = get_lang(user.id)
+    back_label = "Back to Menu" if lang == "en" else "رجوع للقائمة"
+    back_kb = InlineKeyboardMarkup(inline_keyboard=[[btn(back_label, style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))]])
+    if action == "lang":
+        t, kb = build_lang_picker_view(user.id)
+        await safe_edit_view(callback.message, t, kb)
+    elif action.startswith("setlang:"):
+        chosen = action.split(":", 1)[1]
+        new_l = set_lang(user.id, chosen)
+        me = await bot.get_me()
+        await safe_edit_view(callback.message, build_home_caption(user.full_name, new_l), build_home_keyboard(me.username or "", new_l))
+    elif action == "back":
         ai_chat_users.discard(user.id)
         me = await bot.get_me()
-        await safe_edit_view(callback.message, build_home_caption(user.full_name), build_home_keyboard(me.username or ""))
+        await safe_edit_view(callback.message, build_home_caption(user.full_name, lang), build_home_keyboard(me.username or "", lang))
     elif action == "ai":
         ai_chat_users.add(user.id)
-        await safe_edit_view(callback.message, f"{ce('ai')} <b>وضع الذكاء الاصطناعي مفعّل</b>\nاكتب سؤالك الآن عن حماية حساب تلجرام، 2FA، التصيّد، أو @SpamBot.", back_kb)
+        ai_msg = (
+            f"{ce('ai')} <b>AI Mode Enabled</b>\nAsk me anything about Telegram security, 2FA, phishing, or @SpamBot."
+            if lang == "en"
+            else f"{ce('ai')} <b>وضع الذكاء الاصطناعي مفعّل</b>\nاكتب سؤالك الآن عن حماية حساب تلجرام، 2FA، التصيّد، أو @SpamBot."
+        )
+        await safe_edit_view(callback.message, ai_msg, back_kb)
     elif action == "checklist":
         t, kb = build_checklist_view(user.id)
         await safe_edit_view(callback.message, t, kb)
     elif action == "appeal":
         appeal = "Hello Telegram Support, my account seems to be limited by mistake. I follow all Telegram Terms of Service and do not send spam. Could you please review and lift the restriction? Thank you."
-        await safe_edit_view(callback.message, f"{ce('doc')} <b>نموذج التماس @SpamBot (جاهز للنسخ)</b>\n\n<code>{safe_name(appeal)}</code>", back_kb)
+        hdr = f"{ce('doc')} <b>@SpamBot Appeal Template (Tap to Copy)</b>" if lang == "en" else f"{ce('doc')} <b>نموذج التماس @SpamBot (جاهز للنسخ)</b>"
+        await safe_edit_view(callback.message, f"{hdr}\n\n<code>{safe_name(appeal)}</code>", back_kb)
     elif action == "profile":
         s = get_db().get_user_summary(user.id)
-        await safe_edit_view(callback.message, f"{ce('stats')} <b>حالتك</b>\n\n{ce('user_ok')} مجموعات بلقب: <b>{s['promoted_groups']}</b>\n{ce('check')} رسائل نظيفة: <b>{s['clean_messages']}</b>\n{ce('warn')} إنذارات: <b>{s['warnings']}</b>\n{ce('ban')} القائمة السوداء: <b>{s['blacklisted_groups']}</b>", back_kb)
+        if lang == "en":
+            ptxt = f"{ce('stats')} <b>Your Status</b>\n\n{ce('user_ok')} Promoted groups: <b>{s['promoted_groups']}</b>\n{ce('check')} Clean messages: <b>{s['clean_messages']}</b>\n{ce('warn')} Warnings: <b>{s['warnings']}</b>\n{ce('ban')} Blacklisted: <b>{s['blacklisted_groups']}</b>"
+        else:
+            ptxt = f"{ce('stats')} <b>حالتك</b>\n\n{ce('user_ok')} مجموعات بلقب: <b>{s['promoted_groups']}</b>\n{ce('check')} رسائل نظيفة: <b>{s['clean_messages']}</b>\n{ce('warn')} إنذارات: <b>{s['warnings']}</b>\n{ce('ban')} القائمة السوداء: <b>{s['blacklisted_groups']}</b>"
+        await safe_edit_view(callback.message, ptxt, back_kb)
     elif action == "guide":
-        await safe_edit_view(callback.message, f"{ce('info')} <b>طريقة العمل</b>\n\n1. اضغط زر التحقق في المجموعة أو اختر المجموعة من القائمة.\n2. حلّ الكابتشا السريعة.\n3. افتح <b>@SpamBot</b> واضغط <code>/start</code> ثم اعمل <b>Forward</b> لرده إلى هنا.\n4. يتحقق البوت، يحذف رسالة القروب، ويرفعك تلقائياً بلقب <b>«{CUSTOM_TITLE}»</b>.", back_kb)
+        if lang == "en":
+            gtxt = f"{ce('info')} <b>How It Works</b>\n\n1. Tap the Verify button in the group or pick a group below.\n2. Solve the quick captcha.\n3. Open <b>@SpamBot</b>, press <code>/start</code>, then <b>Forward</b> its reply here.\n4. The bot verifies you and grants the <b>«{CUSTOM_TITLE}»</b> title automatically."
+        else:
+            gtxt = f"{ce('info')} <b>طريقة العمل</b>\n\n1. اضغط زر التحقق في المجموعة أو اختر المجموعة من القائمة.\n2. حلّ الكابتشا السريعة.\n3. افتح <b>@SpamBot</b> واضغط <code>/start</code> ثم اعمل <b>Forward</b> لرده إلى هنا.\n4. يتحقق البوت، يحذف رسالة القروب، ويرفعك تلقائياً بلقب <b>«{CUSTOM_TITLE}»</b>."
+        await safe_edit_view(callback.message, gtxt, back_kb)
     elif action == "pick_group":
         rows = []
         for g in get_db().list_groups(limit=12):
@@ -2216,10 +2375,12 @@ async def on_home_action(callback: CallbackQuery, bot: Bot) -> None:
             except TelegramAPIError:
                 pass
         if not rows:
-            await safe_edit_view(callback.message, f"{ce('info')} لم أجد مجموعات مشتركة مع حسابك بعد.", back_kb)
+            none_txt = f"{ce('info')} No shared groups found with your account yet." if lang == "en" else f"{ce('info')} لم أجد مجموعات مشتركة مع حسابك بعد."
+            await safe_edit_view(callback.message, none_txt, back_kb)
         else:
-            rows.append([btn("رجوع للقائمة", style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))])
-            await safe_edit_view(callback.message, f"{ce('globe')} <b>اختر المجموعة:</b>", InlineKeyboardMarkup(inline_keyboard=rows))
+            rows.append([btn(back_label, style="primary", callback_data="home:back", emoji_id=ce_id("refresh"))])
+            choose_txt = f"{ce('globe')} <b>Choose a group:</b>" if lang == "en" else f"{ce('globe')} <b>اختر المجموعة:</b>"
+            await safe_edit_view(callback.message, choose_txt, InlineKeyboardMarkup(inline_keyboard=rows))
 
 
 @router.callback_query(F.data.startswith("pick:"))
@@ -2629,7 +2790,7 @@ async def main() -> None:
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH))
 
-    logger.info("Starting %s v85 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v86 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
