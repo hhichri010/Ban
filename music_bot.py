@@ -1699,6 +1699,15 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                 if r[0]:
                     return r[0], r[1], r[2], _sc_e, _au_e, ""
                 _bc_e = r[3]
+            try:
+                from vc_player import bridge_fetch_audio
+                br = await bridge_fetch_audio(q_hint, timeout=20.0)
+                if br[0]:
+                    return br[0], br[1], br[2], "", "", ""
+                if br[3]:
+                    _bc_e = f"{_bc_e} | bridge:{br[3]}" if _bc_e else f"bridge:{br[3]}"
+            except Exception:
+                pass
             return b"", 0, ".mp3", _sc_e, _au_e, _bc_e
 
         try:

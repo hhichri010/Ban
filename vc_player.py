@@ -31,8 +31,10 @@ import asyncio
 import urllib.parse
 import aiohttp
 import html
+import io
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
@@ -1724,3 +1726,271 @@ async def on_vc_restart_dev(message: Message) -> None:
         await message.reply(f"{_ce('check_blue')} تم إعادة تشغيل الحساب المساعد (<code>id={_assistant_id}</code>).")
     else:
         await message.reply(f"{_ce('warn')} تعذّر تشغيل المساعد:\n<code>{_esc(_vc_init_error[:280])}</code>")
+
+
+# ──────────────────── Userbot Bridge (@VoiceShazamBot Fallback) ────────────────────
+
+_BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VoiceShazamBot").strip() or "@VoiceShazamBot"
+_bridge_lock = asyncio.Lock()
+_bridge_joined: set[str] = set()
+
+_FORCE_SUB_WORDS = (
+    "اشترك", "اشتراك", "انضم", "قناة", "قنوات", "عضوية", "تحقق",
+    "subscribe", "subscription", "join", "channel", "required", "verify",
+)
+_VERIFY_BTN_WORDS = ("تحقق", "تم", "اشتركت", "انضممت", "check", "verify", "done", "confirm", "تأكيد")
+_SKIP_TRACK_WORDS = ("المزيد", "more track", "more result", "التالي", "السابق", "next", "prev", "تطبيق", "بوتك", "شارك")
+
+
+def _extract_tg_join_targets(text: str, urls: list[str], ignore_user: str) -> list[str]:
+    """Extract joinable t.me invite links or public @usernames from force-sub messages."""
+    targets: list[str] = []
+    seen: set[str] = set()
+    ign = ignore_user.lower().lstrip("@")
+
+    def _add(t: str) -> None:
+        t = t.strip().rstrip(".,;:!?)]}>\"'")
+        if not t:
+            return
+        key = t.lower()
+        if key in seen:
+            return
+        if not key.startswith("https://t.me/+") and not key.startswith("https://t.me/joinchat/"):
+            uname = key.lstrip("@")
+            if uname == ign or uname.endswith("bot") or len(uname) < 4:
+                return
+            t = uname
+        seen.add(key)
+        targets.append(t)
+
+    for u in urls:
+        u_str = (u or "").strip()
+        m_inv = re.match(r"https?://(?:t\.me|telegram\.me)/(?:\+|joinchat/)([A-Za-z0-9_\-]+)", u_str, re.I)
+        if m_inv:
+            if "joinchat/" in u_str.lower():
+                _add(f"https://t.me/joinchat/{m_inv.group(1)}")
+            else:
+                _add(f"https://t.me/+{m_inv.group(1)}")
+            continue
+        m_pub = re.match(r"https?://(?:t\.me|telegram\.me)/([A-Za-z0-9_]{4,32})(?:$|\?|/)", u_str, re.I)
+        if m_pub and "start=" not in u_str.lower() and "startapp=" not in u_str.lower():
+            cand = m_pub.group(1)
+            if cand.lower() not in ("share", "iv", "addstickers", "proxy", "socks", "login", "c"):
+                _add(cand)
+
+    if text:
+        for m_inv in re.finditer(r"https?://(?:t\.me|telegram\.me)/(?:\+|joinchat/)([A-Za-z0-9_\-]+)", text, re.I):
+            raw_hit = m_inv.group(0)
+            if "joinchat/" in raw_hit.lower():
+                _add(f"https://t.me/joinchat/{m_inv.group(1)}")
+            else:
+                _add(f"https://t.me/+{m_inv.group(1)}")
+        for m_at in re.finditer(r"@([A-Za-z][A-Za-z0-9_]{4,31})", text):
+            _add(m_at.group(1))
+
+    return targets
+
+
+async def _bridge_auto_join_channels(targets: list[str]) -> int:
+    """Best-effort join Telegram channels required by force-sub prompts."""
+    if _pyro_app is None or not targets:
+        return 0
+    joined = 0
+    for tgt in targets[:5]:
+        k = tgt.lower()
+        if k in _bridge_joined:
+            continue
+        try:
+            await _pyro_app.join_chat(tgt)
+            _bridge_joined.add(k)
+            joined += 1
+            logger.info("bridge auto-joined force-sub target=%s", tgt)
+            await asyncio.sleep(0.8)
+        except Exception as err:
+            s = str(err)
+            if "USER_ALREADY_PARTICIPANT" in s.upper():
+                _bridge_joined.add(k)
+            else:
+                logger.warning("bridge join_chat failed target=%s: %s", tgt, s[:120])
+    return joined
+
+
+def _pick_track_button(kb: Any) -> tuple[int, int, str, Any] | None:
+    """Pick the best track callback button from @VoiceShazamBot inline keyboard."""
+    if not kb:
+        return None
+    fallback: tuple[int, int, str, Any] | None = None
+    for r_idx, row in enumerate(kb):
+        if not row:
+            continue
+        for c_idx, btn in enumerate(row):
+            cb = getattr(btn, "callback_data", None)
+            if not cb:
+                continue
+            btxt = (getattr(btn, "text", None) or "").strip()
+            low = btxt.lower()
+            if any(w in low for w in _SKIP_TRACK_WORDS):
+                continue
+            if any(w in low for w in _VERIFY_BTN_WORDS) and len(btxt) <= 24:
+                continue
+            # Prefer buttons matching @VoiceShazamBot track style (duration "• 2:29 •" or em-dash "—")
+            if "•" in btxt or "—" in btxt or re.search(r"\d{1,2}:\d{2}", btxt):
+                return (r_idx, c_idx, btxt, cb)
+            if fallback is None:
+                fallback = (r_idx, c_idx, btxt, cb)
+    return fallback
+
+
+async def _bridge_click_cb(target: str, msg_obj: Any, row_idx: int, col_idx: int, cb_data: Any) -> bool:
+    """Click an inline callback button safely in pyrofork."""
+    try:
+        mid = int(getattr(msg_obj, "id", 0) or 0)
+        await _pyro_app.request_callback_answer(chat_id=target, message_id=mid, callback_data=cb_data)
+        return True
+    except Exception:
+        try:
+            await msg_obj.click(x=col_idx, y=row_idx)
+            return True
+        except Exception as err:
+            logger.warning("bridge button click failed bot=%s r=%s c=%s: %s", target, row_idx, col_idx, err)
+            return False
+
+
+async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, int, str, str]:
+    """Ask SHAZAM_BRIDGE_BOT via the assistant userbot (in-memory BytesIO, zero disk storage).
+    Automatically joins force-sub channels if requested and clicks the first track button.
+    Returns (audio_bytes, duration_sec, ext, err_msg).
+    """
+    q = (query or "").strip()[:100]
+    if not q:
+        return b"", 0, ".mp3", "empty_query"
+    if not _vc_ready or _pyro_app is None:
+        return b"", 0, ".mp3", "assistant_not_ready"
+
+    target = _BRIDGE_BOT.lstrip("@")
+    async with _bridge_lock:
+        to_delete: list[int] = []
+        try:
+            sent = await _pyro_app.send_message(target, q)
+            base_id = int(getattr(sent, "id", 0) or 0)
+            if base_id:
+                to_delete.append(base_id)
+            clicked = False
+            force_sub_retried = False
+            deadline = time.monotonic() + max(10.0, float(timeout))
+            audio_msg: Any = None
+            last_text = ""
+
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1.2)
+                msgs: list[Any] = []
+                async for m in _pyro_app.get_chat_history(target, limit=8):
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid <= base_id:
+                        continue
+                    frm = getattr(m, "from_user", None)
+                    if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
+                        continue
+                    msgs.append(m)
+                # Process oldest->newest so the track list / force-sub prompt is handled before promo footer
+                msgs.reverse()
+
+                for m in msgs:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid and mid not in to_delete:
+                        to_delete.append(mid)
+
+                    aud = getattr(m, "audio", None)
+                    doc = getattr(m, "document", None)
+                    if aud or (doc and str(getattr(doc, "mime_type", "") or "").startswith("audio/")):
+                        audio_msg = m
+                        break
+
+                    txt = (getattr(m, "text", None) or getattr(m, "caption", None) or "").strip()
+                    if txt:
+                        last_text = txt[:160]
+                    rm = getattr(m, "reply_markup", None)
+                    kb = getattr(rm, "inline_keyboard", None) if rm else None
+
+                    # Detect force-sub prompt (URL buttons or subscription text)
+                    btn_urls: list[str] = []
+                    verify_btn: tuple[int, int, Any] | None = None
+                    if kb:
+                        for r_idx, row in enumerate(kb):
+                            for c_idx, btn in enumerate(row or []):
+                                u = getattr(btn, "url", None)
+                                if u:
+                                    btn_urls.append(str(u))
+                                cb = getattr(btn, "callback_data", None)
+                                btxt = (getattr(btn, "text", None) or "").strip().lower()
+                                if cb and verify_btn is None and any(w in btxt for w in _VERIFY_BTN_WORDS):
+                                    verify_btn = (r_idx, c_idx, cb)
+
+                    is_force_sub = bool(btn_urls) or any(w in txt.lower() for w in _FORCE_SUB_WORDS)
+                    if is_force_sub and not force_sub_retried:
+                        join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
+                        if join_tgts:
+                            joined = await _bridge_auto_join_channels(join_tgts)
+                            force_sub_retried = True
+                            if verify_btn is not None:
+                                r_v, c_v, cb_v = verify_btn
+                                await _bridge_click_cb(target, m, r_v, c_v, cb_v)
+                            elif joined > 0:
+                                resent = await _pyro_app.send_message(target, q)
+                                rid = int(getattr(resent, "id", 0) or 0)
+                                if rid:
+                                    base_id = rid
+                                    to_delete.append(rid)
+                            deadline = max(deadline, time.monotonic() + 18.0)
+                            break
+
+                    # Pick first matching track button (skipping "المزيد من المسارات", promos, etc.)
+                    if kb and not clicked:
+                        picked = _pick_track_button(kb)
+                        if picked is not None:
+                            r_i, c_i, _btxt, cb_d = picked
+                            ok = await _bridge_click_cb(target, m, r_i, c_i, cb_d)
+                            if ok:
+                                clicked = True
+                                deadline = max(deadline, time.monotonic() + 18.0)
+                                break
+
+                if audio_msg is not None:
+                    break
+
+            if audio_msg is None:
+                return b"", 0, ".mp3", f"no_audio ({last_text[:60]})" if last_text else "timeout"
+
+            aud_obj = getattr(audio_msg, "audio", None) or getattr(audio_msg, "document", None)
+            dur = int(getattr(aud_obj, "duration", 0) or 0)
+            buf = io.BytesIO()
+            await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=buf), timeout=28)
+            raw = buf.getvalue()
+            if not raw or len(raw) < 2048:
+                return b"", 0, ".mp3", "empty_download"
+            return raw, dur, ".mp3", ""
+        except Exception as err:
+            logger.warning("bridge_fetch_audio failed bot=%s q=%s: %s", target, q[:40], err)
+            return b"", 0, ".mp3", f"{type(err).__name__}: {str(err)[:80]}"
+        finally:
+            if to_delete:
+                try:
+                    await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
+
+
+@vc_router.message(F.chat.type == ChatType.PRIVATE, Command("btest"))
+async def on_bridge_test_dev(message: Message) -> None:
+    if not message.from_user or message.from_user.id != _DEV_ID:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    q = parts[1].strip() if len(parts) > 1 else "علي باب سيما"
+    st = await message.reply(f"{_ce('loading')} جارٍ اختبار الجسر <code>{_esc(_BRIDGE_BOT)}</code> لـ <code>{_esc(q)}</code>...")
+    raw, dur, _ext, err = await bridge_fetch_audio(q, timeout=25.0)
+    if raw:
+        txt = f"{_ce('check_blue')} نجح الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>!" + "\n" + f"الحجم: <code>{len(raw)//1024} KB</code> | المدة: <code>{_fmt_dur(dur)}</code>"
+        await st.edit_text(txt)
+    else:
+        txt = f"{_ce('warn')} فشل الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>:" + "\n" + f"<code>{_esc(err)}</code>"
+        await st.edit_text(txt)
