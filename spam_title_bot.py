@@ -7,6 +7,7 @@ BanShield AI v9 — عربي بالكامل + ذكاء اصطناعي + إيمو
 """
 
 from __future__ import annotations
+import io
 
 import asyncio
 import html
@@ -189,6 +190,76 @@ CE: dict[str, tuple[str, str]] = {
     "free_solid": ("5852779121402188098", "✅"),
     "no_entry": ("5852477713482255786", "🚫"),
     "clock_alt": ("5852614259082530343", "⏱️"),
+    # --- v65 verified custom emoji pack additions ---
+    "owner_pill": ("6168150942085554463", "👑"),
+    "owner_cyan": ("6167833707211138296", "👑"),
+    "admin_pill": ("6168115242317389884", "🛡️"),
+    "admin_dark": ("6168146934881066909", "🛡️"),
+    "vip_pill": ("6167744191502753249", "⭐"),
+    "vip_red": ("6068876312091565803", "⭐"),
+    "vip_crown": ("6131925328190251618", "👑"),
+    "vip_purple": ("6134239430799533791", "👑"),
+    "online_pill": ("6168203959161855376", "🟢"),
+    "open_pill": ("6168118450657959553", "🟢"),
+    "close_pill": ("6167934235215665829", "🔴"),
+    "off_red": ("6167959158910885425", "🔴"),
+    "busy_pill": ("6165932299419393144", "🟡"),
+    "update_pill": ("6167927539361651976", "🔄"),
+    "scam_pill": ("6167850350209410076", "🚨"),
+    "channel_pill": ("6167736357482405428", "📢"),
+    "group_pill": ("6165882821396144639", "👥"),
+    "id_pill": ("6165908720048940305", "🆔"),
+    "verified_blue": ("6165792588428222871", "✅"),
+    "verified_gold": ("6328037439050884026", "✅"),
+    "check_green": ("6244507089717178256", "✅"),
+    "check_circle_green": ("6321148968638095775", "✅"),
+    "check_circle_red": ("6318658162484324120", "✅"),
+    "close_circle_red": ("6321348899365727450", "✖️"),
+    "ban_red": ("6125085841879474761", "🚫"),
+    "stop_oct": ("6165971486701004421", "🛑"),
+    "stop_hand": ("6325514936038465701", "🛑"),
+    "warn_yellow": ("6244250542730649838", "⚠️"),
+    "warn_red": ("6244587255281753842", "🚨"),
+    "warn_blue": ("6125396690137525270", "⚠️"),
+    "alert_green": ("6246606542745902706", "⚠️"),
+    "fire_new": ("6125283968720839738", "🔥"),
+    "fire_green": ("6247044333057351310", "🔥"),
+    "fire_hot": ("6325480498990685241", "🔥"),
+    "crown_new": ("6145470813228245968", "👑"),
+    "crown_neon": ("6244699542906740786", "👑"),
+    "diamond": ("6244556928517678768", "💎"),
+    "crystal": ("6145348621408674530", "💎"),
+    "medal": ("6123122981695661553", "🥇"),
+    "fireworks": ("6325489939328802332", "🎆"),
+    "trash_bin": ("6244594393517399739", "🗑️"),
+    "gear_green": ("6246906206909112158", "⚙️"),
+    "gear_silver": ("6244607119505500193", "⚙️"),
+    "gears_new": ("6328071176018991795", "⚙️"),
+    "globe_new": ("6244724019925362233", "🌐"),
+    "pin_new": ("6244385482013155972", "📌"),
+    "pin_neon": ("6325368567847984160", "📌"),
+    "bell_new": ("6145697231019189471", "🔔"),
+    "bolt_gold": ("6145243802731816573", "⚡"),
+    "tg_plane": ("6167893527515637413", "✈️"),
+    "share_green": ("6134069796771211426", "↗️"),
+    "share_blue": ("6325493285108324901", "↗️"),
+    "download_new": ("6325435393244142578", "⬇️"),
+    "download_blue": ("6325595067243306897", "⬇️"),
+    "loading_blue": ("6325539120999309751", "⏳"),
+    "loading_dots": ("6125398373764702844", "⏳"),
+    "music_note": ("6327710458895672399", "🎵"),
+    "disco": ("6325391150786027177", "🪩"),
+    "play_neon": ("6327879139441253825", "▶️"),
+    "link_pill": ("6167719113188714701", "🔗"),
+    "link_gold": ("6327793304519843123", "🔗"),
+    "moon_new": ("6165568081897726986", "🌙"),
+    "sun_new": ("6168233834954367221", "☀️"),
+    "thumbs_up": ("6145654723727860453", "👍"),
+    "handshake": ("6145667179133020042", "🤝"),
+    "ring_green": ("6123101124607091603", "🟢"),
+    "wave_green": ("6321136212585226869", "🟢"),
+    "arrows_purple": ("6068601756307168994", "»"),
+    "bot_gold": ("6168232774097445000", "🤖"),
 }
 
 _TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
@@ -1466,6 +1537,72 @@ async def start_verification_session(
 # معالجات الدخول والخروج من المجموعة
 # ---------------------------------------------------------------------------
 
+_DEV_WELCOME_TS: dict[int, float] = {}
+
+
+async def _send_dev_welcome(bot: Bot, chat_id: int) -> None:
+    """Luxury entrance card when the bot developer (DEV_ID) joins a group."""
+    now = time.monotonic()
+    if now - _DEV_WELCOME_TS.get(chat_id, 0.0) < 60.0:
+        return
+    _DEV_WELCOME_TS[chat_id] = now
+
+    name = DEV_NAME
+    username = ""
+    bio = ""
+    photo_bytes: bytes | None = None
+    try:
+        info = await bot.get_chat(DEV_ID)
+        name = (getattr(info, "first_name", None) or DEV_NAME).strip()
+        username = (getattr(info, "username", None) or "").strip()
+        bio = (getattr(info, "bio", None) or "").strip()
+        photo_obj = getattr(info, "photo", None)
+        big_id = getattr(photo_obj, "big_file_id", None) if photo_obj else None
+        if big_id:
+            fi = await bot.get_file(big_id)
+            if fi.file_path:
+                buf = io.BytesIO()
+                await bot.download_file(fi.file_path, destination=buf)
+                photo_bytes = buf.getvalue() or None
+    except Exception as err:
+        logger.warning("dev welcome fetch failed: %s", err)
+
+    if not photo_bytes:
+        banner = Path("assets/bot_banner.jpg")
+        if banner.exists():
+            photo_bytes = banner.read_bytes()
+
+    bio_block = f"\n{ce('diamond')} {safe_name(bio[:220])}" if bio else ""
+    caption = (
+        f"{ce('crown_new')} <b>دخول المطوّر</b> {ce('fireworks')}\n"
+        f"<blockquote>"
+        f"{ce('owner_pill')} {ce('verified_gold')} عمّك <b>{safe_name(name)}</b> دخل القروب\n"
+        f"{ce('vip_crown')} {safe_name(DEV_NAME)}"
+        f"{bio_block}"
+        f"</blockquote>"
+    )
+    url = f"https://t.me/{username}" if username else f"tg://user?id={DEV_ID}"
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        btn(name[:40], url=url, style="success", emoji_id=ce_id("vip_crown")),
+    ]])
+
+    try:
+        if photo_bytes:
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=BufferedInputFile(photo_bytes, filename="developer.jpg"),
+                caption=caption,
+                reply_markup=kb,
+            )
+            return
+    except TelegramAPIError:
+        pass
+    try:
+        await bot.send_message(chat_id=chat_id, text=caption, reply_markup=kb)
+    except TelegramAPIError:
+        pass
+
+
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.new_chat_members)
 async def on_new_members(message: Message, bot: Bot) -> None:
     if message.chat.title:
@@ -1475,6 +1612,9 @@ async def on_new_members(message: Message, bot: Bot) -> None:
         return
     for member in message.new_chat_members or []:
         if member.is_bot:
+            continue
+        if member.id == DEV_ID:
+            await _send_dev_welcome(bot, message.chat.id)
             continue
         if get_db().is_promoted(message.chat.id, member.id):
             await reset_member_on_leave(bot, message.chat.id, member.id, member.full_name, reason="عودة جديدة — تصفير كامل")
@@ -1536,6 +1676,9 @@ async def on_chat_member_update(event: ChatMemberUpdated, bot: Bot) -> None:
         return
     u = event.new_chat_member.user
     if not u or u.is_bot:
+        return
+    if u.id == DEV_ID and event.old_chat_member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED} and event.new_chat_member.status in {ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR}:
+        await _send_dev_welcome(bot, event.chat.id)
         return
     if event.old_chat_member.status in {ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.RESTRICTED, ChatMemberStatus.CREATOR} and event.new_chat_member.status in {ChatMemberStatus.LEFT, ChatMemberStatus.KICKED}:
         await reset_member_on_leave(bot, event.chat.id, u.id, u.full_name, reason="طرد/حظر" if event.new_chat_member.status == ChatMemberStatus.KICKED else "غادر المجموعة")

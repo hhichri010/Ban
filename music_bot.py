@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v52.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v65.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -67,6 +67,37 @@ _CE: dict[str, tuple[str, str]] = {
     "doc": ("6032735639764476339", "📄"),
     "shield": ("5976567925778158529", "✅"),
     "ban": ("5978911852640341293", "⛔"),
+    # --- v65 verified custom emoji pack additions ---
+    "music_note": ("6327710458895672399", "🎵"),
+    "disco": ("6325391150786027177", "🪩"),
+    "loading": ("6325539120999309751", "⏳"),
+    "loading_dots": ("6125398373764702844", "⏳"),
+    "download": ("6325435393244142578", "⬇️"),
+    "download_blue": ("6325595067243306897", "⬇️"),
+    "play": ("6327879139441253825", "▶️"),
+    "link_badge": ("6167719113188714701", "🔗"),
+    "link_gold": ("6327793304519843123", "🔗"),
+    "close_red": ("6321348899365727450", "✖️"),
+    "close_x": ("6244329205056675423", "✖️"),
+    "check_green": ("6321148968638095775", "✅"),
+    "check_gold": ("6328037439050884026", "✅"),
+    "verified_blue": ("6165792588428222871", "✅"),
+    "tg_send": ("6167893527515637413", "✈️"),
+    "share_green": ("6134069796771211426", "↗️"),
+    "share_blue": ("6325493285108324901", "↗️"),
+    "fire": ("6125283968720839738", "🔥"),
+    "fire_hot": ("6325480498990685241", "🔥"),
+    "crown": ("6145470813228245968", "👑"),
+    "vip_gold": ("6167744191502753249", "⭐"),
+    "fireworks": ("6325489939328802332", "🎆"),
+    "diamond": ("6244556928517678768", "💎"),
+    "globe": ("6244724019925362233", "🌐"),
+    "gear": ("6328071176018991795", "⚙️"),
+    "trash": ("6244594393517399739", "🗑️"),
+    "pin": ("6325368567847984160", "📌"),
+    "bell": ("6145697231019189471", "🔔"),
+    "stop": ("6325514936038465701", "🛑"),
+    "wave_green": ("6321136212585226869", "🟢"),
 }
 _TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
 
@@ -748,175 +779,6 @@ async def _fetch_cobalt_media(url: str, want_video: bool = False) -> tuple[bytes
     return b"", ""
 
 
-async def _fetch_rapidapi_yt_audio(video_id: str) -> tuple[bytes, int, str]:
-    """Optional RapidAPI YouTube MP3 downloader with polling for 'processing' status."""
-    api_key = os.getenv("RAPIDAPI_KEY", "").strip()
-    if not api_key or not video_id:
-        return b"", 0, "no_key"
-    host = os.getenv("RAPIDAPI_YT_HOST", "youtube-mp36.p.rapidapi.com").strip()
-    headers = {
-        "x-rapidapi-key": api_key,
-        "x-rapidapi-host": host,
-        "User-Agent": "Mozilla/5.0",
-    }
-    dl_headers = {
-        "User-Agent": "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36",
-        "Accept": "*/*",
-        "Referer": "https://www.youtube.com/",
-    }
-    try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=35)) as session:
-            dl_url = ""
-            dur = 0
-            last_msg = ""
-            for attempt in range(5):
-                async with session.get(f"https://{host}/dl", params={"id": video_id}, headers=headers) as resp:
-                    if resp.status != 200:
-                        body_txt = (await resp.text())[:120]
-                        logger.warning("rapidapi status=%s body=%s", resp.status, body_txt)
-                        return b"", 0, f"http_{resp.status}"
-                    data = await resp.json(content_type=None)
-                status = str(data.get("status") or "").lower()
-                dl_url = str(data.get("link") or data.get("url") or data.get("download_url") or "").strip()
-                try:
-                    dur = int(float(data.get("duration") or 0))
-                except Exception:
-                    dur = 0
-                if dl_url:
-                    break
-                if status == "processing":
-                    await asyncio.sleep(2.2)
-                    continue
-                last_msg = str(data.get("msg") or status or "empty_link")[:90]
-                logger.warning("rapidapi no link attempt=%d msg=%s", attempt + 1, last_msg)
-                break
-            if not dl_url:
-                return b"", 0, last_msg or "processing_timeout"
-            async with session.get(dl_url, headers=dl_headers, allow_redirects=True) as mresp:
-                if mresp.status != 200:
-                    logger.warning("rapidapi cdn status=%s", mresp.status)
-                    return b"", 0, f"cdn_{mresp.status}"
-                raw = await mresp.read()
-                if 8192 <= len(raw) <= 49 * 1024 * 1024:
-                    logger.info("rapidapi yt audio ok size=%d dur=%ds", len(raw), dur)
-                    return raw, dur, ""
-                return b"", 0, f"bad_size_{len(raw)}"
-    except Exception as err:
-        logger.warning("rapidapi fetch failed: %s", err)
-        return b"", 0, str(err)[:80]
-
-
-_INVIDIOUS_INSTANCES = (
-    "https://invidious.nerdvpn.de",
-    "https://yt.chocolatemoo53.com",
-    "https://invidious.tiekoetter.com",
-)
-
-
-async def _fetch_invidious_media(video_id: str, want_video: bool = False) -> tuple[bytes, str, int, str]:
-    """Try free public Invidious REST API (no cookies, no key) for YouTube audio or MP4 video."""
-    if not video_id:
-        return b"", "", 0, ""
-    headers = {"User-Agent": "Mozilla/5.0"}
-    timeout = aiohttp.ClientTimeout(total=18)
-    for base in _INVIDIOUS_INSTANCES:
-        try:
-            api = f"{base}/api/v1/videos/{video_id}"
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(api, headers=headers) as resp:
-                    if resp.status != 200:
-                        continue
-                    data = await resp.json(content_type=None)
-                title = str(data.get("title") or "").strip()[:90]
-                dur = int(data.get("lengthSeconds") or 0)
-                thumbs = data.get("videoThumbnails") or []
-                thumb = str(thumbs[0].get("url") or "") if thumbs else ""
-                if want_video:
-                    streams = [
-                        s for s in (data.get("formatStreams") or [])
-                        if "mp4" in str(s.get("type") or "").lower() and s.get("url")
-                    ]
-                    if not streams:
-                        continue
-                    # Prefer fast lightweight 360p/480p progressive MP4 (no HD required)
-                    picked = sorted(
-                        streams,
-                        key=lambda s: int(str(s.get("resolution") or "0").rstrip("p") or 0),
-                    )
-                    best = next(
-                        (s for s in picked if 360 <= int(str(s.get("resolution") or "0").rstrip("p") or 0) <= 480),
-                        picked[0],
-                    )
-                    media_url = str(best.get("url") or "")
-                else:
-                    afs = [
-                        s for s in (data.get("adaptiveFormats") or [])
-                        if str(s.get("type") or "").lower().startswith("audio/") and s.get("url")
-                    ]
-                    if not afs:
-                        continue
-                    afs.sort(key=lambda s: int(s.get("bitrate") or 0), reverse=True)
-                    media_url = str(afs[0].get("url") or "")
-                if not media_url:
-                    continue
-                async with session.get(media_url, headers=headers) as mresp:
-                    if mresp.status != 200:
-                        continue
-                    raw = await mresp.read()
-                    if 8192 <= len(raw) <= 49 * 1024 * 1024:
-                        logger.info("invidious %s ok via %s size=%d", "vid" if want_video else "aud", base, len(raw))
-                        return raw, title, dur, thumb
-        except Exception as err:
-            logger.warning("invidious %s fail: %s", base, err)
-            continue
-    return b"", "", 0, ""
-
-
-async def _try_youtube_fast(target_or_query: str, is_url: bool) -> tuple[bytes, int, str, str]:
-    """Cobalt/RapidAPI first (if configured), then server cookies, Invidious & cookie-free fallbacks."""
-    if is_url:
-        c_raw, _cfn = await _fetch_cobalt_media(target_or_query, want_video=False)
-        if c_raw:
-            return c_raw, 0, ".mp3", ""
-        vid = _yt_id_from_url(target_or_query)
-        first_err = ""
-        if vid:
-            r_raw, r_dur, r_err = await _fetch_rapidapi_yt_audio(vid)
-            if r_raw:
-                return r_raw, r_dur, ".mp3", ""
-            if r_err and r_err != "no_key":
-                first_err = f"[rapidapi] {r_err}"
-    else:
-        first_err = ""
-    proxy = bool(_yt_proxy())
-    target = target_or_query if is_url else f"ytsearch1:{target_or_query}"
-
-    if is_url:
-        vid = _yt_id_from_url(target_or_query)
-        if vid:
-            raw, _t, dur, _th = await _fetch_invidious_media(vid, want_video=False)
-            if raw:
-                return raw, dur, ".mp3", ""
-
-    for label, ext_arg, t_s in (
-        ("yt_vr_nock", "youtube:player_client=android_vr", 15),
-        ("yt_def_nock", None, 15),
-    ):
-        raw, dur, ext, err = await _run_ytdlp_download(
-            target,
-            label=label,
-            use_cookies=False,
-            ext_arg=ext_arg,
-            use_proxy=proxy,
-            timeout_s=t_s,
-        )
-        if raw:
-            return raw, dur, ext, ""
-        if not first_err and err:
-            first_err = err
-    return b"", 0, "", first_err or "[yt] failed"
-
-
 async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[bytes, int, str, str]:
     """Fast native SoundCloud download; skips DRM-protected uploads and tries alternatives."""
     last_err = ""
@@ -952,7 +814,7 @@ def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboar
         [_mbtn(_short_btn_label(t.title), callback_data=f"mus:pick:{sid}:{i}")]
         for i, t in enumerate(tracks[:5])
     ]
-    rows.append([_mbtn("الغاء", callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close")])
+    rows.append([_mbtn("الغاء", callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close_red")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -987,7 +849,8 @@ async def on_harvest_titled_audio(message: Message) -> None:
     logger.info("Auto-cached titled audio: %s (%ss)", ckey[:60], dur)
 
 
-_YOUTUBE_URL_RE = re.compile(r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com/(?:watch\?[^\s]*v=[A-Za-z0-9_-]{11}|shorts/[A-Za-z0-9_-]{11})|youtu\.be/[A-Za-z0-9_-]{11})\S*", re.IGNORECASE)
+_YOUTUBE_URL_RE = re.compile(r"https?://(?:www\.|m\.|music\.)?(?:youtube\.com|youtu\.be)/\S+", re.IGNORECASE)
+_MULTI_VIDEO_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _video_meta_cache: dict[tuple[int, int], tuple[str, str, str, str]] = {}  # (chat_id, msg_id) -> (title, artist, cover_url, source_url)
 _VIDEO_META_MAX = 300
 
@@ -1028,150 +891,53 @@ async def _fetch_tiktok_video_tikwm(url: str) -> tuple[bytes, str, str, int, str
         return b"", "", "", 0, "", ""
 
 
-async def _resolve_youtube_oembed(url: str) -> tuple[str, str, str]:
-    """Fetch YouTube (title, author, thumbnail_url) via free public oEmbed (no cookies/bot check)."""
-    try:
-        api = f"https://www.youtube.com/oembed?url={urllib.parse.quote(url, safe='')}&format=json"
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as session:
-            async with session.get(api, headers={"User-Agent": "Mozilla/5.0"}) as resp:
-                if resp.status != 200:
-                    return "", "", ""
-                data = await resp.json(content_type=None)
-                return (
-                    str(data.get("title") or "").strip()[:100],
-                    str(data.get("author_name") or "").strip()[:60],
-                    str(data.get("thumbnail_url") or "").strip(),
-                )
-    except Exception as err:
-        logger.warning("youtube oembed failed: %s", err)
-        return "", "", ""
-
-
-def _download_yt_video_sync(url: str) -> tuple[bytes, str, int, str, str]:
-    """Download YouTube MP4 (<=720p, <=48MB) trying multiple clients & cookie modes."""
+def _download_other_video_sync(url: str) -> tuple[bytes, str, int, str]:
+    """Download public video from Instagram/Facebook/X/Pinterest/Vimeo/Dailymotion/Reddit/Twitch via yt-dlp (<=480p)."""
     import subprocess
-    proxy = _yt_proxy()
-    attempts: list[tuple[str, bool, str | None]] = [
-        ("vid_vr_nock", False, "youtube:player_client=android_vr"),
-        ("vid_def_nock", False, None),
-    ]
-
-    last_err = ""
-    for label, use_ck, ext_arg in attempts:
-        tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vid_"))
-        try:
-            out_tmpl = str(tmp_dir / "video.%(ext)s")
-            cmd = [
-                "yt-dlp",
-                "--no-playlist",
-                "--no-warnings",
-                "--geo-bypass",
-                "--force-ipv4",
-                "--no-check-certificates",
-                "--socket-timeout", "8",
-                "--retries", "1",
-                "--remote-components", "ejs:github",
-                "-f", "b[ext=mp4][height<=480]/b[ext=mp4][height<=360]/bv*[ext=mp4][height<=480]+ba[ext=m4a]/b[ext=mp4]/b",
-                "--merge-output-format", "mp4",
-                "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
-                "-o", out_tmpl,
-            ]
-            if ext_arg:
-                cmd.extend(["--extractor-args", ext_arg])
-            if proxy:
-                cmd.extend(["--proxy", proxy])
-            cmd.append(url)
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
-            mp4s = list(tmp_dir.glob("*.mp4")) or list(tmp_dir.glob("video.*"))
-            if mp4s:
-                raw = mp4s[0].read_bytes()
-                if len(raw) > 49 * 1024 * 1024:
-                    return b"", "", 0, "", "too_large"
-                if len(raw) >= 2048:
-                    title, dur, thumb = "YouTube Video", 0, ""
-                    for line in reversed((res.stdout or "").splitlines()):
-                        if "|||" in line:
-                            pts = line.split("|||")
-                            title = (pts[0] or "YouTube Video").strip()[:90]
-                            dur = int(float(pts[1])) if len(pts) > 1 and pts[1].replace(".", "", 1).isdigit() else 0
-                            thumb = (pts[2] if len(pts) > 2 else "").strip()
-                            break
-                    logger.info("yt video ok (%s) size=%d dur=%ds", label, len(raw), dur)
-                    return raw, title, dur, thumb, ""
-            err_lines = (res.stderr or "").strip().splitlines()
-            short_err = " | ".join(err_lines[-2:])[:180] if err_lines else f"rc={res.returncode}"
-            logger.warning("yt video fail [%s] %s", label, short_err)
-            last_err = short_err
-        except Exception as err:
-            logger.warning("yt video exc [%s] %s", label, err)
-            last_err = str(err)[:120]
-        finally:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-    return b"", "", 0, "", last_err
-
-
-async def _handle_youtube_audio_direct(message: Message, bot: Bot, url: str) -> None:
-    wait = await _safe_reply(message, f"{_ce('dots')} جاري تجهيز الصوت من الرابط...")
-    yt_title, yt_author, yt_thumb = await _resolve_youtube_oembed(url)
-    res = await _try_youtube_fast(url, is_url=True)
-    raw, dur, ext = res[0], res[1], res[2]
-    # Smart fallback when YouTube blocks cloud IP: search exact oEmbed title on SoundCloud / Audius / Bandcamp
-    if not raw and yt_title:
-        clean_q = re.sub(r"#\S+", "", yt_title).strip()[:90]
-        if clean_q:
-            raw, dur, ext, _err = await _try_soundcloud_fast("", clean_q)
-            if not raw:
-                raw, dur, ext, _err = await _try_audius_fast("", clean_q)
-            if not raw:
-                raw, dur, ext, _err = await _try_bandcamp_fast("", clean_q)
-    if not raw:
-        diag = ""
-        if message.from_user and message.from_user.id == _dev_id() and res[3]:
-            diag = f"\n<code>{_esc(res[3][:120])}</code>"
-        if wait:
-            try:
-                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من رابط يوتيوب حالياً.{diag}")
-            except TelegramAPIError:
-                pass
-        return
-    vid = _yt_id_from_url(url)
-    cover = yt_thumb or (f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg" if vid else "")
-    display_title = (yt_title or "YouTube Audio")[:90]
-    display_author = (yt_author or "SURAAKI Music")[:60]
-    bot_tag = await _get_bot_tag(bot)
-    thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
-    caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
-    kb = InlineKeyboardMarkup(inline_keyboard=[[
-        _mbtn("شاركها", switch_inline_query=f"يوت {display_title[:40]}", style="success", icon_key="tg_outline"),
-    ]])
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_mvid_"))
     try:
-        sent = await bot.send_audio(
-            chat_id=message.chat.id,
-            audio=BufferedInputFile(raw, filename=f"track{ext}"),
-            title=display_title,
-            performer=display_author,
-            duration=dur,
-            thumbnail=thumb,
-            caption=caption,
-            reply_markup=kb,
-            reply_to_message_id=message.message_id,
-            allow_sending_without_reply=True,
-        )
-        if sent and cover:
-            if len(_cover_cache) >= _COVER_CACHE_MAX:
-                _cover_cache.pop(next(iter(_cover_cache)), None)
-            _cover_cache[(message.chat.id, sent.message_id)] = (display_title, cover)
-        if wait:
-            try:
-                await wait.delete()
-            except TelegramAPIError:
-                pass
-    except TelegramAPIError:
-        if wait:
-            try:
-                await wait.edit_text(f"{_ce('close')} تعذّر إرسال الملف الصوتي.")
-            except TelegramAPIError:
-                pass
+        out_tmpl = str(tmp_dir / "video.%(ext)s")
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--geo-bypass",
+            "--force-ipv4",
+            "--no-check-certificates",
+            "--socket-timeout", "8",
+            "--retries", "1",
+            "-f", "b[ext=mp4][height<=480]/b[ext=mp4][height<=720]/b[ext=mp4]/b",
+            "--merge-output-format", "mp4",
+            "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
+            "-o", out_tmpl,
+            url,
+        ]
+        proxy = _yt_proxy()
+        if proxy:
+            cmd.extend(["--proxy", proxy])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
+        mp4s = list(tmp_dir.glob("*.mp4")) or list(tmp_dir.glob("video.*"))
+        if not mp4s:
+            err_lines = (res.stderr or "").strip().splitlines()
+            logger.warning("multi video fail: %s", " | ".join(err_lines[-2:])[:160] if err_lines else f"rc={res.returncode}")
+            return b"", "", 0, ""
+        raw = mp4s[0].read_bytes()
+        if len(raw) < 2048 or len(raw) > 49 * 1024 * 1024:
+            return b"", "", 0, ""
+        title, dur, thumb = "Video", 0, ""
+        for line in reversed((res.stdout or "").splitlines()):
+            if "|||" in line:
+                pts = line.split("|||")
+                title = (pts[0] or "Video").strip()[:90]
+                dur = int(float(pts[1])) if len(pts) > 1 and pts[1].replace(".", "", 1).isdigit() else 0
+                thumb = (pts[2] if len(pts) > 2 else "").strip()
+                break
+        return raw, title, dur, thumb
+    except Exception as err:
+        logger.warning("multi video exc: %s", err)
+        return b"", "", 0, ""
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @music_router.message(
@@ -1185,55 +951,44 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
     if len(parts) < 2 or not parts[1].strip():
         await _safe_reply(
             message,
-            f"{_ce('sparkle')} <b>اكتب فيديو + رابط تيك توك أو يوتيوب</b>\n"
+            f"{_ce('play')} <b>اكتب فيديو + رابط تيك توك أو إنستغرام أو فيسبوك أو X</b>\n"
             f"{_ce('bolt_blue')} مثال ↦ <code>فيديو https://vt.tiktok.com/...</code>",
         )
         return
     url = parts[1].strip()
+    if _YOUTUBE_URL_RE.search(url):
+        await _safe_reply(
+            message,
+            f"{_ce('warn')} روابط <b>يوتيوب</b> غير مدعومة حالياً.\n"
+            f"{_ce('bolt_blue')} ابعث رابط من <b>أي منصة أخرى</b> (تيك توك، إنستغرام، فيسبوك، X، Pinterest، Vimeo، Reddit...) ما عدا يوتيوب.",
+        )
+        return
     tt_m = _TIKTOK_URL_RE.search(url)
-    yt_m = _YOUTUBE_URL_RE.search(url)
-    if not tt_m and not yt_m:
-        await _safe_reply(message, f"{_ce('warn')} ابعث رابط <b>تيك توك</b> أو <b>يوتيوب</b> صحيح بعد كلمة <code>فيديو</code>.")
+    mv_m = _MULTI_VIDEO_URL_RE.search(url)
+    if not tt_m and not mv_m:
+        await _safe_reply(
+            message,
+            f"{_ce('warn')} ابعث رابط صالح من <b>أي منصة</b> (ما عدا يوتيوب) بعد كلمة <code>فيديو</code>.",
+        )
         return
 
-    wait = await _safe_reply(message, f"{_ce('dots')} جاري تجهيز الفيديو...")
+    wait = await _safe_reply(message, f"{_ce('loading')} جاري تجهيز الفيديو...")
     raw = b""
-    title, author, dur, cover, src_url = "", "", 0, "", (tt_m.group(0) if tt_m else yt_m.group(0))
+    title, author, dur, cover, src_url = "", "", 0, "", (tt_m.group(0) if tt_m else mv_m.group(0))
     if tt_m:
         raw, title, author, dur, cover, _music_u = await _fetch_tiktok_video_tikwm(src_url)
     else:
-        vid = _yt_id_from_url(src_url)
-        author = "YouTube"
-        yt_err = ""
         raw, _cfn = await _fetch_cobalt_media(src_url, want_video=True)
-        title, dur, cover = "YouTube Video", 0, ""
         if raw:
-            yt_t, yt_a, yt_th = await _resolve_youtube_oembed(src_url)
-            title = yt_t or title
-            author = yt_a or author
-            cover = yt_th or ""
+            title, author, dur, cover = "Video", "Media", 0, ""
         else:
-            raw, title, dur, cover = await _fetch_invidious_media(vid, want_video=True)
-            if not raw:
-                raw, title, dur, cover, yt_err = await asyncio.to_thread(_download_yt_video_sync, src_url)
-        if not cover and vid:
-            cover = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
-        if not raw:
-            if yt_err == "too_large":
-                msg_err = f"{_ce('close')} الفيديو أكبر من الحد المسموح (50MB)."
-            else:
-                msg_err = f"{_ce('close')} تعذّر تحميل فيديو يوتيوب حالياً."
-            if wait:
-                try:
-                    await wait.edit_text(msg_err)
-                except TelegramAPIError:
-                    pass
-            return
+            raw, title, dur, cover = await asyncio.to_thread(_download_other_video_sync, src_url)
+            author = "Media"
 
     if not raw:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الفيديو حالياً (قد يكون طويلاً أو أكبر من 50MB).")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر تحميل الفيديو حالياً (قد يكون طويلاً أو أكبر من 50MB).")
             except TelegramAPIError:
                 pass
         return
@@ -1241,7 +996,7 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
     bot_tag = await _get_bot_tag(bot)
     caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        _mbtn("شاركها", switch_inline_query=f"فيديو {src_url[:60]}", style="success", icon_key="tg_outline"),
+        _mbtn("شاركها", switch_inline_query=f"فيديو {src_url[:60]}", style="success", icon_key="share_green"),
     ]])
     try:
         sent = await bot.send_video(
@@ -1270,7 +1025,7 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
     except TelegramAPIError:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر إرسال الفيديو.")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر إرسال الفيديو.")
             except TelegramAPIError:
                 pass
 
@@ -1289,7 +1044,7 @@ async def on_extract_audio_reply(message: Message, bot: Bot) -> None:
     artist = meta[1] if meta else "SURAAKI Music"
     cover = meta[2] if meta else ""
     src_url = meta[3] if meta else ""
-    wait = await _safe_reply(message, f"{_ce('dots')} جاري استخراج الصوت من الفيديو...")
+    wait = await _safe_reply(message, f"{_ce('loading')} جاري استخراج الصوت من الفيديو...")
 
     audio_bytes = b""
     dur = int(reply.video.duration or 0)
@@ -1320,7 +1075,7 @@ async def on_extract_audio_reply(message: Message, bot: Bot) -> None:
     if not audio_bytes:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر استخراج الصوت من الفيديو.")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر استخراج الصوت من الفيديو.")
             except TelegramAPIError:
                 pass
         return
@@ -1329,7 +1084,7 @@ async def on_extract_audio_reply(message: Message, bot: Bot) -> None:
     thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
     caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="tg_outline"),
+        _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="share_green"),
     ]])
     try:
         sent = await bot.send_audio(
@@ -1356,7 +1111,7 @@ async def on_extract_audio_reply(message: Message, bot: Bot) -> None:
     except TelegramAPIError:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر إرسال الملف الصوتي.")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر إرسال الملف الصوتي.")
             except TelegramAPIError:
                 pass
 
@@ -1415,12 +1170,12 @@ async def _fetch_tiktok_audio_tikwm(url: str) -> tuple[bytes, str, str, int, str
 
 
 async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
-    wait = await _safe_reply(message, f"{_ce('dots')} جاري تجهيز الصوت من الرابط...")
+    wait = await _safe_reply(message, f"{_ce('loading')} جاري تجهيز الصوت من الرابط...")
     raw, title, author, dur, cover = await _fetch_tiktok_audio_tikwm(url)
     if not raw:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر تحميل الصوت من الرابط حالياً.")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر تحميل الصوت من الرابط حالياً.")
             except TelegramAPIError:
                 pass
         return
@@ -1428,7 +1183,7 @@ async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
     thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
     caption = f"= {bot_tag} - {_fmt_dur(dur)} {_ce('sparkle')}"
     kb = InlineKeyboardMarkup(inline_keyboard=[[
-        _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="tg_outline"),
+        _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="share_green"),
     ]])
     try:
         sent = await bot.send_audio(
@@ -1459,7 +1214,7 @@ async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
     except TelegramAPIError:
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close')} تعذّر إرسال الملف الصوتي.")
+                await wait.edit_text(f"{_ce('close_red')} تعذّر إرسال الملف الصوتي.")
             except TelegramAPIError:
                 pass
 
@@ -1476,7 +1231,7 @@ async def on_yout_trigger(message: Message) -> None:
     if len(parts) < 2 or not parts[1].strip():
         await _safe_reply(
             message,
-            f"{_ce('sparkle')} <b>اكتب يوت واسم الأغنية</b>\n"
+            f"{_ce('music_note')} <b>اكتب يوت واسم الأغنية</b>\n"
             f"{_ce('bolt_blue')} مثال ↦ <code>يوت على باب سيما</code>",
         )
         return
@@ -1487,10 +1242,13 @@ async def on_yout_trigger(message: Message) -> None:
     if tt_m and message.bot:
         await _handle_tiktok_direct(message, message.bot, tt_m.group(0))
         return
-    # Direct YouTube link support
-    yt_m = _YOUTUBE_URL_RE.search(query)
-    if yt_m and message.bot:
-        await _handle_youtube_audio_direct(message, message.bot, yt_m.group(0))
+    # YouTube permanently disabled per user request
+    if _YOUTUBE_URL_RE.search(query):
+        await _safe_reply(
+            message,
+            f"{_ce('warn')} روابط <b>يوتيوب</b> غير مدعومة حالياً.\n"
+            f"{_ce('bolt_blue')} ابعث <b>اسم الأغنية</b> أو رابط <b>تيك توك / سبوتيفاي</b>.",
+        )
         return
     # Direct Spotify track link support via public oEmbed -> resolves exact title + HD cover
     sp_art = ""
@@ -1498,7 +1256,7 @@ async def on_yout_trigger(message: Message) -> None:
     if sp_m:
         sp_title, sp_art = await _resolve_spotify_oembed(sp_m.group(0))
         if not sp_title:
-            await _safe_reply(message, f"{_ce('close')} تعذّر قراءة رابط سبوتيفاي حالياً — تأكد إنه رابط أغنية عام.")
+            await _safe_reply(message, f"{_ce('close_red')} تعذّر قراءة رابط سبوتيفاي حالياً — تأكد إنه رابط أغنية عام.")
             return
         query = sp_title[:120]
     query = query[:120]
@@ -1539,8 +1297,6 @@ async def on_yout_trigger(message: Message) -> None:
     if len(tracks) < 5:
         online = await _search_ytdlp("scsearch", query, "soundcloud", limit=8, use_cookies=False)
         if not online:
-            online = await _search_ytdlp("ytsearch", query, "youtube", limit=8, use_cookies=False)
-        if not online:
             online = await _search_audius(query, limit=8)
         if not online:
             online = await _search_bandcamp(query, limit=8)
@@ -1549,7 +1305,7 @@ async def on_yout_trigger(message: Message) -> None:
             if len(tracks) >= 5:
                 break
     if not tracks:
-        await _safe_reply(message, f"{_ce('close')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
         return
 
     tracks = tracks[:5]
@@ -1564,7 +1320,7 @@ async def on_yout_trigger(message: Message) -> None:
         request_msg_id=message.message_id,
     )
 
-    header = f"{_ce('sparkle')} نتائج البحث ↦ <b>{_esc(query)}</b>"
+    header = f"{_ce('music_note')} نتائج البحث ↦ <b>{_esc(query)}</b>"
     kb = _build_stacked_picker_kb(sid, tracks)
     await _safe_reply(message, header, reply_markup=kb)
 
@@ -1606,7 +1362,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
 
         try:
             await callback.message.edit_text(
-                f"{_ce('dots')} جاري تحميل <b>{_esc(_short_btn_label(track.title, 48))}</b>..."
+                f"{_ce('loading')} جاري تحميل <b>{_esc(_short_btn_label(track.title, 48))}</b>..."
             )
         except TelegramAPIError:
             pass
@@ -1625,7 +1381,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
                     "شاركها",
                     switch_inline_query=f"يوت {c_title}",
                     style="success",
-                    icon_key="tg_outline",
+                    icon_key="share_green",
                 ),
             ]])
             try:
@@ -1694,21 +1450,11 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             else:
                 au_err = au_res[3]
         else:
-            yt_task = asyncio.create_task(_try_youtube_fast(yt_target, is_url=yt_is_url))
-            sc_task = asyncio.create_task(_try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80]))
-
-            yt_res = await yt_task
-            if yt_res[0]:
-                audio_bytes, real_dur, ext, _ = yt_res
-                if not sc_task.done():
-                    sc_task.cancel()
+            sc_res = await _try_soundcloud_fast(sc_url, f"{track.title} {sess.query}"[:80])
+            if sc_res[0]:
+                audio_bytes, real_dur, ext, _ = sc_res
             else:
-                yt_err = yt_res[3]
-                sc_res = await sc_task
-                if sc_res[0]:
-                    audio_bytes, real_dur, ext, _ = sc_res
-                else:
-                    sc_err = sc_res[3]
+                sc_err = sc_res[3]
 
         if not audio_bytes and track.source != "audius":
             au_res = await _try_audius_fast("", f"{track.title} {sess.query}"[:80])
@@ -1729,7 +1475,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             dev_note = ""
             if callback.from_user.id == _dev_id() and combined_err:
                 dev_note = f"\n{_ce('doc')} <code>{_esc(combined_err[:240])}</code>"
-            err_text = f"{_ce('close')} تعذّر تحميل المقطع الكامل حالياً.{dev_note}"
+            err_text = f"{_ce('close_red')} تعذّر تحميل المقطع الكامل حالياً.{dev_note}"
             try:
                 await callback.message.edit_text(err_text)
             except TelegramAPIError:
@@ -1957,8 +1703,6 @@ async def on_cover_reply(message: Message) -> None:
     if not img_bytes and title and not is_orig_sound:
         q = q_full or q_title or title[:90]
         found = await _search_ytdlp("scsearch", q, "soundcloud", limit=1, use_cookies=False)
-        if not found:
-            found = await _search_ytdlp("ytsearch", q, "youtube", limit=1, use_cookies=False)
         if found and found[0].artwork_url:
             img_bytes = await _fetch_cover_bytes(found[0].artwork_url)
 
@@ -1967,10 +1711,10 @@ async def on_cover_reply(message: Message) -> None:
         img_bytes = await _fetch_cover_bytes(art_url)
 
     if not img_bytes:
-        await _safe_reply(message, f"{_ce('close')} ما لقيتش الغلاف الأصلي متاع الأغنية هذي.")
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش الغلاف الأصلي متاع الأغنية هذي.")
         return
 
-    caption = f"{_ce('sparkle')} غلاف <b>\u2068{_esc(title or 'الأغنية')}\u2069</b>"
+    caption = f"{_ce('disco')} غلاف <b>\u2068{_esc(title or 'الأغنية')}\u2069</b>"
     photo = BufferedInputFile(img_bytes, filename="original_cover.jpg")
     try:
         await message.reply_photo(photo=photo, caption=caption)
@@ -2054,18 +1798,18 @@ async def on_track_info_reply(message: Message) -> None:
     q_full = _clean_cover_query(title, artist) if title else ""
     q_title = _clean_cover_query(title, "") if title else ""
     if not q_full and not q_title:
-        await _safe_reply(message, f"{_ce('close')} ما لقيتش اسم أغنية في الملف هذا باش نبحث عليه.")
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش اسم أغنية في الملف هذا باش نبحث عليه.")
         return
 
     info = await _fetch_track_info(q_full or q_title)
     if not info and q_title and q_title != q_full:
         info = await _fetch_track_info(q_title)
     if not info:
-        await _safe_reply(message, f"{_ce('close')} ما لقيتش معلومات متاع <code>{_esc(q_title or title)}</code> حالياً.")
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش معلومات متاع <code>{_esc(q_title or title)}</code> حالياً.")
         return
 
     lines = [
-        f"{_ce('sparkle')} <b>معلومات الأغنية</b>",
+        f"{_ce('disco')} <b>معلومات الأغنية</b>",
         f"<blockquote>",
         f"{_ce('bolt_blue')} الأغنية ↦ <b>{_esc(info['title'])}</b>",
     ]
@@ -2083,7 +1827,7 @@ async def on_track_info_reply(message: Message) -> None:
     kb = None
     if info.get("link"):
         kb = InlineKeyboardMarkup(inline_keyboard=[[
-            _mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="tg_outline"),
+            _mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="share_green"),
         ]])
     caption = "\n".join(lines)
     cover_bytes = await _fetch_cover_bytes(info.get("cover") or "")
@@ -2107,25 +1851,23 @@ async def on_track_info_reply(message: Message) -> None:
 )
 async def on_music_help(message: Message) -> None:
     text = (
-        f"{_ce('sparkle')} <b>أوامر الميوزك للجميع</b>\n"
+        f"{_ce('music_note')} <b>أوامر الميوزك للجميع</b> {_ce('fire')}\n"
         f"<blockquote>"
-        f"{_ce('bolt_blue')} <code>يوت اسم الأغنية</code>\n"
+        f"{_ce('music_note')} <code>يوت اسم الأغنية</code>\n"
         f"بحث فوري مع قائمة اختيار بدون تكرار\n\n"
-        f"{_ce('bolt_blue')} <code>يوت رابط تيك توك</code>\n"
+        f"{_ce('link_gold')} <code>يوت رابط تيك توك</code>\n"
         f"تحميل الصوت مباشرة من تيك توك\n\n"
-        f"{_ce('bolt_blue')} <code>يوت رابط سبوتيفاي</code>\n"
+        f"{_ce('link_gold')} <code>يوت رابط سبوتيفاي</code>\n"
         f"أو <code>سبوتيفاي رابط</code> — يجيب الأغنية وغلافها\n\n"
-        f"{_ce('bolt_blue')} <code>يوت رابط يوتيوب</code>\n"
-        f"تحميل الصوت من رابط يوتيوب (أو بديله تلقائياً)\n\n"
-        f"{_ce('bolt_blue')} <code>فيديو رابط تيك توك / يوتيوب</code>\n"
-        f"تحميل الفيديو HD بدون علامة مائية\n\n"
-        f"{_ce('bolt_blue')} رد بـ <code>غلاف</code> على أي صوت أو فيديو\n"
+        f"{_ce('play')} <code>فيديو رابط</code>\n"
+        f"جميع المنصات (تيك توك، إنستغرام، فيسبوك، X، Reddit، Pinterest، Vimeo...) ما عدا يوتيوب\n\n"
+        f"{_ce('disco')} رد بـ <code>غلاف</code> على أي صوت أو فيديو\n"
         f"يرسل لك صورة الغلاف الأصلية بجودة عالية\n\n"
-        f"{_ce('bolt_blue')} رد بـ <code>تعريف</code> على أي صوت أو فيديو\n"
+        f"{_ce('verified_blue')} رد بـ <code>تعريف</code> على أي صوت أو فيديو\n"
         f"يعرض معلومات الأغنية كاملة (فنان، ألبوم، سنة، نوع)\n\n"
-        f"{_ce('bolt_blue')} رد بـ <code>صوت</code> على أي فيديو\n"
+        f"{_ce('download')} رد بـ <code>صوت</code> على أي فيديو\n"
         f"يستخرج الصوت MP3 من الفيديو مباشرة\n\n"
-        f"{_ce('bolt_blue')} أرسل أي ملف صوتي بعنوانه\n"
+        f"{_ce('check_green')} أرسل أي ملف صوتي بعنوانه\n"
         f"يُحفظ تلقائياً في الكاش للبحث السريع"
         f"</blockquote>"
     )
@@ -2136,16 +1878,12 @@ async def on_music_help(message: Message) -> None:
 async def cmd_ytcheck(message: Message) -> None:
     if not message.from_user or message.from_user.id != _dev_id():
         return
-    ra_ok = "set" if os.getenv("RAPIDAPI_KEY", "").strip() else "none"
     cb_ok = "set" if os.getenv("COBALT_API_URL", "").strip() else "none"
-    proxy = "set" if _yt_proxy() else "none"
     txt = (
-        f"{_ce('sparkle')} <b>حالة محرّك الصوت</b>\n"
-        f"{_ce('bolt_blue')} rapidapi: <code>{ra_ok}</code>\n"
-        f"{_ce('bolt_blue')} cobalt: <code>{cb_ok}</code>\n"
-        f"{_ce('bolt_blue')} yt-dlp: <code>{_HAS_YTDLP}</code>\n"
-        f"{_ce('bolt_blue')} ffmpeg: <code>{_HAS_FFMPEG}</code>\n"
-        f"{_ce('bolt_blue')} proxy: <code>{proxy}</code>\n"
-        f"{_ce('doc')} cache: <code>{_cache_count()} tracks</code>"
+        f"{_ce('crown')} <b>حالة محرّك الصوت والميديا</b> {_ce('fire')}\n"
+        f"{_ce('globe')} cobalt: <code>{cb_ok}</code>\n"
+        f"{_ce('gear')} yt-dlp: <code>{_HAS_YTDLP}</code>\n"
+        f"{_ce('gear')} ffmpeg: <code>{_HAS_FFMPEG}</code>\n"
+        f"{_ce('check_green')} cache: <code>{_cache_count()} tracks</code>"
     )
     await _safe_reply(message, txt)
