@@ -35,6 +35,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import traceback
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -468,8 +469,8 @@ async def start_vc_client() -> bool:
         logger.info("Voice chat assistant started (id=%s)", _assistant_id)
         return True
     except Exception as err:
-        _vc_init_error = f"{type(err).__name__}: {err}"
-        logger.warning("Voice chat assistant failed to start: %s", _vc_init_error)
+        _vc_init_error = _format_exc_short(err)
+        logger.warning("Voice chat assistant failed to start: %s", _vc_init_error, exc_info=True)
         _vc_ready = False
         return False
 
@@ -498,13 +499,41 @@ def _cleanup_track(track: VCTrack | None) -> None:
         shutil.rmtree(track.tmp_dir, ignore_errors=True)
 
 
+_AUDIO_EXTS = {".mp3", ".ogg", ".oga", ".m4a", ".wav", ".opus", ".flac", ".aac", ".webm"}
+
+
+def _format_exc_short(err: BaseException) -> str:
+    """Return concise exception type, message, and last 2 traceback frames for DEV diagnostics."""
+    base = f"{type(err).__name__}: {err}"
+    tb = traceback.extract_tb(err.__traceback__) if err.__traceback__ else []
+    if not tb:
+        return base[:280]
+    frames = [f"{Path(f.filename).name}:{f.lineno}({f.name})" for f in tb[-2:]]
+    return f"{base} @ {' -> '.join(frames)}"[:360]
+
+
+def _build_media_stream(file_path: Path, start_at: int = 0) -> Any:
+    kwargs: dict[str, Any] = {}
+    if start_at > 0:
+        kwargs["ffmpeg_parameters"] = f"-ss {start_at}"
+    if file_path.suffix.lower() in _AUDIO_EXTS:
+        flags = getattr(MediaStream, "Flags", None)
+        ignore_flag = getattr(flags, "IGNORE", None) if flags is not None else None
+        if ignore_flag is not None:
+            kwargs["video_flags"] = ignore_flag
+    try:
+        return MediaStream(str(file_path), **kwargs)
+    except TypeError:
+        kwargs.pop("video_flags", None)
+        return MediaStream(str(file_path), **kwargs)
+
+
 async def _play_stream(chat_id: int, track: VCTrack, start_at: int = 0) -> None:
+    if not track.file_path.exists() or track.file_path.stat().st_size <= 0:
+        raise FileNotFoundError(f"VC media file missing or empty: {track.file_path}")
     track.offset_sec = float(max(0, start_at))
     track.started_at = time.monotonic()
-    if start_at > 0:
-        stream = MediaStream(str(track.file_path), ffmpeg_parameters=f"-ss {start_at}")
-    else:
-        stream = MediaStream(str(track.file_path))
+    stream = _build_media_stream(track.file_path, start_at=start_at)
     await _tgcalls.play(chat_id, stream)
 
 
@@ -535,7 +564,7 @@ async def _play_next(chat_id: int, notify_end: bool = False) -> None:
             try:
                 await _play_stream(chat_id, nxt, start_at=0)
             except Exception as err:
-                logger.warning("vc play_next failed chat=%s: %s", chat_id, err)
+                logger.warning("vc play_next failed chat=%s: %s", chat_id, _format_exc_short(err), exc_info=True)
                 _cleanup_track(_current.pop(chat_id, None))
                 nxt = None
                 await _leave_call_safe(chat_id)
@@ -574,7 +603,7 @@ async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
             await _play_stream(chat_id, track, start_at=0)
             return 0
         except Exception as err:
-            logger.warning("vc play failed chat=%s: %s", chat_id, err)
+            logger.warning("vc play failed chat=%s: %s", chat_id, _format_exc_short(err), exc_info=True)
             _cleanup_track(_current.pop(chat_id, None))
             raise
 
@@ -1091,7 +1120,7 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
         pos = await _enqueue_and_play(message.chat.id, track)
     except Exception as err:
         low = str(err).lower()
-        dev_note = f"\n{_ce('doc')} <code>{_esc(f'{type(err).__name__}: {err}'[:220])}</code>" if message.from_user.id == _DEV_ID else ""
+        dev_note = f"\n{_ce('doc')} <code>{_esc(_format_exc_short(err))}</code>" if message.from_user.id == _DEV_ID else ""
         if "no active" in low or "groupcall" in low or "not found" in low:
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
