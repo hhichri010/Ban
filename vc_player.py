@@ -99,6 +99,9 @@ try:
     except RuntimeError:
         asyncio.set_event_loop(asyncio.new_event_loop())
     from pyrogram import Client as PyroClient
+    import pyrogram.errors as _pyro_err
+    if not hasattr(_pyro_err, "GroupcallForbidden"):
+        setattr(_pyro_err, "GroupcallForbidden", _pyro_err.RPCError)
     from pytgcalls import PyTgCalls
     from pytgcalls.types import MediaStream
 
