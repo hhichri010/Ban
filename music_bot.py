@@ -1,4 +1,4 @@
-"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v66.
+"""Hidden group-only ultra-fast SoundCloud + YouTube full-audio player for BanShield AI v67.
 
 Design:
   - Search uses SoundCloud first (fast, no cookies, skips <=35s Go+ previews), YouTube fallback
@@ -972,6 +972,76 @@ def _download_other_video_sync(url: str) -> tuple[bytes, str, int, str]:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+async def _download_other_video_async(url: str, timeout_s: int = 25) -> tuple[bytes, str, int, str, str]:
+    """Cancellable async yt-dlp video download (<=480p MP4). Kills subprocess immediately on timeout."""
+    if not _HAS_YTDLP:
+        return b"", "", 0, "", "yt-dlp missing"
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_mvid_"))
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        out_tmpl = str(tmp_dir / "video.%(ext)s")
+        cmd = [
+            "yt-dlp",
+            "--no-playlist",
+            "--no-warnings",
+            "--geo-bypass",
+            "--force-ipv4",
+            "--no-check-certificates",
+            "--socket-timeout", "8",
+            "--retries", "1",
+            "-f", "b[ext=mp4][height<=480]/b[ext=mp4][height<=720]/b[ext=mp4]/b",
+            "--merge-output-format", "mp4",
+            "--print", "after_move:%(title)s|||%(duration)s|||%(thumbnail)s",
+            "-o", out_tmpl,
+            url,
+        ]
+        proxy = _yt_proxy()
+        if proxy:
+            cmd.extend(["--proxy", proxy])
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+                await proc.wait()
+            except Exception:
+                pass
+            return b"", "", 0, "", f"yt-dlp timeout ({timeout_s}s)"
+        mp4s = list(tmp_dir.glob("*.mp4")) or list(tmp_dir.glob("video.*"))
+        if not mp4s:
+            err_lines = err_b.decode("utf-8", errors="ignore").strip().splitlines()
+            short_err = " | ".join(err_lines[-2:])[:150] if err_lines else f"rc={proc.returncode}"
+            return b"", "", 0, "", short_err
+        raw = mp4s[0].read_bytes()
+        if len(raw) < 2048:
+            return b"", "", 0, "", "file too small"
+        if len(raw) > 49 * 1024 * 1024:
+            return b"", "", 0, "", "file > 49MB"
+        title, dur, thumb = "Video", 0, ""
+        for line in reversed(out_b.decode("utf-8", errors="ignore").splitlines()):
+            if "|||" in line:
+                pts = line.split("|||")
+                title = (pts[0] or "Video").strip()[:90]
+                dur = int(float(pts[1])) if len(pts) > 1 and pts[1].replace(".", "", 1).isdigit() else 0
+                thumb = (pts[2] if len(pts) > 2 else "").strip()
+                break
+        return raw, title, dur, thumb, ""
+    except Exception as err:
+        if proc and proc.returncode is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return b"", "", 0, "", str(err)[:140]
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
     F.text.regexp(r"^\s*فيديو(?:\s+(.+))?\s*$"),
@@ -1007,40 +1077,50 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
     wait = await _safe_reply(message, f"{_ce('loading')} جاري تجهيز الفيديو...")
     raw = b""
     title, author, dur, cover = "", "", 0, ""
+    dbg_err = ""
     src_url = _clean_tiktok_url(tt_m.group(0)) if tt_m else mv_m.group(0)
     try:
         if tt_m:
-            raw, title, author, dur, cover, _music_u = await asyncio.wait_for(
-                _fetch_tiktok_video_tikwm(src_url), timeout=24,
-            )
-            if not raw:
-                raw, _cfn = await asyncio.wait_for(_fetch_cobalt_media(src_url, want_video=True), timeout=18)
-            if not raw:
-                yt_raw, yt_t, yt_d, yt_c = await asyncio.wait_for(
-                    asyncio.to_thread(_download_other_video_sync, src_url), timeout=28,
+            try:
+                raw, title, author, dur, cover, _music_u = await asyncio.wait_for(
+                    _fetch_tiktok_video_tikwm(src_url), timeout=16,
                 )
+            except asyncio.TimeoutError:
+                dbg_err = "tikwm timeout"
+            except Exception as terr:
+                dbg_err = f"tikwm: {str(terr)[:80]}"
+            if not raw:
+                yt_raw, yt_t, yt_d, yt_c, yt_e = await _download_other_video_async(src_url, timeout_s=22)
                 if yt_raw:
                     raw, title, dur, cover, author = yt_raw, yt_t or title, yt_d or dur, yt_c or cover, author or "TikTok"
+                elif yt_e:
+                    dbg_err = f"{dbg_err} | {yt_e}".strip(" |")
         else:
-            raw, _cfn = await asyncio.wait_for(_fetch_cobalt_media(src_url, want_video=True), timeout=20)
+            try:
+                raw, _cfn = await asyncio.wait_for(_fetch_cobalt_media(src_url, want_video=True), timeout=15)
+            except Exception:
+                raw = b""
             if raw:
                 title, author, dur, cover = "Video", "Media", 0, ""
             else:
-                raw, title, dur, cover = await asyncio.wait_for(
-                    asyncio.to_thread(_download_other_video_sync, src_url), timeout=35,
-                )
+                raw, title, dur, cover, yt_e = await _download_other_video_async(src_url, timeout_s=25)
                 author = "Media"
-    except asyncio.TimeoutError:
-        logger.warning("video trigger timed out for %s", src_url[:80])
+                if yt_e:
+                    dbg_err = yt_e
     except Exception as verr:
+        dbg_err = str(verr)[:120]
         logger.warning("video trigger error: %s", verr)
 
     if not raw:
+        dev_note = ""
+        if message.from_user and message.from_user.id == _dev_id() and dbg_err:
+            dev_note = f"\n{_ce('doc')} <code>{_esc(dbg_err[:220])}</code>"
+        err_msg = f"{_ce('close_red')} تعذّر تحميل الفيديو حالياً.{dev_note}"
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close_red')} تعذّر تحميل الفيديو حالياً (قد يكون طويلاً أو أكبر من 50MB).")
-            except TelegramAPIError:
-                pass
+                await wait.edit_text(err_msg)
+            except Exception:
+                await _safe_reply(message, err_msg)
         return
 
     bot_tag = await _get_bot_tag(bot)
@@ -1049,15 +1129,18 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
         _mbtn("شاركها", switch_inline_query=f"فيديو {src_url[:60]}", style="success", icon_key="share_green"),
     ]])
     try:
-        sent = await bot.send_video(
-            chat_id=message.chat.id,
-            video=BufferedInputFile(raw, filename="video.mp4"),
-            duration=dur or None,
-            supports_streaming=True,
-            caption=caption,
-            reply_markup=kb,
-            reply_to_message_id=message.message_id,
-            allow_sending_without_reply=True,
+        sent = await asyncio.wait_for(
+            bot.send_video(
+                chat_id=message.chat.id,
+                video=BufferedInputFile(raw, filename="video.mp4"),
+                duration=dur or None,
+                supports_streaming=True,
+                caption=caption,
+                reply_markup=kb,
+                reply_to_message_id=message.message_id,
+                allow_sending_without_reply=True,
+            ),
+            timeout=35,
         )
         if sent:
             if len(_cover_cache) >= _COVER_CACHE_MAX:
@@ -1072,10 +1155,12 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
                 await wait.delete()
             except TelegramAPIError:
                 pass
-    except TelegramAPIError:
+    except Exception as serr:
+        logger.warning('send_video failed: %s', serr)
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close_red')} تعذّر إرسال الفيديو.")
+                dev_n = f"\n{_ce('doc')} <code>{_esc(str(serr)[:180])}</code>" if (message.from_user and message.from_user.id == _dev_id()) else ""
+                await wait.edit_text(f"{_ce('close_red')} تعذّر إرسال الفيديو.{dev_n}")
             except TelegramAPIError:
                 pass
 
@@ -1229,14 +1314,40 @@ async def _fetch_tiktok_audio_tikwm(url: str) -> tuple[bytes, str, str, int, str
 
 
 async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
+    clean_url = _clean_tiktok_url(url)
     wait = await _safe_reply(message, f"{_ce('loading')} جاري تجهيز الصوت من الرابط...")
-    raw, title, author, dur, cover = await _fetch_tiktok_audio_tikwm(url)
+    raw, title, author, dur, cover = b"", "", "", 0, ""
+    dbg_err = ""
+    try:
+        raw, title, author, dur, cover = await asyncio.wait_for(_fetch_tiktok_audio_tikwm(clean_url), timeout=16)
+    except asyncio.TimeoutError:
+        dbg_err = "tikwm audio timeout"
+    except Exception as terr:
+        dbg_err = f"tikwm: {str(terr)[:80]}"
     if not raw:
+        try:
+            yt_raw, yt_dur, _yt_ext, yt_err = await asyncio.wait_for(
+                _run_ytdlp_download(clean_url, label="tt_aud", use_cookies=False, timeout_s=18),
+                timeout=22,
+            )
+            if yt_raw:
+                raw, dur = yt_raw, yt_dur or dur
+                title = title or "TikTok Audio"
+                author = author or "TikTok"
+            elif yt_err:
+                dbg_err = f"{dbg_err} | {yt_err}".strip(" |")
+        except Exception as yerr:
+            dbg_err = f"{dbg_err} | {str(yerr)[:80]}".strip(" |")
+    if not raw:
+        dev_note = ""
+        if message.from_user and message.from_user.id == _dev_id() and dbg_err:
+            dev_note = f"\n{_ce('doc')} <code>{_esc(dbg_err[:220])}</code>"
+        err_msg = f"{_ce('close_red')} تعذّر تحميل الصوت من الرابط حالياً.{dev_note}"
         if wait:
             try:
-                await wait.edit_text(f"{_ce('close_red')} تعذّر تحميل الصوت من الرابط حالياً.")
-            except TelegramAPIError:
-                pass
+                await wait.edit_text(err_msg)
+            except Exception:
+                await _safe_reply(message, err_msg)
         return
     bot_tag = await _get_bot_tag(bot)
     thumb = BufferedInputFile(_STATIC_COVER_BYTES, filename="cover.jpg") if _STATIC_COVER_BYTES else None
@@ -1245,17 +1356,20 @@ async def _handle_tiktok_direct(message: Message, bot: Bot, url: str) -> None:
         _mbtn("شاركها", switch_inline_query=f"يوت {title[:40]}", style="success", icon_key="share_green"),
     ]])
     try:
-        sent = await bot.send_audio(
-            chat_id=message.chat.id,
-            audio=BufferedInputFile(raw, filename="track.mp3"),
-            title=title,
-            performer=author,
-            duration=dur,
-            thumbnail=thumb,
-            caption=caption,
-            reply_markup=kb,
-            reply_to_message_id=message.message_id,
-            allow_sending_without_reply=True,
+        sent = await asyncio.wait_for(
+            bot.send_audio(
+                chat_id=message.chat.id,
+                audio=BufferedInputFile(raw, filename="track.mp3"),
+                title=title,
+                performer=author,
+                duration=dur,
+                thumbnail=thumb,
+                caption=caption,
+                reply_markup=kb,
+                reply_to_message_id=message.message_id,
+                allow_sending_without_reply=True,
+            ),
+            timeout=30,
         )
         if sent and sent.audio:
             ck = _norm_cache_key(title, author)
@@ -1445,17 +1559,6 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             ]])
             try:
                 audio_payload: Any = c_fid
-                if c_art == "harvested" and thumb is not None:
-                    # Re-upload harvested audio ONCE with our clean SURAAKI cover so Telegram shows the right thumbnail
-                    try:
-                        fi = await bot.get_file(c_fid)
-                        if fi.file_path:
-                            buf = await bot.download_file(fi.file_path)
-                            raw_b = buf.read() if buf else b""
-                            if raw_b:
-                                audio_payload = BufferedInputFile(raw_b, filename="track.mp3")
-                    except Exception:
-                        audio_payload = c_fid
                 sent_cached = await bot.send_audio(
                     chat_id=sess.chat_id,
                     audio=audio_payload,
