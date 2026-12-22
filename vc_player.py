@@ -1743,7 +1743,7 @@ _FORCE_SUB_WORDS = (
     "subscribe", "subscription", "join", "channel", "required", "verify",
 )
 _VERIFY_BTN_WORDS = ("تحقق", "تم", "اشتركت", "انضممت", "check", "verify", "done", "confirm", "تأكيد")
-_SKIP_TRACK_WORDS = ("المزيد", "more track", "more result", "التالي", "السابق", "next", "prev", "تطبيق", "بوتك", "شارك")
+_SKIP_TRACK_WORDS = ("المزيد", "more track", "more result", "التالي", "السابق", "next", "prev", "تطبيق", "بوتك", "شارك", "خاطئة", "wrong", "خطأ", "الفنان", "artist")
 
 
 def _extract_tg_join_targets(text: str, urls: list[str], ignore_user: str) -> list[str]:
@@ -2137,29 +2137,36 @@ async def bridge_recognize_chat_media(chat_id: int, message_id: int, timeout: fl
                             deadline = max(deadline, time.monotonic() + 14.0)
                             break
 
-                    # If bot returned inline track buttons ("• 2:29 • Ala bab EL Cima — Amir Eid"), parse the first one!
+                    # Ignore promo footers
+                    low_t = txt.lower()
+                    if any(sk in low_t for sk in ("نفس البوت", "أنشئ بوتك", "create your own")):
+                        continue
+
+                    # 1) Check caption/text FIRST (e.g. "BATE NO CHÃO – holdmxne" from photo recognition result!)
+                    if txt:
+                        first_line = txt.splitlines()[0].strip()
+                        first_line = re.sub(r"\s*[🎤🔎]+\s*", " ", first_line).strip()
+                        for sep in ("—", "–", " - "):
+                            if sep in first_line and len(first_line) <= 160 and "http" not in first_line.lower() and "shazam - music finder" not in first_line.lower():
+                                parts = [x.strip() for x in first_line.split(sep, 1)]
+                                if parts[0] and parts[1]:
+                                    return parts[0], parts[1], ""
+
+                    # 2) Otherwise if bot returned inline track buttons ("• 2:29 • Ala bab EL Cima — Amir Eid"), parse the first valid track button!
                     if kb:
                         picked = _pick_track_button(kb)
                         if picked is not None:
                             raw_lbl = picked[2]
                             cleaned = re.sub(r"^[•\s\d:]+", "", raw_lbl).strip()
-                            if "—" in cleaned:
-                                parts = [x.strip() for x in cleaned.split("—", 1)]
-                                return parts[0], parts[1], ""
+                            for sep in ("—", "–"):
+                                if sep in cleaned:
+                                    parts = [x.strip() for x in cleaned.split(sep, 1)]
+                                    return parts[0], parts[1], ""
                             if " - " in cleaned:
                                 parts = [x.strip() for x in cleaned.split(" - ", 1)]
                                 return parts[1], parts[0], ""
-                            if cleaned:
+                            if cleaned and not any(sw in cleaned.lower() for sw in _SKIP_TRACK_WORDS):
                                 return cleaned, "", ""
-
-                    # Ignore promo footers
-                    low_t = txt.lower()
-                    if any(sk in low_t for sk in ("نفس البوت", "أنشئ بوتك", "create your own")):
-                        continue
-                    if "—" in txt and len(txt) <= 160 and "http" not in low_t:
-                        parts = [x.strip() for x in txt.splitlines()[0].split("—", 1)]
-                        if parts[0]:
-                            return parts[0], parts[1] if len(parts) > 1 else "", ""
 
             return "", "", "timeout"
         except Exception as err:
