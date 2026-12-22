@@ -28,6 +28,8 @@ Design & Behavior:
 from __future__ import annotations
 
 import asyncio
+import urllib.parse
+import aiohttp
 import html
 import logging
 import os
@@ -354,10 +356,12 @@ class VCTrack:
     duration_sec: int
     file_path: Path
     requester: str
-    tmp_dir: Path
+    tmp_dir: Path | None
     request_msg_id: int = 0
     started_at: float = 0.0
     offset_sec: float = 0.0
+    stream_url: str = ""
+    is_live: bool = False
 
 
 _pyro_app: Any = None
@@ -495,7 +499,7 @@ async def stop_vc_client() -> None:
 
 
 def _cleanup_track(track: VCTrack | None) -> None:
-    if track:
+    if track and track.tmp_dir is not None:
         shutil.rmtree(track.tmp_dir, ignore_errors=True)
 
 
@@ -512,28 +516,35 @@ def _format_exc_short(err: BaseException) -> str:
     return f"{base} @ {' -> '.join(frames)}"[:360]
 
 
-def _build_media_stream(file_path: Path, start_at: int = 0) -> Any:
+def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = False) -> Any:
     kwargs: dict[str, Any] = {}
-    if start_at > 0:
+    if is_live:
+        kwargs["ffmpeg_parameters"] = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+    elif start_at > 0:
         kwargs["ffmpeg_parameters"] = f"-ss {start_at}"
-    if file_path.suffix.lower() in _AUDIO_EXTS:
-        flags = getattr(MediaStream, "Flags", None)
-        ignore_flag = getattr(flags, "IGNORE", None) if flags is not None else None
-        if ignore_flag is not None:
-            kwargs["video_flags"] = ignore_flag
+    flags = getattr(MediaStream, "Flags", None)
+    ignore_flag = getattr(flags, "IGNORE", None) if flags is not None else None
+    if ignore_flag is not None and (is_live or Path(str(target)).suffix.lower() in _AUDIO_EXTS):
+        kwargs["video_flags"] = ignore_flag
     try:
-        return MediaStream(str(file_path), **kwargs)
+        return MediaStream(str(target), **kwargs)
     except TypeError:
         kwargs.pop("video_flags", None)
-        return MediaStream(str(file_path), **kwargs)
+        return MediaStream(str(target), **kwargs)
 
 
 async def _play_stream(chat_id: int, track: VCTrack, start_at: int = 0) -> None:
+    if track.is_live and track.stream_url:
+        track.offset_sec = 0.0
+        track.started_at = time.monotonic()
+        stream = _build_media_stream(track.stream_url, start_at=0, is_live=True)
+        await _tgcalls.play(chat_id, stream)
+        return
     if not track.file_path.exists() or track.file_path.stat().st_size <= 0:
         raise FileNotFoundError(f"VC media file missing or empty: {track.file_path}")
     track.offset_sec = float(max(0, start_at))
     track.started_at = time.monotonic()
-    stream = _build_media_stream(track.file_path, start_at=start_at)
+    stream = _build_media_stream(track.file_path, start_at=start_at, is_live=False)
     await _tgcalls.play(chat_id, stream)
 
 
@@ -590,8 +601,28 @@ async def _play_next(chat_id: int, notify_end: bool = False) -> None:
             pass
 
 
+_last_vc_play_error: str = ""
+
+
+def _progress_bar(elapsed: int, total: int, width: int = 10) -> str:
+    if total <= 0:
+        return "▬" * width
+    ratio = max(0.0, min(1.0, elapsed / total))
+    filled = int(round(ratio * width))
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def _pkg_version(name: str) -> str:
+    try:
+        from importlib.metadata import version
+        return version(name)
+    except Exception:
+        return "n/a"
+
+
 async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
-    """Returns 0 if playing immediately, or queue position (>=1)."""
+    """Returns 0 if playing immediately, or queue position (>=1). Retries once on transient connect errors."""
+    global _last_vc_play_error
     async with _lock:
         if chat_id in _current:
             _queues.setdefault(chat_id, deque()).append(track)
@@ -599,13 +630,29 @@ async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
         _current[chat_id] = track
         _paused[chat_id] = False
         _muted[chat_id] = False
-        try:
-            await _play_stream(chat_id, track, start_at=0)
-            return 0
-        except Exception as err:
-            logger.warning("vc play failed chat=%s: %s", chat_id, _format_exc_short(err), exc_info=True)
-            _cleanup_track(_current.pop(chat_id, None))
-            raise
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                await _play_stream(chat_id, track, start_at=0)
+                _last_vc_play_error = ""
+                return 0
+            except Exception as err:
+                last_err = err
+                err_name = type(err).__name__
+                err_short = _format_exc_short(err)
+                _last_vc_play_error = err_short
+                is_transient = err_name in {"TelegramServerError", "TimeoutError", "OSError"} or "connect_call" in err_short.lower()
+                if attempt == 0 and is_transient:
+                    logger.warning("vc play transient error (retrying once) chat=%s: %s", chat_id, err_short)
+                    await _leave_call_safe(chat_id)
+                    await asyncio.sleep(0.6)
+                    continue
+                logger.warning("vc play failed chat=%s: %s", chat_id, err_short, exc_info=True)
+                break
+        _cleanup_track(_current.pop(chat_id, None))
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("VC play failed unexpectedly")
 
 
 async def _lift_assistant_restrictions(bot: Bot, chat_id: int) -> None:
@@ -835,7 +882,7 @@ def _now_playing_text(track: VCTrack, pos: int = 0) -> str:
             f"<blockquote>"
             f"{_ce('star_gold')} <b>قائمة الانتظار :</b> #{pos}\n"
             f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
-            f"{_ce('clock')} <b>المدة :</b> <code>{_fmt_dur(track.duration_sec)}</code>\n"
+            f"{_ce('clock')} <b>المدة :</b> <code>{'بث مباشر LIVE' if track.is_live else _fmt_dur(track.duration_sec)}</code>\n"
             f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
             f"</blockquote>"
         )
@@ -844,7 +891,7 @@ def _now_playing_text(track: VCTrack, pos: int = 0) -> str:
         f"<code>{_DIV}</code>\n"
         f"<blockquote>"
         f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
-        f"{_ce('clock')} <b>المدة :</b> <code>{_fmt_dur(track.duration_sec)}</code>\n"
+        f"{_ce('clock')} <b>المدة :</b> <code>{'بث مباشر LIVE' if track.is_live else _fmt_dur(track.duration_sec)}</code>\n"
         f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
         f"</blockquote>"
     )
@@ -1121,10 +1168,20 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
     except Exception as err:
         low = str(err).lower()
         dev_note = f"\n{_ce('doc')} <code>{_esc(_format_exc_short(err))}</code>" if message.from_user.id == _DEV_ID else ""
+        err_short_low = _format_exc_short(err).lower()
         if "no active" in low or "groupcall" in low or "not found" in low:
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
                 f"لم يتم العثور على مكالمة نشطة — يرجى بدء المكالمة أولاً.{dev_note}"
+            )
+        elif "telegramservererror" in err_short_low and "connect_call" in err_short_low:
+            dev_hint = (
+                f"\n{_ce('bolt_blue')} <b>التشخيص :</b> اتصال MTProto نجح، لكن ربط الصوت WebRTC/UDP فشل (قد تكون الاستضافة تمنع UDP أو ضغط مؤقت من تلغرام)."
+                if message.from_user.id == _DEV_ID else ""
+            )
+            await status.edit_text(
+                f"{_ce('warn')} <b>{_BRAND}</b>\n"
+                f"تعذّر ربط بثّ الصوت في المكالمة بعد محاولتين.{dev_hint}{dev_note}"
             )
         else:
             await status.edit_text(
@@ -1196,6 +1253,76 @@ async def on_vc_text_control(message: Message, bot: Bot) -> None:
         await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
 
 
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:شغال\s+ال[اآ]ن|الحالي)\s*$"),
+)
+async def on_vc_now_playing(message: Message) -> None:
+    cid = message.chat.id
+    cur = _current.get(cid)
+    if not cur:
+        await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
+        return
+    el = _vc_elapsed(cid)
+    bar = _progress_bar(el, cur.duration_sec)
+    state = "موقوف مؤقتاً" if _paused.get(cid) else ("مكتوم" if _muted.get(cid) else "يشتغل الآن")
+    await message.reply(
+        f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+        f"<code>{_DIV}</code>\n"
+        f"<blockquote>"
+        f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(cur.title[:70])}\n"
+        f"{_ce('clock')} <code>{_fmt_dur(el)}</code> {bar} <code>{_fmt_dur(cur.duration_sec)}</code>\n"
+        f"{_ce('shield')} <b>الحالة :</b> {state}\n"
+        f"{_ce('user')} <b>بطلب :</b> {_esc(cur.requester)}"
+        f"</blockquote>",
+        reply_markup=_vc_controls_kb(cid),
+    )
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:تفريغ\s+الانتظار|مسح\s+الانتظار)\s*$"),
+)
+async def on_vc_clear_queue(message: Message) -> None:
+    cid = message.chat.id
+    cleared = 0
+    async with _lock:
+        q = _queues.get(cid)
+        if q:
+            while q:
+                _cleanup_track(q.popleft())
+                cleared += 1
+    if cleared:
+        await message.reply(f"{_ce('check_blue')} تم تفريغ <code>{cleared}</code> مقطع من قائمة الانتظار.")
+    else:
+        await message.reply(f"{_ce('warn')} قائمة الانتظار فارغة أصلاً.")
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:مستوى|صوت\s+المكالمة)\s+(\d{1,3})\s*$"),
+)
+async def on_vc_volume(message: Message) -> None:
+    if not message.text or not _vc_ready:
+        return
+    cid = message.chat.id
+    if cid not in _current:
+        await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
+        return
+    vol = max(1, min(200, int(message.text.strip().split()[-1])))
+    fn = getattr(_tgcalls, "change_volume_call", None) or getattr(_tgcalls, "change_volume", None)
+    if fn is None:
+        await message.reply(f"{_ce('warn')} التحكم في مستوى الصوت غير مدعوم في نسخة المكتبة الحالية.")
+        return
+    try:
+        await fn(cid, vol)
+        await message.reply(f"{_ce('check_blue')} تم ضبط صوت المكالمة على <code>{vol}%</code>.", reply_markup=_vc_controls_kb(cid))
+    except Exception as err:
+        logger.warning("vc volume failed: %s", err)
+        await message.reply(f"{_ce('warn')} تعذّر تعديل مستوى الصوت حالياً.")
+
+
 # ──────────────────── Inline Control Callbacks ────────────────────
 
 @vc_router.callback_query(F.data.startswith("vc:"))
@@ -1261,6 +1388,9 @@ async def on_vc_callback(callback: CallbackQuery, bot: Bot) -> None:
             if not cur:
                 await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
                 return
+            if cur.is_live:
+                await callback.answer("هذا بث مباشر — ما يتقدّمش.", show_alert=True)
+                return
             now_pos = _vc_elapsed(cid)
             new_pos = max(0, now_pos - 15) if action == "seekb" else min(cur.duration_sec or (now_pos + 15), now_pos + 15)
             await _play_stream(cid, cur, start_at=new_pos)
@@ -1304,6 +1434,206 @@ async def on_vc_callback(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("ما فمّاش تشغيل حالياً.", show_alert=True)
 
 
+
+# ──────────────────── Dev-Only Live Radio Broadcast (بث) ────────────────────
+
+_LIVE_RADIO_PRESETS: dict[str, tuple[str, str]] = {
+    "قران": ("إذاعة القرآن الكريم", "https://backup.qurango.net/radio/tarateel"),
+    "قرآن": ("إذاعة القرآن الكريم", "https://backup.qurango.net/radio/tarateel"),
+    "القرآن": ("إذاعة القرآن الكريم", "https://backup.qurango.net/radio/tarateel"),
+    "القران": ("إذاعة القرآن الكريم", "https://backup.qurango.net/radio/tarateel"),
+    "السعودية": ("إذاعة القرآن الكريم (السعودية)", "https://stream.radiojar.com/0tpy1h0kxtzuv"),
+    "مكة": ("إذاعة القرآن الكريم (مكة)", "https://stream.radiojar.com/0tpy1h0kxtzuv"),
+    "مصر": ("إذاعة القرآن الكريم (مصر)", "https://stream.radiojar.com/8s5u5tpdtwzuv"),
+    "تونس": ("Tunisia Radio", "search:country:Tunisia"),
+    "المغرب": ("Morocco Radio", "search:country:Morocco"),
+    "الجزائر": ("Algeria Radio", "search:country:Algeria"),
+    "الامارات": ("UAE Radio", "search:country:United Arab Emirates"),
+    "الإمارات": ("UAE Radio", "search:country:United Arab Emirates"),
+    "دبي": ("Dubai Radio", "search:name:dubai"),
+}
+
+
+async def _resolve_live_radio(query: str) -> tuple[str, str, str]:
+    """Return (station_name, country_or_source, stream_url) for a live radio query or direct URL."""
+    q = (query or "").strip()
+    if not q:
+        return "", "", ""
+    if q.startswith(("http://", "https://")):
+        return q.split("/")[-1][:45] or "بث مباشر", "Direct Stream", q
+
+    q_norm = q.lower()
+    preset = _LIVE_RADIO_PRESETS.get(q) or _LIVE_RADIO_PRESETS.get(q_norm)
+    search_mode = "name"
+    search_val = q
+    if preset:
+        pname, target = preset
+        if target.startswith(("http://", "https://")):
+            return pname, "بث مباشر", target
+        if target.startswith("search:country:"):
+            search_mode = "country"
+            search_val = target.split(":", 2)[2]
+        elif target.startswith("search:name:"):
+            search_mode = "name"
+            search_val = target.split(":", 2)[2]
+
+    headers = {"User-Agent": "BanShieldAI/v76 (https://t.me/suraakibot)"}
+    params = {"limit": "8", "hidebroken": "true", "order": "votes", "reverse": "true"}
+    if search_mode == "country":
+        api_url = f"https://de1.api.radio-browser.info/json/stations/bycountry/{urllib.parse.quote(search_val, safe='')}"
+    else:
+        api_url = f"https://de1.api.radio-browser.info/json/stations/byname/{urllib.parse.quote(search_val, safe='')}"
+
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.get(api_url, params=params, headers=headers) as resp:
+                if resp.status != 200:
+                    return "", "", ""
+                items = await resp.json(content_type=None)
+        if not isinstance(items, list):
+            return "", "", ""
+        for st in items:
+            s_url = str(st.get("url_resolved") or st.get("url") or "").strip()
+            if s_url.startswith(("http://", "https://")):
+                name = str(st.get("name") or q).strip()[:70]
+                country = str(st.get("country") or "Live Radio").strip()[:40]
+                return name, country, s_url
+    except Exception as err:
+        logger.warning("live radio resolve failed q=%s: %s", q, err)
+    return "", "", ""
+
+
+def _live_radio_menu_kb(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _vbtn("قرآن (تراتيل)", f"vcr:قران:{chat_id}", style="success"),
+                _vbtn("قرآن (مكة)", f"vcr:مكة:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("قرآن (مصر)", f"vcr:مصر:{chat_id}", style="primary"),
+                _vbtn("راديو تونس", f"vcr:تونس:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("راديو المغرب", f"vcr:المغرب:{chat_id}", style="primary"),
+                _vbtn("راديو الجزائر", f"vcr:الجزائر:{chat_id}", style="primary"),
+            ],
+            [
+                _vbtn("‹ إغلاق ›", f"vc:close:{chat_id}", style="danger"),
+            ],
+        ]
+    )
+
+
+async def _start_live_radio_in_vc(bot: Bot, chat_id: int, query: str, requester: str, req_msg_id: int, status_msg: Message | None = None) -> tuple[bool, str, VCTrack | None]:
+    if not _vc_ready:
+        return False, "ميزة المكالمة غير مفعّلة حالياً.", None
+    joined, reason = await _ensure_assistant_in_chat(bot, chat_id)
+    if not joined:
+        return False, f"ما قدرتش نضيف الحساب المساعد: {reason}", None
+    st_name, st_country, st_url = await _resolve_live_radio(query)
+    if not st_url:
+        return False, "ما لقيتش بث مباشر بهذا الاسم — جرّب: <code>بث قران</code> أو <code>بث تونس</code> أو رابط بث مباشر.", None
+
+    track = VCTrack(
+        title=st_name,
+        artist=st_country,
+        duration_sec=0,
+        file_path=Path(""),
+        requester=requester,
+        tmp_dir=None,
+        request_msg_id=req_msg_id,
+        stream_url=st_url,
+        is_live=True,
+    )
+
+    async with _lock:
+        old = _current.pop(chat_id, None)
+        _cleanup_track(old)
+        _current[chat_id] = track
+        _paused[chat_id] = False
+        _muted[chat_id] = False
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                await _play_stream(chat_id, track, start_at=0)
+                last_err = None
+                break
+            except Exception as err:
+                last_err = err
+                if attempt == 0:
+                    await _leave_call_safe(chat_id)
+                    await asyncio.sleep(0.6)
+                    continue
+                break
+        if last_err is not None:
+            _current.pop(chat_id, None)
+            return False, f"تعذّر تشغيل البث المباشر: <code>{_esc(_format_exc_short(last_err))}</code>", None
+
+    return True, "", track
+
+
+@vc_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*بث(?:\s+(.+))?\s*$"),
+)
+async def on_vc_live_radio(message: Message, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    if not message.from_user or message.from_user.id != _DEV_ID or not message.text:
+        return
+    parts = message.text.strip().split(maxsplit=1)
+    query = parts[1].strip() if len(parts) > 1 else ""
+    if not query:
+        caption = (
+            f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
+            f"<code>{_DIV}</code>\n"
+            f"<blockquote>"
+            f"{_ce('bolt_blue')} <b>البث المباشر (خاص بالمطوّر)</b>\n"
+            f"{_ce('check_blue')} اكتب <code>بث</code> + اسم الإذاعة أو رابط مباشر\n"
+            f"{_ce('star_gold')} مثال : <code>بث قران</code> | <code>بث تونس</code> | <code>بث مكة</code>"
+            f"</blockquote>"
+        )
+        await _reply_banner(message, caption, _live_radio_menu_kb(message.chat.id), filename="suraaki_live_radio.jpg")
+        return
+
+    status = await message.reply(f"{_ce('loading')} <b>{_BRAND}</b>\n{_ce('wave_green')} جارٍ ربط البث المباشر...")
+    ok, err_msg, track = await _start_live_radio_in_vc(bot, message.chat.id, query, message.from_user.full_name, message.message_id, status)
+    if not ok or track is None:
+        await status.edit_text(f"{_ce('warn')} {err_msg}")
+        return
+    try:
+        await status.delete()
+    except TelegramAPIError:
+        pass
+    await _send_vc_card(bot, message.chat.id, track, pos=0)
+
+
+@vc_router.callback_query(F.data.startswith("vcr:"))
+async def on_vc_live_radio_cb(callback: CallbackQuery, bot: Bot) -> None:
+    global _bot_ref
+    _bot_ref = bot
+    if not callback.from_user or callback.from_user.id != _DEV_ID:
+        await callback.answer("هذا الأمر مخصّص للمطوّر فقط.", show_alert=True)
+        return
+    if not callback.data or not callback.message:
+        await callback.answer()
+        return
+    parts = callback.data.split(":", 2)
+    q = parts[1] if len(parts) > 1 else "قران"
+    cid = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else callback.message.chat.id
+    await callback.answer("جارٍ تشغيل البث المباشر...")
+    ok, err_msg, track = await _start_live_radio_in_vc(bot, cid, q, callback.from_user.full_name, callback.message.message_id)
+    if not ok or track is None:
+        await bot.send_message(cid, f"{_ce('warn')} {err_msg}")
+        return
+    try:
+        await callback.message.delete()
+    except TelegramAPIError:
+        pass
+    await _send_vc_card(bot, cid, track, pos=0)
+
+
 # ──────────────────── Dev-Only Private VC Setup ────────────────────
 
 @vc_router.message(F.chat.type == ChatType.PRIVATE, Command("vcstatus"))
@@ -1312,16 +1642,30 @@ async def on_vc_status_dev(message: Message) -> None:
         return
     api_id_s, api_hash, session_str = _load_vc_creds()
     fmt_note = "Telethon (خاطئة)" if _looks_like_telethon(session_str) else ("Pyrogram v2" if session_str else "غير مضافة")
-    err_line = f"\n{_ce('warn')} <b>الخطأ :</b> <code>{_esc(_vc_init_error[:260])}</code>" if _vc_init_error else ""
+    ffmpeg_ok = shutil.which("ffmpeg") is not None
+    ptg_ver = _pkg_version("py-tgcalls")
+    ntg_ver = _pkg_version("ntgcalls")
+    pf_ver = _pkg_version("pyrofork")
+    if pf_ver == "n/a":
+        pf_ver = f"pyrogram {_pkg_version('pyrogram')}"
+    else:
+        pf_ver = f"pyrofork {pf_ver}"
+    err_parts = []
+    if _vc_init_error:
+        err_parts.append(f"<b>خطأ التشغيل :</b> <code>{_esc(_vc_init_error[:240])}</code>")
+    if _last_vc_play_error:
+        err_parts.append(f"<b>آخر خطأ بثّ :</b> <code>{_esc(_last_vc_play_error[:260])}</code>")
+    err_line = ("\n" + "\n".join(f"{_ce('warn')} {p}" for p in err_parts)) if err_parts else ""
     await message.reply(
         f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
         f"<code>{_DIV}</code>\n"
         f"<blockquote>"
-        f"{_ce('bolt_blue')} <b>المكتبات :</b> <code>{'ON' if _HAS_PYTGCALLS else 'OFF'}</code>\n"
-        f"{_ce('bolt_blue')} <b>API_ID :</b> <code>{'OK' if api_id_s.isdigit() else 'MISSING'}</code>\n"
-        f"{_ce('bolt_blue')} <b>API_HASH :</b> <code>{'OK' if api_hash else 'MISSING'}</code>\n"
+        f"{_ce('bolt_blue')} <b>المكتبات :</b> <code>{'ON' if _HAS_PYTGCALLS else 'OFF'}</code> ({_esc(pf_ver)} | py-tgcalls {_esc(ptg_ver)} | ntgcalls {_esc(ntg_ver)})\n"
+        f"{_ce('bolt_blue')} <b>FFmpeg :</b> <code>{'OK' if ffmpeg_ok else 'MISSING'}</code>\n"
+        f"{_ce('bolt_blue')} <b>API_ID / HASH :</b> <code>{'OK' if api_id_s.isdigit() else 'MISSING'} / {'OK' if api_hash else 'MISSING'}</code>\n"
         f"{_ce('bolt_blue')} <b>STRING_SESSION :</b> <code>{fmt_note}</code>\n"
-        f"{_ce('shield')} <b>الحالة :</b> <code>{'READY (id=' + str(_assistant_id) + ')' if _vc_ready else 'NOT READY'}</code>"
+        f"{_ce('shield')} <b>الحالة :</b> <code>{'READY (id=' + str(_assistant_id) + ')' if _vc_ready else 'NOT READY'}</code>\n"
+        f"{_ce('clock')} <b>مكالمات نشطة :</b> <code>{len(_current)}</code>"
         f"</blockquote>{err_line}"
     )
 
