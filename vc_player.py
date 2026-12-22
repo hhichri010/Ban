@@ -2061,3 +2061,112 @@ async def on_bridge_test_dev(message: Message) -> None:
     else:
         txt = f"{_ce('warn')} فشل الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>:" + "\n" + f"<code>{_esc(err)}</code>"
         await st.edit_text(txt)
+
+
+async def bridge_recognize_chat_media(chat_id: int, message_id: int, timeout: float = 20.0) -> tuple[str, str, str]:
+    """Copy an audio/voice/video message from chat to SHAZAM_BRIDGE_BOT (0 download) and extract (title, artist, err).
+    Automatically joins force-sub channels if asked and deletes temp messages in bridge chat.
+    """
+    if not _vc_ready or _pyro_app is None:
+        return "", "", "assistant_not_ready"
+    target = _BRIDGE_BOT.lstrip("@")
+    async with _bridge_lock:
+        to_delete: list[int] = []
+        try:
+            sent = await _pyro_app.copy_message(
+                chat_id=target,
+                from_chat_id=int(chat_id),
+                message_id=int(message_id),
+            )
+            base_id = int(getattr(sent, "id", 0) or 0)
+            if base_id:
+                to_delete.append(base_id)
+            force_sub_retried = False
+            deadline = time.monotonic() + max(8.0, float(timeout))
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1.2)
+                msgs: list[Any] = []
+                async for m in _pyro_app.get_chat_history(target, limit=8):
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid <= base_id:
+                        continue
+                    frm = getattr(m, "from_user", None)
+                    if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
+                        continue
+                    msgs.append(m)
+                msgs.reverse()
+
+                for m in msgs:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid and mid not in to_delete:
+                        to_delete.append(mid)
+
+                    aud = getattr(m, "audio", None)
+                    if aud:
+                        t = str(getattr(aud, "title", "") or "").strip()
+                        p = str(getattr(aud, "performer", "") or "").strip()
+                        if t:
+                            return t, p, ""
+
+                    txt = (getattr(m, "text", None) or getattr(m, "caption", None) or "").strip()
+                    rm = getattr(m, "reply_markup", None)
+                    kb = getattr(rm, "inline_keyboard", None) if rm else None
+
+                    # Force-sub auto-join if prompted
+                    btn_urls: list[str] = []
+                    verify_btn: tuple[int, int, Any] | None = None
+                    if kb:
+                        for r_idx, row in enumerate(kb):
+                            for c_idx, btn in enumerate(row or []):
+                                u = getattr(btn, "url", None)
+                                if u:
+                                    btn_urls.append(str(u))
+                                cb = getattr(btn, "callback_data", None)
+                                btxt = (getattr(btn, "text", None) or "").strip().lower()
+                                if cb and verify_btn is None and any(w in btxt for w in _VERIFY_BTN_WORDS):
+                                    verify_btn = (r_idx, c_idx, cb)
+
+                    is_fs = bool(btn_urls) or any(w in txt.lower() for w in _FORCE_SUB_WORDS)
+                    if is_fs and not force_sub_retried:
+                        join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
+                        if join_tgts:
+                            await _bridge_auto_join_channels(join_tgts)
+                            force_sub_retried = True
+                            if verify_btn is not None:
+                                await _bridge_click_cb(target, m, verify_btn[0], verify_btn[1], verify_btn[2])
+                            deadline = max(deadline, time.monotonic() + 14.0)
+                            break
+
+                    # If bot returned inline track buttons ("• 2:29 • Ala bab EL Cima — Amir Eid"), parse the first one!
+                    if kb:
+                        picked = _pick_track_button(kb)
+                        if picked is not None:
+                            raw_lbl = picked[2]
+                            cleaned = re.sub(r"^[•\s\d:]+", "", raw_lbl).strip()
+                            if "—" in cleaned:
+                                parts = [x.strip() for x in cleaned.split("—", 1)]
+                                return parts[0], parts[1], ""
+                            if " - " in cleaned:
+                                parts = [x.strip() for x in cleaned.split(" - ", 1)]
+                                return parts[1], parts[0], ""
+                            if cleaned:
+                                return cleaned, "", ""
+
+                    # Ignore promo footers
+                    low_t = txt.lower()
+                    if any(sk in low_t for sk in ("نفس البوت", "أنشئ بوتك", "create your own")):
+                        continue
+                    if "—" in txt and len(txt) <= 160 and "http" not in low_t:
+                        parts = [x.strip() for x in txt.splitlines()[0].split("—", 1)]
+                        if parts[0]:
+                            return parts[0], parts[1] if len(parts) > 1 else "", ""
+
+            return "", "", "timeout"
+        except Exception as err:
+            return "", "", f"{type(err).__name__}: {str(err)[:80]}"
+        finally:
+            if to_delete:
+                try:
+                    await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass

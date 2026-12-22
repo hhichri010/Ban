@@ -523,6 +523,43 @@ _HAS_YTDLP = shutil.which("yt-dlp") is not None
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
 _HAS_FFPROBE = shutil.which("ffprobe") is not None
 _HAS_NODE = shutil.which("node") is not None
+def _mlang(message: Message | None = None, chat_id: int | None = None, user_id: int | None = None) -> str:
+    """Return 'ar' | 'en' | 'pt' for the current group (or user in DM)."""
+    cid = chat_id if chat_id is not None else (message.chat.id if message and message.chat else None)
+    uid = user_id if user_id is not None else (message.from_user.id if message and message.from_user else None)
+    try:
+        from spam_title_bot import get_chat_lang
+        val = get_chat_lang(cid, uid)
+        if val in ("ar", "en", "pt"):
+            return val
+    except Exception:
+        pass
+    return "ar"
+
+
+def _ti_labels(lang: str) -> dict[str, str]:
+    if lang == "en":
+        return {
+            "hdr": "Track Info", "title": "Title", "artist": "Artist", "album": "Album",
+            "genre": "Genre", "release": "Release", "duration": "Duration",
+            "listen": "Listen on", "lyrics": "Lyrics", "not_found": "No track info found for",
+            "share": "Share", "identifying": "Identifying song from audio...",
+        }
+    if lang == "pt":
+        return {
+            "hdr": "Informações da Música", "title": "Música", "artist": "Artista", "album": "Álbum",
+            "genre": "Gênero", "release": "Lançamento", "duration": "Duração",
+            "listen": "Ouvir em", "lyrics": "Letra", "not_found": "Nenhuma info encontrada para",
+            "share": "Compartilhar", "identifying": "Identificando música pelo áudio...",
+        }
+    return {
+        "hdr": "معلومات الأغنية", "title": "الأغنية", "artist": "الفنان", "album": "الألبوم",
+        "genre": "النوع", "release": "الإصدار", "duration": "المدة",
+        "listen": "استمع على", "lyrics": "كلمات الأغنية", "not_found": "ما لقيتش معلومات متاع",
+        "share": "شاركها", "identifying": "جارٍ التعرّف على الأغنية من الصوت...",
+    }
+
+
 def _fmt_dur(seconds: int) -> str:
     s = max(0, int(seconds))
     h, rem = divmod(s, 3600)
@@ -1062,11 +1099,42 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
         return
     url = parts[1].strip()
     if _YOUTUBE_URL_RE.search(url):
-        await _safe_reply(
-            message,
-            f"{_ce('warn')} روابط <b>يوتيوب</b> غير مدعومة حالياً.\n"
-            f"{_ce('bolt_blue')} ابعث رابط من <b>أي منصة أخرى</b> (تيك توك، إنستغرام، فيسبوك، X، Pinterest، Vimeo، Reddit...) ما عدا يوتيوب.",
-        )
+        st_yt = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب الصوت من رابط يوتيوب عبر شازام (بدون كوكيز)...")
+        try:
+            me = await bot.get_me()
+            bot_u = me.username or "suraakibot"
+            from vc_player import bridge_fetch_file_id
+            fid, dur, title, perf, err = await bridge_fetch_file_id(url, bot_u, timeout=26.0)
+            if fid:
+                try:
+                    await st_yt.delete()
+                except TelegramAPIError:
+                    pass
+                cap = f"= @{bot_u} - {_fmt_dur(dur)} {_ce('sparkle')}"
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    _mbtn(_ti_labels(_mlang(message))["share"], switch_inline_query=f"يوت {title or 'music'}", style="success", icon_key="share_green"),
+                ]])
+                await bot.send_audio(
+                    chat_id=message.chat.id,
+                    audio=fid,
+                    title=title or None,
+                    performer=perf or None,
+                    duration=dur or None,
+                    caption=cap,
+                    reply_markup=kb,
+                    reply_to_message_id=message.message_id,
+                    allow_sending_without_reply=True,
+                )
+                return
+            await st_yt.edit_text(
+                f"{_ce('warn')} تعذّر سحب الصوت من رابط يوتيوب حالياً.\n"
+                f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code> أو رابط من منصة أخرى (TikTok / IG / X)."
+            )
+        except Exception:
+            try:
+                await st_yt.edit_text(f"{_ce('warn')} تعذّر سحب الصوت من رابط يوتيوب حالياً.")
+            except TelegramAPIError:
+                pass
         return
     tt_m = _TIKTOK_URL_RE.search(url)
     mv_m = _MULTI_VIDEO_URL_RE.search(url)
@@ -1745,7 +1813,7 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         caption = f"= {bot_tag} - {_fmt_dur(duration_sec)} {_ce('sparkle')}"
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             _mbtn(
-                "شاركها",
+                _ti_labels(_mlang(chat_id=sess.chat_id, user_id=callback.from_user.id))["share"],
                 switch_inline_query=f"يوت {track.title}",
                 style="success",
                 icon_key="share_green",
@@ -2052,38 +2120,40 @@ async def _fetch_track_info(query: str) -> dict[str, str]:
 
 
 async def _reply_track_info_card(message: Message, q_full: str, q_title: str) -> None:
+    lang = _mlang(message)
+    L = _ti_labels(lang)
     info = await _fetch_track_info(q_full or q_title)
     if not info and q_title and q_title != q_full:
         info = await _fetch_track_info(q_title)
     if not info:
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش معلومات متاع <code>{_esc(q_title or q_full)}</code> حالياً.")
+        await _safe_reply(message, f"{_ce('close_red')} {L['not_found']} <code>{_esc(q_title or q_full)}</code>.")
         return
 
     lines = [
-        f"{_ce('disco')} <b>معلومات الأغنية</b>",
-        f"<blockquote>",
-        f"{_ce('bolt_blue')} الأغنية ↦ <b>{_esc(info['title'])}</b>",
+        f"{_ce('disco')} <b>{L['hdr']}</b>",
+        "<blockquote>",
+        f"{_ce('bolt_blue')} {L['title']} ↦ <b>{_esc(info['title'])}</b>",
     ]
     if info.get("artist"):
-        lines.append(f"{_ce('bolt_blue')} الفنان ↦ <b>{_esc(info['artist'])}</b>")
+        lines.append(f"{_ce('bolt_blue')} {L['artist']} ↦ <b>{_esc(info['artist'])}</b>")
     if info.get("album"):
-        lines.append(f"{_ce('bolt_blue')} الألبوم ↦ {_esc(info['album'])}")
+        lines.append(f"{_ce('bolt_blue')} {L['album']} ↦ {_esc(info['album'])}")
     if info.get("genre"):
-        lines.append(f"{_ce('bolt_blue')} النوع ↦ {_esc(info['genre'])}")
+        lines.append(f"{_ce('bolt_blue')} {L['genre']} ↦ {_esc(info['genre'])}")
     if info.get("release"):
-        lines.append(f"{_ce('bolt_blue')} الإصدار ↦ <code>{_esc(info['release'])}</code>")
+        lines.append(f"{_ce('bolt_blue')} {L['release']} ↦ <code>{_esc(info['release'])}</code>")
     if info.get("duration"):
-        lines.append(f"{_ce('bolt_blue')} المدة ↦ <code>{_esc(info['duration'])}</code>")
+        lines.append(f"{_ce('bolt_blue')} {L['duration']} ↦ <code>{_esc(info['duration'])}</code>")
     lines.append("</blockquote>")
 
     kb_rows: list[list[InlineKeyboardButton]] = []
     if info.get("link"):
-        kb_rows.append([_mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="play")])
+        kb_rows.append([_mbtn(f"{L['listen']} {info.get('source') or 'Link'}", url=info["link"], style="success", icon_key="play")])
     lid = f"{message.chat.id}_{message.message_id}"
     if len(_lyrics_btn_cache) >= _LYRICS_CACHE_MAX:
         _lyrics_btn_cache.pop(next(iter(_lyrics_btn_cache)), None)
     _lyrics_btn_cache[lid] = f"{info.get('artist', '')} {info.get('title', '')}".strip() or q_title or q_full
-    kb_rows.append([_mbtn("كلمات الأغنية", callback_data=f"mlyr:{lid}", icon_key="music_note")])
+    kb_rows.append([_mbtn(L["lyrics"], callback_data=f"mlyr:{lid}", icon_key="music_note")])
     kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
     caption = "\n".join(lines)
@@ -2299,31 +2369,33 @@ async def _shazam_identify_media(bot: Bot, reply: Message) -> tuple[dict[str, st
 
 
 async def _send_track_info_payload(message: Message, info: dict[str, str], fallback_query: str = "") -> None:
+    lang = _mlang(message)
+    L = _ti_labels(lang)
     lines = [
-        f"{_ce('disco')} <b>معلومات الأغنية</b>",
+        f"{_ce('disco')} <b>{L['hdr']}</b>",
         "<blockquote>",
-        f"{_ce('bolt_blue')} الأغنية ↦ <b>{_esc(info['title'])}</b>",
+        f"{_ce('bolt_blue')} {L['title']} ↦ <b>{_esc(info['title'])}</b>",
     ]
     if info.get("artist"):
-        lines.append(f"{_ce('bolt_blue')} الفنان ↦ <b>{_esc(info['artist'])}</b>")
+        lines.append(f"{_ce('bolt_blue')} {L['artist']} ↦ <b>{_esc(info['artist'])}</b>")
     if info.get("album"):
-        lines.append(f"{_ce('bolt_blue')} الألبوم ↦ {_esc(info['album'])}")
+        lines.append(f"{_ce('bolt_blue')} {L['album']} ↦ {_esc(info['album'])}")
     if info.get("genre"):
-        lines.append(f"{_ce('bolt_blue')} النوع ↦ {_esc(info['genre'])}")
+        lines.append(f"{_ce('bolt_blue')} {L['genre']} ↦ {_esc(info['genre'])}")
     if info.get("release"):
-        lines.append(f"{_ce('bolt_blue')} الإصدار ↦ <code>{_esc(info['release'])}</code>")
+        lines.append(f"{_ce('bolt_blue')} {L['release']} ↦ <code>{_esc(info['release'])}</code>")
     if info.get("duration"):
-        lines.append(f"{_ce('bolt_blue')} المدة ↦ <code>{_esc(info['duration'])}</code>")
+        lines.append(f"{_ce('bolt_blue')} {L['duration']} ↦ <code>{_esc(info['duration'])}</code>")
     lines.append("</blockquote>")
 
     kb_rows: list[list[InlineKeyboardButton]] = []
     if info.get("link"):
-        kb_rows.append([_mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="play")])
+        kb_rows.append([_mbtn(f"{L['listen']} {info.get('source') or 'Link'}", url=info["link"], style="success", icon_key="play")])
     lid = f"{message.chat.id}_{message.message_id}"
     if len(_lyrics_btn_cache) >= _LYRICS_CACHE_MAX:
         _lyrics_btn_cache.pop(next(iter(_lyrics_btn_cache)), None)
     _lyrics_btn_cache[lid] = f"{info.get('artist', '')} {info.get('title', '')}".strip() or fallback_query
-    kb_rows.append([_mbtn("كلمات الأغنية", callback_data=f"mlyr:{lid}", icon_key="music_note")])
+    kb_rows.append([_mbtn(L["lyrics"], callback_data=f"mlyr:{lid}", icon_key="music_note")])
     kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
     caption = "\n".join(lines)
@@ -2352,7 +2424,7 @@ async def on_track_info_reply(message: Message, bot: Bot) -> None:
     if not reply or not (reply.audio or reply.voice or reply.video or reply.video_note):
         return
 
-    status = await _safe_reply(message, f"{_ce('loading')} جارٍ التعرّف على الأغنية من الصوت...")
+    status = await _safe_reply(message, f"{_ce('loading')} {_ti_labels(_mlang(message))['identifying']}")
     shz_info, shz_state = await _shazam_identify_media(bot, reply)
     if shz_info:
         try:
@@ -2362,7 +2434,24 @@ async def on_track_info_reply(message: Message, bot: Bot) -> None:
         await _send_track_info_payload(message, shz_info)
         return
 
-    # Fallback to title search ONLY when the file has a real non-generic title (never "original sound"!)
+    # Fallback #1: Ask @VoiceShazamBot via assistant userbot directly from the replied audio (0 download, no failure!)
+    try:
+        from vc_player import bridge_recognize_chat_media
+        bt, bp, _berr = await bridge_recognize_chat_media(reply.chat.id, reply.message_id, timeout=20.0)
+        if bt:
+            q_full = _clean_cover_query(bt, bp)
+            q_title = _clean_cover_query(bt, "")
+            if q_full or q_title:
+                try:
+                    await status.delete()
+                except TelegramAPIError:
+                    pass
+                await _reply_track_info_card(message, q_full, q_title)
+                return
+    except Exception as _bre:
+        logger.debug("bridge_recognize_chat_media fallback failed: %s", _bre)
+
+    # Fallback #2 to title search ONLY when the file has a real non-generic title (never "original sound"!)
     cached = _cover_cache.get((message.chat.id, reply.message_id))
     default_t = (reply.audio.title if reply.audio else (reply.video.file_name if reply.video else "")) or ""
     title = (cached[0] if cached else "") or default_t.strip()

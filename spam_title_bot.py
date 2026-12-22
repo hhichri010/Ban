@@ -2416,6 +2416,26 @@ async def cmd_music_help(message: Message) -> None:
     await safe_answer(message, build_music_commands_text(lang))
 
 
+@router.message(Command("id"))
+@router.message(F.text.regexp(r"^(ايدي|آيدي|id)$"))
+async def cmd_id_card(message: Message) -> None:
+    u = message.from_user
+    if not u:
+        return
+    lang = get_chat_lang(message.chat.id, u.id)
+    rep = message.reply_to_message.from_user if (message.reply_to_message and message.reply_to_message.from_user) else None
+    lines = [
+        f"{ce('owner')} <b>ID Card</b>" if lang == "en" else (f"{ce('owner')} <b>Cartão ID</b>" if lang == "pt" else f"{ce('owner')} <b>بطاقة المعرّف (ID)</b>"),
+        f"{ce('dot_lime')} User ID: <code>{u.id}</code>",
+        f"{ce('globe')} Lang: <code>{lang.upper()}</code>",
+    ]
+    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        lines.insert(2, f"{ce('admin')} Chat ID: <code>{message.chat.id}</code>")
+    if rep:
+        lines.append(f"{ce('user_ok')} Reply ID: <code>{rep.id}</code> ({safe_name(rep.full_name)})")
+    await safe_answer(message, "\n".join(lines))
+
+
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^(اوامر|أوامر|اوامر الميوزك|أوامر الميوزك|ميوزك)$"))
 async def cmd_music_help_ar(message: Message) -> None:
     uid = message.from_user.id if message.from_user else None
@@ -3054,7 +3074,7 @@ async def main() -> None:
     reporter = asyncio.create_task(daily_report_loop(bot))
     sync_task = asyncio.create_task(cloud_sync_loop(bot, DB_PATH))
 
-    logger.info("Starting %s v88 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
+    logger.info("Starting %s v90 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
