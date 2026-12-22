@@ -35,6 +35,7 @@ import io
 import logging
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -1733,6 +1734,7 @@ async def on_vc_restart_dev(message: Message) -> None:
 _BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VoiceShazamBot").strip() or "@VoiceShazamBot"
 _bridge_lock = asyncio.Lock()
 _bridge_joined: set[str] = set()
+_bridge_waiters: dict[str, asyncio.Future[tuple[str, int, str, str]]] = {}
 
 _FORCE_SUB_WORDS = (
     "اشترك", "اشتراك", "انضم", "قناة", "قنوات", "عضوية", "تحقق",
@@ -1833,7 +1835,6 @@ def _pick_track_button(kb: Any) -> tuple[int, int, str, Any] | None:
                 continue
             if any(w in low for w in _VERIFY_BTN_WORDS) and len(btxt) <= 24:
                 continue
-            # Prefer buttons matching @VoiceShazamBot track style (duration "• 2:29 •" or em-dash "—")
             if "•" in btxt or "—" in btxt or re.search(r"\d{1,2}:\d{2}", btxt):
                 return (r_idx, c_idx, btxt, cb)
             if fallback is None:
@@ -1856,20 +1857,50 @@ async def _bridge_click_cb(target: str, msg_obj: Any, row_idx: int, col_idx: int
             return False
 
 
-async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, int, str, str]:
-    """Ask SHAZAM_BRIDGE_BOT via the assistant userbot (in-memory BytesIO, zero disk storage).
-    Automatically joins force-sub channels if requested and clicks the first track button.
-    Returns (audio_bytes, duration_sec, ext, err_msg).
+@vc_router.message(F.chat.type == ChatType.PRIVATE, F.audio, F.caption.startswith("#BRG_"))
+async def on_bridge_relay_audio(message: Message) -> None:
+    """Receive server-copied audio from the assistant account, grab its file_id, and delete instantly."""
+    if not message.from_user or message.from_user.id != _assistant_id:
+        return
+    cap = (message.caption or "").strip()
+    tok = cap.removeprefix("#BRG_").strip().split()[0] if cap.startswith("#BRG_") else ""
+    aud = message.audio
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    fut = _bridge_waiters.get(tok)
+    if fut and not fut.done() and aud and aud.file_id:
+        fut.set_result((
+            str(aud.file_id),
+            int(aud.duration or 0),
+            str(aud.title or ""),
+            str(aud.performer or ""),
+        ))
+
+
+async def bridge_fetch_file_id(query: str, bot_username: str, timeout: float = 25.0) -> tuple[str, int, str, str, str]:
+    """Fetch audio via SHAZAM_BRIDGE_BOT using server-side copy_message to our bot (0 download, 0 disk).
+    Automatically joins force-sub channels and deletes temporary messages in both chats.
+    Returns (file_id, duration_sec, title, performer, err_msg).
     """
     q = (query or "").strip()[:100]
+    bot_user = (bot_username or "").strip().lstrip("@")
     if not q:
-        return b"", 0, ".mp3", "empty_query"
+        return "", 0, "", "", "empty_query"
+    if not bot_user:
+        return "", 0, "", "", "missing_bot_username"
     if not _vc_ready or _pyro_app is None:
-        return b"", 0, ".mp3", "assistant_not_ready"
+        return "", 0, "", "", "assistant_not_ready"
 
     target = _BRIDGE_BOT.lstrip("@")
     async with _bridge_lock:
         to_delete: list[int] = []
+        relay_msg_id = 0
+        tok = secrets.token_hex(4)
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[tuple[str, int, str, str]] = loop.create_future()
+        _bridge_waiters[tok] = fut
         try:
             sent = await _pyro_app.send_message(target, q)
             base_id = int(getattr(sent, "id", 0) or 0)
@@ -1882,7 +1913,7 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
             last_text = ""
 
             while time.monotonic() < deadline:
-                await asyncio.sleep(1.2)
+                await asyncio.sleep(1.0)
                 msgs: list[Any] = []
                 async for m in _pyro_app.get_chat_history(target, limit=8):
                     mid = int(getattr(m, "id", 0) or 0)
@@ -1892,7 +1923,6 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
                     if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
                         continue
                     msgs.append(m)
-                # Process oldest->newest so the track list / force-sub prompt is handled before promo footer
                 msgs.reverse()
 
                 for m in msgs:
@@ -1912,7 +1942,6 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
                     rm = getattr(m, "reply_markup", None)
                     kb = getattr(rm, "inline_keyboard", None) if rm else None
 
-                    # Detect force-sub prompt (URL buttons or subscription text)
                     btn_urls: list[str] = []
                     verify_btn: tuple[int, int, Any] | None = None
                     if kb:
@@ -1944,7 +1973,6 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
                             deadline = max(deadline, time.monotonic() + 18.0)
                             break
 
-                    # Pick first matching track button (skipping "المزيد من المسارات", promos, etc.)
                     if kb and not clicked:
                         picked = _pick_track_button(kb)
                         if picked is not None:
@@ -1959,43 +1987,38 @@ async def bridge_fetch_audio(query: str, timeout: float = 25.0) -> tuple[bytes, 
                     break
 
             if audio_msg is None:
-                return b"", 0, ".mp3", f"no_audio ({last_text[:60]})" if last_text else "timeout"
+                return "", 0, "", "", f"no_audio ({last_text[:60]})" if last_text else "timeout"
 
-            aud_obj = getattr(audio_msg, "audio", None) or getattr(audio_msg, "document", None)
-            dur = int(getattr(aud_obj, "duration", 0) or 0)
+            # Server-side copy directly to our bot (zero download / zero disk / instant!)
             try:
-                mem = await asyncio.wait_for(_pyro_app.download_media(audio_msg, in_memory=True), timeout=65)
-                raw = mem.getvalue() if hasattr(mem, "getvalue") else (bytes(mem) if mem else b"")
+                copied = await _pyro_app.copy_message(
+                    chat_id=bot_user,
+                    from_chat_id=target,
+                    message_id=int(audio_msg.id),
+                    caption=f"#BRG_{tok}",
+                )
+                relay_msg_id = int(getattr(copied, "id", 0) or 0)
+            except Exception as copy_err:
+                return "", 0, "", "", f"relay_copy_failed: {type(copy_err).__name__}: {str(copy_err)[:80]}"
+
+            try:
+                fid, dur, title, perf = await asyncio.wait_for(fut, timeout=10.0)
+                return fid, dur, title, perf, ""
             except asyncio.TimeoutError:
-                return b"", 0, ".mp3", "download_timeout (65s)"
-            except TypeError:
-                tmp_path = None
-                try:
-                    import tempfile
-                    fd, tmp_path = tempfile.mkstemp(prefix="suraaki_b_", suffix=".mp3")
-                    os.close(fd)
-                    dl_path = await asyncio.wait_for(_pyro_app.download_media(audio_msg, file_name=tmp_path), timeout=65)
-                    final_p = dl_path if isinstance(dl_path, str) and os.path.exists(dl_path) else tmp_path
-                    with open(final_p, "rb") as f:
-                        raw = f.read()
-                except asyncio.TimeoutError:
-                    return b"", 0, ".mp3", "download_timeout (65s)"
-                finally:
-                    if tmp_path and os.path.exists(tmp_path):
-                        try:
-                            os.unlink(tmp_path)
-                        except OSError:
-                            pass
-            if not raw or len(raw) < 2048:
-                return b"", 0, ".mp3", "empty_download"
-            return raw, dur, ".mp3", ""
+                return "", 0, "", "", "relay_wait_timeout (10s)"
         except Exception as err:
-            logger.warning("bridge_fetch_audio failed bot=%s q=%s: %s", target, q[:40], err)
-            return b"", 0, ".mp3", f"{type(err).__name__}: {str(err)[:80]}"
+            logger.warning("bridge_fetch_file_id failed bot=%s q=%s: %s", target, q[:40], err)
+            return "", 0, "", "", f"{type(err).__name__}: {str(err)[:80]}"
         finally:
+            _bridge_waiters.pop(tok, None)
             if to_delete:
                 try:
                     await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
+            if relay_msg_id:
+                try:
+                    await _pyro_app.delete_messages(bot_user, relay_msg_id)
                 except Exception:
                     pass
 
@@ -2006,13 +2029,25 @@ async def on_bridge_test_dev(message: Message) -> None:
         return
     parts = (message.text or "").split(maxsplit=1)
     q = parts[1].strip() if len(parts) > 1 else "علي باب سيما"
-    st = await message.reply(f"{_ce('loading')} جارٍ اختبار الجسر <code>{_esc(_BRIDGE_BOT)}</code> لـ <code>{_esc(q)}</code>...")
+    me = await message.bot.get_me()
+    bot_user = me.username or ""
+    st = await message.reply(f"{_ce('loading')} جارٍ اختبار الجسر السريع <code>{_esc(_BRIDGE_BOT)}</code> لـ <code>{_esc(q)}</code>...")
     t0 = time.monotonic()
-    raw, dur, _ext, err = await bridge_fetch_audio(q, timeout=28.0)
+    fid, dur, title, perf, err = await bridge_fetch_file_id(q, bot_user, timeout=25.0)
     el = time.monotonic() - t0
-    if raw:
-        txt = f"{_ce('check_blue')} نجح الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>!" + "\n" + f"الحجم: <code>{len(raw)//1024} KB</code> | المدة: <code>{_fmt_dur(dur)}</code> | الزمن: <code>{el:.1f}s</code>"
+    if fid:
+        txt = (
+            f"{_ce('check_blue')} نجح الجسر السريع (نسخ من السيرفر مباشرة)!"
+            + "\n"
+            + f"الأغنية: <code>{_esc((perf + ' - ' if perf else '') + (title or q))}</code>"
+            + "\n"
+            + f"المدة: <code>{_fmt_dur(dur)}</code> | الزمن: <code>{el:.1f}s</code> | التحميل: <code>0 KB</code>"
+        )
         await st.edit_text(txt)
+        try:
+            await message.bot.send_audio(chat_id=message.chat.id, audio=fid, caption=f"= @{bot_user} - {_fmt_dur(dur)} {_ce('sparkle')}")
+        except Exception:
+            pass
     else:
         txt = f"{_ce('warn')} فشل الجسر مع <code>{_esc(_BRIDGE_BOT)}</code>:" + "\n" + f"<code>{_esc(err)}</code>"
         await st.edit_text(txt)
