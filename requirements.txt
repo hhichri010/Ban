@@ -3,3 +3,4 @@ aiohttp>=3.9
 yt-dlp[default,deno]>=2026.12
 pyrofork==2.3.69
 py-tgcalls==3.0.1
+shazamio==0.8.1

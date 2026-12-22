@@ -2016,25 +2016,231 @@ async def _reply_track_info_card(message: Message, q_full: str, q_title: str) ->
     await _safe_reply(message, caption, reply_markup=kb)
 
 
+_GENERIC_AUDIO_TITLES = (
+    "original sound",
+    "son original",
+    "som original",
+    "audio",
+    "voice",
+    "track",
+    "video",
+    "صوت أصلي",
+    "صوت اصلي",
+    "مقطع صوتي",
+    "تسجيل صوتي",
+)
+
+
+def _is_generic_audio_title(title: str) -> bool:
+    t = (title or "").strip().lower()
+    if not t or len(t) < 3:
+        return True
+    return any(g in t for g in _GENERIC_AUDIO_TITLES)
+
+
+def _extract_shazam_info(out: Any) -> dict[str, str]:
+    """Normalize ShazamIO response (dict in 0.8.x or dataclass in 0.9.x) into card info dict."""
+    if not out:
+        return {}
+    track = out.get("track") if isinstance(out, dict) else getattr(out, "track", None)
+    if not track:
+        return {}
+    if isinstance(track, dict):
+        title = str(track.get("title") or "").strip()
+        artist = str(track.get("subtitle") or "").strip()
+        images = track.get("images") or {}
+        cover = str(images.get("coverarthq") or images.get("coverart") or "").strip()
+        link = str(track.get("url") or "").strip()
+        genres = track.get("genres") or {}
+        genre = str(genres.get("primary") or "").strip() if isinstance(genres, dict) else ""
+        album = ""
+        release = ""
+        for sec in track.get("sections") or []:
+            if not isinstance(sec, dict):
+                continue
+            for meta in sec.get("metadata") or []:
+                if not isinstance(meta, dict):
+                    continue
+                mt = str(meta.get("title") or "").lower()
+                mv = str(meta.get("text") or "").strip()
+                if mt == "album" and not album:
+                    album = mv
+                elif mt == "released" and not release:
+                    release = mv
+    else:
+        title = str(getattr(track, "title", "") or "").strip()
+        artist = str(getattr(track, "subtitle", "") or getattr(track, "artist", "") or "").strip()
+        cover = str(getattr(track, "cover_url", "") or "").strip()
+        link = str(getattr(track, "url", "") or "").strip()
+        genre = ""
+        album = ""
+        release = ""
+    if not title:
+        return {}
+    return {
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "genre": genre,
+        "release": release,
+        "duration": "",
+        "cover": cover,
+        "link": link,
+        "source": "Shazam",
+    }
+
+
+async def _shazam_identify_media(bot: Bot, reply: Message) -> tuple[dict[str, str], str]:
+    """Run real Shazam audio fingerprinting on replied audio/voice/video/video_note."""
+    media = reply.audio or reply.voice or reply.video or reply.video_note
+    if not media:
+        return {}, "no_media"
+    size = int(getattr(media, "file_size", 0) or 0)
+    if size > 19 * 1024 * 1024:
+        return {}, "too_large"
+    try:
+        from shazamio import Shazam
+    except Exception as imp_err:
+        logger.warning("shazamio not available: %s", imp_err)
+        return {}, "missing_lib"
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_shz_"))
+    try:
+        ext = ".mp3" if reply.audio else (".ogg" if reply.voice else ".mp4")
+        raw_path = tmp_dir / f"in{ext}"
+        fi = await asyncio.wait_for(bot.get_file(media.file_id), timeout=12)
+        if not fi.file_path:
+            return {}, "download_failed"
+        await asyncio.wait_for(bot.download_file(fi.file_path, destination=raw_path), timeout=25)
+        if not raw_path.exists() or raw_path.stat().st_size < 1024:
+            return {}, "download_failed"
+
+        # Cut a clean 12-second window (skipping intro on longer tracks) for faster, more accurate Shazam match
+        clip_path = tmp_dir / "clip.mp3"
+        dur = int(getattr(media, "duration", 0) or 0)
+        start_sec = 0
+        if dur >= 28:
+            start_sec = min(10, dur // 4)
+        target_for_shazam = raw_path
+        if shutil.which("ffmpeg"):
+            proc = await asyncio.create_subprocess_exec(
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-ss", str(start_sec), "-i", str(raw_path),
+                "-t", "12", "-ac", "1", "-ar", "44100", "-b:a", "128k",
+                str(clip_path),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                await asyncio.wait_for(proc.communicate(), timeout=15)
+                if clip_path.exists() and clip_path.stat().st_size > 2048:
+                    target_for_shazam = clip_path
+            except asyncio.TimeoutError:
+                proc.kill()
+
+        shazam = Shazam()
+        out = await asyncio.wait_for(shazam.recognize(str(target_for_shazam)), timeout=18)
+        info = _extract_shazam_info(out)
+        if info:
+            return info, "ok"
+        return {}, "no_match"
+    except Exception as err:
+        logger.warning("shazam recognize failed: %s", err)
+        return {}, "error"
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+async def _send_track_info_payload(message: Message, info: dict[str, str], fallback_query: str = "") -> None:
+    lines = [
+        f"{_ce('disco')} <b>معلومات الأغنية</b>",
+        "<blockquote>",
+        f"{_ce('bolt_blue')} الأغنية ↦ <b>{_esc(info['title'])}</b>",
+    ]
+    if info.get("artist"):
+        lines.append(f"{_ce('bolt_blue')} الفنان ↦ <b>{_esc(info['artist'])}</b>")
+    if info.get("album"):
+        lines.append(f"{_ce('bolt_blue')} الألبوم ↦ {_esc(info['album'])}")
+    if info.get("genre"):
+        lines.append(f"{_ce('bolt_blue')} النوع ↦ {_esc(info['genre'])}")
+    if info.get("release"):
+        lines.append(f"{_ce('bolt_blue')} الإصدار ↦ <code>{_esc(info['release'])}</code>")
+    if info.get("duration"):
+        lines.append(f"{_ce('bolt_blue')} المدة ↦ <code>{_esc(info['duration'])}</code>")
+    lines.append("</blockquote>")
+
+    kb_rows: list[list[InlineKeyboardButton]] = []
+    if info.get("link"):
+        kb_rows.append([_mbtn(f"استمع على {info.get('source') or 'المصدر'}", url=info["link"], style="success", icon_key="play")])
+    lid = f"{message.chat.id}_{message.message_id}"
+    if len(_lyrics_btn_cache) >= _LYRICS_CACHE_MAX:
+        _lyrics_btn_cache.pop(next(iter(_lyrics_btn_cache)), None)
+    _lyrics_btn_cache[lid] = f"{info.get('artist', '')} {info.get('title', '')}".strip() or fallback_query
+    kb_rows.append([_mbtn("كلمات الأغنية", callback_data=f"mlyr:{lid}", icon_key="music_note")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+    caption = "\n".join(lines)
+    cover_bytes = await _fetch_cover_bytes(info.get("cover") or "")
+    if cover_bytes:
+        photo = BufferedInputFile(cover_bytes, filename="track_info.jpg")
+        try:
+            await message.reply_photo(photo=photo, caption=caption, reply_markup=kb)
+            return
+        except TelegramAPIError:
+            try:
+                await message.reply_photo(photo=photo, caption=_strip_ce(caption), reply_markup=_strip_kb(kb))
+                return
+            except TelegramAPIError:
+                pass
+    await _safe_reply(message, caption, reply_markup=kb)
+
+
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.reply_to_message,
-    F.text.regexp(r"^\s*(?:ال)?تعريف\s*$"),
+    F.text.regexp(r"^\s*(?:(?:ال)?تعريف|شازام|shazam)\s*$"),
 )
-async def on_track_info_reply(message: Message) -> None:
+async def on_track_info_reply(message: Message, bot: Bot) -> None:
     reply = message.reply_to_message
-    if not reply or not (reply.audio or reply.video):
+    if not reply or not (reply.audio or reply.voice or reply.video or reply.video_note):
         return
+
+    status = await _safe_reply(message, f"{_ce('loading')} جارٍ التعرّف على الأغنية من الصوت...")
+    shz_info, shz_state = await _shazam_identify_media(bot, reply)
+    if shz_info:
+        try:
+            await status.delete()
+        except TelegramAPIError:
+            pass
+        await _send_track_info_payload(message, shz_info)
+        return
+
+    # Fallback to title search ONLY when the file has a real non-generic title (never "original sound"!)
     cached = _cover_cache.get((message.chat.id, reply.message_id))
     default_t = (reply.audio.title if reply.audio else (reply.video.file_name if reply.video else "")) or ""
     title = (cached[0] if cached else "") or default_t.strip()
     artist = (reply.audio.performer or "").strip() if reply.audio else ""
-    q_full = _clean_cover_query(title, artist) if title else ""
-    q_title = _clean_cover_query(title, "") if title else ""
-    if not q_full and not q_title:
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش اسم أغنية في الملف هذا باش نبحث عليه.")
-        return
-    await _reply_track_info_card(message, q_full, q_title)
+    if not _is_generic_audio_title(title):
+        q_full = _clean_cover_query(title, artist)
+        q_title = _clean_cover_query(title, "")
+        if q_full or q_title:
+            try:
+                await status.delete()
+            except TelegramAPIError:
+                pass
+            await _reply_track_info_card(message, q_full, q_title)
+            return
+
+    if shz_state == "too_large":
+        msg = f"{_ce('warn')} حجم الملف أكبر من حدّ تلغرام (20MB) للتعرّف الصوتي."
+    elif shz_state == "missing_lib":
+        msg = f"{_ce('warn')} مكتبة التعرّف الصوتي (<code>shazamio</code>) مش مثبّتة على السيرفر — اعمل Restart بعد التحديث."
+    else:
+        msg = f"{_ce('close_red')} ما تعرّفتش على الأغنية من الصوت — جرّب مقطع أوضح أو ابعث <code>تعريف + اسم الأغنية</code>."
+    try:
+        await status.edit_text(msg)
+    except TelegramAPIError:
+        await _safe_reply(message, msg)
 
 _LRC_TIME_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]\s*")
 _RADIO_ALIASES: dict[str, str] = {
