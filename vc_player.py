@@ -454,6 +454,7 @@ async def start_vc_client() -> bool:
             api_hash=api_hash,
             session_string=session_str,
             in_memory=True,
+            workers=6,
         )
         _tgcalls = PyTgCalls(_pyro_app)
 
@@ -527,8 +528,8 @@ def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = F
         kwargs["ffmpeg_parameters"] = f"-ss {start_at}"
     flags = getattr(MediaStream, "Flags", None)
     ignore_flag = getattr(flags, "IGNORE", None) if flags is not None else None
-    is_audio_only = force_audio_only or is_live or Path(str(target)).suffix.lower() in _AUDIO_EXTS
-    if ignore_flag is not None and is_audio_only:
+    # Always stream audio-only (even for video files) to stay ultra-light on low-spec hosting
+    if ignore_flag is not None:
         kwargs["video_flags"] = ignore_flag
     try:
         return MediaStream(str(target), **kwargs)
@@ -893,25 +894,26 @@ async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -
     )
 
 
-def _now_playing_text(track: VCTrack, pos: int = 0) -> str:
+def _now_playing_text(track: VCTrack, pos: int = 0, lang: str = "ar") -> str:
+    dur_txt = "LIVE" if track.is_live else _fmt_dur(track.duration_sec)
     if pos > 0:
         return (
             f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
             f"<code>{_DIV}</code>\n"
             f"<blockquote>"
-            f"{_ce('star_gold')} <b>قائمة الانتظار :</b> #{pos}\n"
-            f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
-            f"{_ce('clock')} <b>المدة :</b> <code>{'بث مباشر LIVE' if track.is_live else _fmt_dur(track.duration_sec)}</code>\n"
-            f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
+            f"{_ce('star_gold')} <b>{_vct('vc_queued_pos', lang, pos=pos)}</b>\n"
+            f"{_ce('bolt_blue')} <b>{_vct('vc_track', lang)} :</b> {_esc(track.title)}\n"
+            f"{_ce('clock')} <b>{_vct('vc_duration', lang)} :</b> <code>{dur_txt}</code>\n"
+            f"{_ce('user')} <b>{_vct('vc_requested', lang)} :</b> {_esc(track.requester)}"
             f"</blockquote>"
         )
     return (
         f"{_ce('sparkle')} <b>{_BRAND}</b>\n"
         f"<code>{_DIV}</code>\n"
         f"<blockquote>"
-        f"{_ce('bolt_blue')} <b>المقطع :</b> {_esc(track.title)}\n"
-        f"{_ce('clock')} <b>المدة :</b> <code>{'بث مباشر LIVE' if track.is_live else _fmt_dur(track.duration_sec)}</code>\n"
-        f"{_ce('user')} <b>بطلب :</b> {_esc(track.requester)}"
+        f"{_ce('bolt_blue')} <b>{_vct('vc_track', lang)} :</b> {_esc(track.title)}\n"
+        f"{_ce('clock')} <b>{_vct('vc_duration', lang)} :</b> <code>{dur_txt}</code>\n"
+        f"{_ce('user')} <b>{_vct('vc_requested', lang)} :</b> {_esc(track.requester)}"
         f"</blockquote>"
     )
 
