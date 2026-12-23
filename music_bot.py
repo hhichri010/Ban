@@ -815,8 +815,16 @@ async def _try_soundcloud_fast(direct_url: str, fallback_query: str) -> tuple[by
 
 
 def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboardMarkup:
+    styles = ("primary", "success", "primary", "success", "primary")
     rows = [
-        [_mbtn(_short_btn_label(t.title), callback_data=f"mus:pick:{sid}:{i}")]
+        [
+            _mbtn(
+                _short_btn_label(t.title),
+                callback_data=f"mus:pick:{sid}:{i}",
+                style=styles[i % len(styles)],
+                icon_key="music_note",
+            )
+        ]
         for i, t in enumerate(tracks[:5])
     ]
     rows.append([_mbtn("الغاء", callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close_red")])
@@ -1062,12 +1070,12 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
         return
     url = parts[1].strip()
     if _YOUTUBE_URL_RE.search(url):
-        st_yt = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب الصوت من رابط يوتيوب عبر شازام (بدون كوكيز)...")
+        st_yt = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب فيديو يوتيوب بجودة <b>480p</b> (بدون كوكيز)...")
         try:
             me = await bot.get_me()
             bot_u = me.username or "suraakibot"
-            from vc_player import bridge_fetch_file_id
-            fid, dur, title, perf, err = await bridge_fetch_file_id(url, bot_u, timeout=26.0)
+            from vc_player import bridge_fetch_yt_media
+            fid, dur, title, perf, err = await bridge_fetch_yt_media(url, bot_u, want="video", quality="480p", timeout=35.0)
             if fid:
                 try:
                     await st_yt.delete()
@@ -1075,13 +1083,11 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
                     pass
                 cap = f"= @{bot_u} - {_fmt_dur(dur)} {_ce('sparkle')}"
                 kb = InlineKeyboardMarkup(inline_keyboard=[[
-                    _mbtn("شاركها", switch_inline_query=f"يوت {title or 'music'}", style="success", icon_key="share_green"),
+                    _mbtn("شاركها", switch_inline_query=f"فيديو {url}", style="success", icon_key="share_green"),
                 ]])
-                await bot.send_audio(
+                await bot.send_video(
                     chat_id=message.chat.id,
-                    audio=fid,
-                    title=title or None,
-                    performer=perf or None,
+                    video=fid,
                     duration=dur or None,
                     caption=cap,
                     reply_markup=kb,
@@ -1501,13 +1507,45 @@ async def on_yout_trigger(message: Message) -> None:
     if tt_m and message.bot:
         await _handle_tiktok_direct(message, message.bot, tt_m.group(0))
         return
-    # YouTube permanently disabled per user request
+    # Direct YouTube link -> fetch MP3 via @VKmusicTopbot server-side bridge (zero cookies / zero disk!)
     if _YOUTUBE_URL_RE.search(query):
-        await _safe_reply(
-            message,
-            f"{_ce('warn')} روابط <b>يوتيوب</b> غير مدعومة حالياً.\n"
-            f"{_ce('bolt_blue')} ابعث <b>اسم الأغنية</b> أو رابط <b>تيك توك / سبوتيفاي</b>.",
-        )
+        yt_u = _YOUTUBE_URL_RE.search(query).group(0)
+        st_aud = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب الصوت (<b>MP3</b>) من رابط يوتيوب...")
+        try:
+            me = await bot.get_me()
+            bot_u = me.username or "suraakibot"
+            from vc_player import bridge_fetch_yt_media
+            fid, dur, title, perf, _err = await bridge_fetch_yt_media(yt_u, bot_u, want="audio", timeout=35.0)
+            if fid:
+                try:
+                    await st_aud.delete()
+                except TelegramAPIError:
+                    pass
+                cap = f"= @{bot_u} - {_fmt_dur(dur)} {_ce('sparkle')}"
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    _mbtn("شاركها", switch_inline_query=f"يوت {title or 'music'}", style="success", icon_key="share_green"),
+                ]])
+                await bot.send_audio(
+                    chat_id=message.chat.id,
+                    audio=fid,
+                    title=title or None,
+                    performer=perf or None,
+                    duration=dur or None,
+                    caption=cap,
+                    reply_markup=kb,
+                    reply_to_message_id=message.message_id,
+                    allow_sending_without_reply=True,
+                )
+                return
+            await st_aud.edit_text(
+                f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.\n"
+                f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code>."
+            )
+        except Exception:
+            try:
+                await st_aud.edit_text(f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.")
+            except TelegramAPIError:
+                pass
         return
     # Direct Spotify track link support via public oEmbed -> resolves exact title + HD cover
     sp_art = ""

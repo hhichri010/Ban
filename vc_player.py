@@ -304,28 +304,22 @@ def _vc_elapsed(chat_id: int) -> int:
 def _vc_controls_kb(chat_id: int) -> InlineKeyboardMarkup:
     paused = _paused.get(chat_id, False)
     muted = _muted.get(chat_id, False)
-    elapsed_str = _fmt_dur(_vc_elapsed(chat_id))
+    raw_el = _vc_elapsed(chat_id)
+    stepped_el = (raw_el // 5) * 5
+    elapsed_str = _fmt_dur(stepped_el)
 
     row1 = [
-        _vbtn("", f"vc:toggle:{chat_id}", style="primary", icon_key="check_blue" if paused else "dots"),
-        _vbtn("", f"vc:mute:{chat_id}", style="primary", icon_key="warn" if muted else "shield"),
-        _vbtn("", f"vc:replay:{chat_id}", style="primary", icon_key="refresh"),
-        _vbtn("", f"vc:skip:{chat_id}", style="primary", icon_key="bolt_blue"),
-        _vbtn("", f"vc:stop:{chat_id}", style="primary", icon_key="ban"),
+        _vbtn("كمل" if paused else "مؤقت", f"vc:toggle:{chat_id}", style="success" if paused else "primary", icon_key="check_blue" if paused else "dots"),
+        _vbtn("صوت" if muted else "كتم", f"vc:mute:{chat_id}", style="danger" if muted else "primary", icon_key="warn" if muted else "shield"),
+        _vbtn("إعادة", f"vc:replay:{chat_id}", style="primary", icon_key="refresh"),
+        _vbtn("تخطي", f"vc:skip:{chat_id}", style="primary", icon_key="bolt_blue"),
+        _vbtn("إنهاء", f"vc:stop:{chat_id}", style="danger", icon_key="ban"),
     ]
-    if not _SUPPORTS_ICON:
-        row1 = [
-            _vbtn("كمل" if paused else "مؤقت", f"vc:toggle:{chat_id}", style="primary"),
-            _vbtn("صوت" if muted else "كتم", f"vc:mute:{chat_id}", style="primary"),
-            _vbtn("إعادة", f"vc:replay:{chat_id}", style="primary"),
-            _vbtn("تخطي", f"vc:skip:{chat_id}", style="primary"),
-            _vbtn("إنهاء", f"vc:stop:{chat_id}", style="primary"),
-        ]
 
     row2 = [
-        _vbtn("« 15s", f"vc:seekb:{chat_id}", style="primary"),
-        _vbtn(f"◈ {elapsed_str} ◈", f"vc:time:{chat_id}", style="primary"),
-        _vbtn("15s »", f"vc:seekf:{chat_id}", style="primary"),
+        _vbtn("« 15s", f"vc:seekb:{chat_id}", style="primary", icon_key="refresh"),
+        _vbtn(f"◈ {elapsed_str} ◈", f"vc:time:{chat_id}", style="success", icon_key="bolt_blue"),
+        _vbtn("15s »", f"vc:seekf:{chat_id}", style="primary", icon_key="bolt_blue"),
     ]
     row3 = [
         _vbtn("‹ قائمة الانتظار ›", f"vc:queue:{chat_id}", style="primary", icon_key="gear"),
@@ -934,6 +928,49 @@ async def _send_usage_card(message: Message) -> None:
         f"{_ce('star_gold')} مثال : <code>تشغيل على باب سيما</code>"
     )
     await _reply_banner(message, caption, _close_only_kb(message.chat.id), filename="suraaki_usage.jpg")
+
+
+_vc_tickers: dict[int, asyncio.Task[Any]] = {}
+
+
+def _stop_vc_ticker(chat_id: int) -> None:
+    t = _vc_tickers.pop(chat_id, None)
+    if t and not t.done():
+        t.cancel()
+
+
+async def _vc_ticker_loop(bot: Bot, chat_id: int, message_id: int) -> None:
+    """Update the live middle timer button every 5 seconds (0:05, 0:10, 0:15, ...)."""
+    try:
+        last_step = -1
+        while True:
+            await asyncio.sleep(5)
+            cur = _current.get(chat_id)
+            if not cur:
+                break
+            if _paused.get(chat_id, False):
+                continue
+            step = (_vc_elapsed(chat_id) // 5) * 5
+            if step == last_step:
+                continue
+            last_step = step
+            try:
+                await bot.edit_message_reply_markup(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    reply_markup=_vc_controls_kb(chat_id),
+                )
+            except TelegramAPIError as err:
+                msg_l = str(err).lower()
+                if "message to edit not found" in msg_l or "chat not found" in msg_l:
+                    break
+                if "not modified" not in msg_l:
+                    await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if _vc_tickers.get(chat_id) is asyncio.current_task():
+            _vc_tickers.pop(chat_id, None)
 
 
 async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) -> None:
@@ -1859,7 +1896,7 @@ async def _bridge_click_cb(target: str, msg_obj: Any, row_idx: int, col_idx: int
             return False
 
 
-@bridge_relay_router.message(F.chat.type == ChatType.PRIVATE, F.audio | F.document)
+@bridge_relay_router.message(F.chat.type == ChatType.PRIVATE, F.audio | F.video | F.document)
 async def on_bridge_relay_audio(message: Message) -> None:
     """Receive server-copied audio from the assistant account, grab its file_id, and delete instantly."""
     global _bridge_last_seen
@@ -1868,12 +1905,12 @@ async def on_bridge_relay_audio(message: Message) -> None:
     if not m_tok:
         return
     uid = int(message.from_user.id) if message.from_user else 0
-    _bridge_last_seen = f"from={uid} asst={_assistant_id} tok={m_tok.group(1)} audio={bool(message.audio)} doc={bool(message.document)}"
+    _bridge_last_seen = f"from={uid} asst={_assistant_id} tok={m_tok.group(1)} audio={bool(message.audio)} video={bool(message.video)} doc={bool(message.document)}"
     logger.info("bridge relay received: %s", _bridge_last_seen)
     if _assistant_id and uid != _assistant_id:
         return
     tok = m_tok.group(1)
-    media = message.audio or message.document
+    media = message.audio or message.video or message.document
     try:
         await message.delete()
     except Exception:
@@ -2175,5 +2212,168 @@ async def bridge_recognize_chat_media(chat_id: int, message_id: int, timeout: fl
             if to_delete:
                 try:
                     await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
+
+
+_YT_BRIDGE_BOT = os.getenv("YT_BRIDGE_BOT", "@VKmusicTopbot").strip() or "@VKmusicTopbot"
+
+
+async def bridge_fetch_yt_media(
+    url: str,
+    bot_username: str,
+    want: str = "video",
+    quality: str = "480p",
+    timeout: float = 35.0,
+) -> tuple[str, int, str, str, str]:
+    """Send a YouTube link to YT_BRIDGE_BOT via assistant userbot, pick 480p (video) or mp3 (audio),
+    copy_message server-side to our bot (0 download / 0 disk), and delete temporary messages.
+    Returns (file_id, duration_sec, title, performer, err_msg).
+    """
+    u = (url or "").strip()
+    bot_user = (bot_username or "").strip().lstrip("@")
+    if not u:
+        return "", 0, "", "", "empty_url"
+    if not bot_user:
+        return "", 0, "", "", "missing_bot_username"
+    if not _vc_ready or _pyro_app is None:
+        return "", 0, "", "", "assistant_not_ready"
+
+    target = _YT_BRIDGE_BOT.lstrip("@")
+    want_audio = (want == "audio")
+    async with _bridge_lock:
+        to_delete: list[int] = []
+        relay_msg_id = 0
+        tok = secrets.token_hex(4)
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[tuple[str, int, str, str]] = loop.create_future()
+        _bridge_waiters[tok] = fut
+        try:
+            sent = await _pyro_app.send_message(target, u)
+            base_id = int(getattr(sent, "id", 0) or 0)
+            if base_id:
+                to_delete.append(base_id)
+            clicked = False
+            force_sub_retried = False
+            deadline = time.monotonic() + max(12.0, float(timeout))
+            media_msg: Any = None
+            last_text = ""
+
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1.2)
+                msgs: list[Any] = []
+                async for m in _pyro_app.get_chat_history(target, limit=8):
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid <= base_id:
+                        continue
+                    frm = getattr(m, "from_user", None)
+                    if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
+                        continue
+                    msgs.append(m)
+                msgs.reverse()
+
+                for m in msgs:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid and mid not in to_delete:
+                        to_delete.append(mid)
+
+                    if want_audio:
+                        aud = getattr(m, "audio", None)
+                        doc = getattr(m, "document", None)
+                        if aud or (doc and str(getattr(doc, "mime_type", "") or "").startswith("audio/")):
+                            media_msg = m
+                            break
+                    else:
+                        vid = getattr(m, "video", None)
+                        doc = getattr(m, "document", None)
+                        if vid or (doc and str(getattr(doc, "mime_type", "") or "").startswith("video/")):
+                            media_msg = m
+                            break
+
+                    txt = (getattr(m, "text", None) or getattr(m, "caption", None) or "").strip()
+                    if txt:
+                        last_text = txt[:140]
+                    rm = getattr(m, "reply_markup", None)
+                    kb = getattr(rm, "inline_keyboard", None) if rm else None
+
+                    btn_urls: list[str] = []
+                    verify_btn: tuple[int, int, Any] | None = None
+                    if kb:
+                        for r_idx, row in enumerate(kb):
+                            for c_idx, btn in enumerate(row or []):
+                                bu = getattr(btn, "url", None)
+                                if bu:
+                                    btn_urls.append(str(bu))
+                                cb = getattr(btn, "callback_data", None)
+                                btxt = (getattr(btn, "text", None) or "").strip().lower()
+                                if cb and verify_btn is None and any(w in btxt for w in _VERIFY_BTN_WORDS):
+                                    verify_btn = (r_idx, c_idx, cb)
+
+                    is_fs = bool(btn_urls) or any(w in txt.lower() for w in _FORCE_SUB_WORDS)
+                    if is_fs and not force_sub_retried:
+                        join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
+                        if join_tgts:
+                            joined = await _bridge_auto_join_channels(join_tgts)
+                            force_sub_retried = True
+                            if verify_btn is not None:
+                                await _bridge_click_cb(target, m, verify_btn[0], verify_btn[1], verify_btn[2])
+                            elif joined > 0:
+                                resent = await _pyro_app.send_message(target, u)
+                                rid = int(getattr(resent, "id", 0) or 0)
+                                if rid:
+                                    base_id = rid
+                                    to_delete.append(rid)
+                            deadline = max(deadline, time.monotonic() + 20.0)
+                            break
+
+                    if kb and not clicked:
+                        prefs = ("mp3", "audio", "صوت", "m4a") if want_audio else (quality.lower(), "480", "360", "720", "240")
+                        chosen: tuple[int, int, Any] | None = None
+                        for p in prefs:
+                            for r_i, row in enumerate(kb):
+                                for c_i, b in enumerate(row or []):
+                                    cb_d = getattr(b, "callback_data", None)
+                                    bt = (getattr(b, "text", None) or "").strip().lower()
+                                    if cb_d and p in bt:
+                                        chosen = (r_i, c_i, cb_d)
+                                        break
+                                if chosen:
+                                    break
+                            if chosen:
+                                break
+                        if chosen is not None:
+                            ok = await _bridge_click_cb(target, m, chosen[0], chosen[1], chosen[2])
+                            if ok:
+                                clicked = True
+                                deadline = max(deadline, time.monotonic() + 30.0)
+                                break
+
+                if media_msg is not None:
+                    break
+
+            if media_msg is None:
+                return "", 0, "", "", f"no_media ({last_text[:60]})" if last_text else "timeout"
+
+            copied = await _pyro_app.copy_message(
+                chat_id=bot_user,
+                from_chat_id=target,
+                message_id=int(media_msg.id),
+                caption=f"#BRG_{tok}",
+            )
+            relay_msg_id = int(getattr(copied, "id", 0) or 0)
+            fid, dur, title, perf = await asyncio.wait_for(fut, timeout=15.0)
+            return fid, dur, title, perf, ""
+        except Exception as err:
+            return "", 0, "", "", f"{type(err).__name__}: {str(err)[:80]}"
+        finally:
+            _bridge_waiters.pop(tok, None)
+            if to_delete:
+                try:
+                    await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
+            if relay_msg_id:
+                try:
+                    await _pyro_app.delete_messages(bot_user, relay_msg_id)
                 except Exception:
                     pass
