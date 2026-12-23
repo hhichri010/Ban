@@ -454,7 +454,8 @@ async def start_vc_client() -> bool:
             api_hash=api_hash,
             session_string=session_str,
             in_memory=True,
-            workers=6,
+            workers=4,
+            max_concurrent_transmissions=1,
         )
         _tgcalls = PyTgCalls(_pyro_app)
 

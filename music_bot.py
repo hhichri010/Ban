@@ -1822,29 +1822,33 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
             return b"", 0, ".mp3", _sc_e, _au_e, _bc_e
 
         bridge_fid = ""
+        # PRIORITY #1: Zero-download server-side copy_message relay (0 MB RAM, no OOM!)
         try:
-            audio_bytes, real_dur, ext, sc_err, au_err, bc_err = await asyncio.wait_for(
-                _download_chain(), timeout=28,
+            from vc_player import bridge_fetch_file_id
+            bfid, bdur, _bt, _bp, berr = await bridge_fetch_file_id(
+                (track.title if track.source == "shazam" else f"{track.title} {sess.query}")[:80],
+                bot_tag.lstrip("@"),
+                timeout=24.0,
             )
-        except asyncio.TimeoutError:
-            sc_err = "download timeout (28s)"
-            audio_bytes = b""
+            if bfid:
+                bridge_fid = bfid
+                real_dur = bdur
+            elif berr:
+                bc_err = f"bridge:{berr}"
+        except Exception as _be:
+            bc_err = f"bridge:{type(_be).__name__}"
 
-        if not audio_bytes:
+        # PRIORITY #2: Local download chain ONLY if zero-RAM bridge relay returned nothing
+        if not bridge_fid:
             try:
-                from vc_player import bridge_fetch_file_id
-                bfid, bdur, _bt, _bp, berr = await bridge_fetch_file_id(
-                    (track.title if track.source == "shazam" else f"{track.title} {sess.query}")[:80],
-                    bot_tag.lstrip("@"),
-                    timeout=24.0,
+                audio_bytes, real_dur, ext, sc_err, au_err, bc_err_d = await asyncio.wait_for(
+                    _download_chain(), timeout=24,
                 )
-                if bfid:
-                    bridge_fid = bfid
-                    real_dur = bdur
-                elif berr:
-                    bc_err = f"{bc_err} | bridge:{berr}" if bc_err else f"bridge:{berr}"
-            except Exception as _be:
-                bc_err = f"{bc_err} | bridge:{type(_be).__name__}" if bc_err else f"bridge:{type(_be).__name__}"
+                if bc_err_d:
+                    bc_err = f"{bc_err} | {bc_err_d}" if bc_err else bc_err_d
+            except asyncio.TimeoutError:
+                sc_err = "download timeout (24s)"
+                audio_bytes = b""
 
         if not audio_bytes and not bridge_fid:
             combined_err = f"{yt_err} || {sc_err} || {au_err} || {bc_err}".strip(" |")
