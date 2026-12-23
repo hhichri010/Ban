@@ -2430,7 +2430,9 @@ async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) 
     if not q:
         return [], "empty_query"
     if not _vc_ready or _pyro_app is None:
-        return [], "assistant_not_ready"
+        err_nr = f"assistant_not_ready ({_vc_init_error[:60]})" if _vc_init_error else "assistant_not_ready"
+        logger.warning("bridge_list_tracks skipped: %s", err_nr)
+        return [], err_nr
 
     target = _BRIDGE_BOT.lstrip("@")
     async with _bridge_lock:
@@ -2438,6 +2440,7 @@ async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) 
         try:
             sent = await _pyro_app.send_message(target, q)
             base_id = int(getattr(sent, "id", 0) or 0)
+            logger.info("bridge_list_tracks sent to %s (id=%s): %s", target, base_id, q)
             if base_id:
                 to_delete.append(base_id)
             force_sub_retried = False
@@ -2518,9 +2521,12 @@ async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) 
                                 break
                         if found:
                             return found[:limit], ""
+            logger.warning("bridge_list_tracks timeout for %s (target=%s)", q, target)
             return [], "timeout"
         except Exception as err:
-            return [], f"{type(err).__name__}: {str(err)[:80]}"
+            msg_e = f"{type(err).__name__}: {str(err)[:80]}"
+            logger.warning("bridge_list_tracks failed for %s: %s", q, msg_e)
+            return [], msg_e
         finally:
             if to_delete:
                 try:

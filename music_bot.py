@@ -1585,9 +1585,12 @@ async def on_yout_trigger(message: Message) -> None:
         tracks.append(item)
 
     # 0. PRIORITY #1: Fetch the EXACT top 5 track buttons directly from @VoiceShazamBot!
+    _br_err = ""
     try:
         from vc_player import bridge_list_tracks
-        br_titles, _br_err = await asyncio.wait_for(bridge_list_tracks(query, limit=5, timeout=18.0), timeout=20.0)
+        br_titles, _br_err = await asyncio.wait_for(bridge_list_tracks(query, limit=5, timeout=22.0), timeout=25.0)
+        if _br_err:
+            logger.warning("يوت bridge_list_tracks error for %s: %s", query, _br_err)
         for bt in br_titles:
             t_clean = bt.strip()[:90]
             if not t_clean:
@@ -1610,8 +1613,9 @@ async def on_yout_trigger(message: Message) -> None:
             ))
             if len(tracks) >= 5:
                 break
-    except Exception:
-        pass
+    except Exception as _br_exc:
+        _br_err = f"{type(_br_exc).__name__}: {str(_br_exc)[:80]}"
+        logger.warning("يوت bridge_list_tracks exception for %s: %s", query, _br_err)
     # 0b. Only use local SQLite cache as fallback when @VoiceShazamBot didn't fill 5 results
     if len(tracks) < 5:
         for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
@@ -1649,7 +1653,8 @@ async def on_yout_trigger(message: Message) -> None:
             if len(tracks) >= 5:
                 break
     if not tracks:
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.")
+        dev_d = f"\n<code>{_esc(_br_err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and _br_err) else ""
+        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.{dev_d}")
         return
 
     tracks = tracks[:5]
