@@ -850,7 +850,7 @@ async def on_harvest_titled_audio(message: Message) -> None:
     """Silently cache any titled audio sent by users (groups or private) for <1s offline hits."""
     if not message.audio:
         return
-    # Harvest audio from users AND other music bots (e.g. @VoiceShazamBot), skip only our own bot
+    # Harvest audio from users AND other music bots (e.g. @VKmusicTopbot), skip only our own bot
     if message.from_user and message.from_user.is_bot:
         if message.bot and message.from_user.id == message.bot.id:
             return
@@ -1595,7 +1595,7 @@ async def on_yout_trigger(message: Message) -> None:
             item.artwork_url = sp_art
         tracks.append(item)
 
-    # 0. PRIORITY #1: Fetch the EXACT top 5 track buttons directly from @VoiceShazamBot!
+    # 0. PRIORITY #1: Fetch the EXACT top 5 track buttons directly from @VKmusicTopbot!
     _br_err = ""
     try:
         from vc_player import bridge_list_tracks
@@ -1627,7 +1627,7 @@ async def on_yout_trigger(message: Message) -> None:
     except Exception as _br_exc:
         _br_err = f"{type(_br_exc).__name__}: {str(_br_exc)[:80]}"
         logger.warning("يوت bridge_list_tracks exception for %s: %s", query, _br_err)
-    # 0b. Only use local SQLite cache as fallback when @VoiceShazamBot didn't fill 5 results
+    # 0b. Only use local SQLite cache as fallback when @VKmusicTopbot didn't fill 5 results
     if len(tracks) < 5:
         for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
             _add_unique(TrackItem(
@@ -2492,7 +2492,7 @@ async def on_track_info_reply(message: Message, bot: Bot) -> None:
         await _send_track_info_payload(message, shz_info)
         return
 
-    # Fallback #1: Ask @VoiceShazamBot via assistant userbot directly from the replied audio (0 download, no failure!)
+    # Fallback #1: Ask @VKmusicTopbot via assistant userbot directly from the replied audio (0 download, no failure!)
     try:
         from vc_player import bridge_recognize_chat_media
         bt, bp, _berr = await asyncio.wait_for(bridge_recognize_chat_media(reply.chat.id, reply.message_id, timeout=18.0), timeout=20.0)

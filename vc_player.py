@@ -1859,10 +1859,10 @@ async def on_vc_restart_dev(message: Message) -> None:
         await message.reply(f"{_ce('warn')} تعذّر تشغيل المساعد:\n<code>{_esc(_vc_init_error[:280])}</code>")
 
 
-# ──────────────────── Userbot Bridge (@VoiceShazamBot Fallback) ────────────────────
+# ──────────────────── Userbot Bridge (@VKmusicTopbot Fallback) ────────────────────
 
-_BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VoiceShazamBot").strip() or "@VoiceShazamBot"
-_BRIDGE_BOT_BACKUP = os.getenv("BACKUP_BRIDGE_BOT", "@vkmusic_bot").strip() or "@vkmusic_bot"
+_BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VKmusicTopbot").strip() or "@VKmusicTopbot"
+_BRIDGE_BOT_BACKUP = os.getenv("BACKUP_BRIDGE_BOT", "").strip()
 _bridge_lock = asyncio.Lock()
 _bridge_joined: set[str] = set()
 _bridge_waiters: dict[str, asyncio.Future[tuple[str, int, str, str]]] = {}
@@ -1951,7 +1951,7 @@ async def _bridge_auto_join_channels(targets: list[str]) -> int:
 
 
 def _pick_track_button(kb: Any) -> tuple[int, int, str, Any] | None:
-    """Pick the best track callback button from @VoiceShazamBot inline keyboard."""
+    """Pick the best track callback button from @VKmusicTopbot inline keyboard."""
     if not kb:
         return None
     fallback: tuple[int, int, str, Any] | None = None
