@@ -308,14 +308,15 @@ def _vc_controls_kb(chat_id: int) -> InlineKeyboardMarkup:
     stepped_el = (raw_el // 5) * 5
     elapsed_str = _fmt_dur(stepped_el)
 
-    row1 = [
+    row1a = [
         _vbtn("كمل" if paused else "مؤقت", f"vc:toggle:{chat_id}", style="success" if paused else "primary", icon_key="check_blue" if paused else "dots"),
         _vbtn("صوت" if muted else "كتم", f"vc:mute:{chat_id}", style="danger" if muted else "primary", icon_key="warn" if muted else "shield"),
         _vbtn("إعادة", f"vc:replay:{chat_id}", style="primary", icon_key="refresh"),
+    ]
+    row1b = [
         _vbtn("تخطي", f"vc:skip:{chat_id}", style="primary", icon_key="bolt_blue"),
         _vbtn("إنهاء", f"vc:stop:{chat_id}", style="danger", icon_key="ban"),
     ]
-
     row2 = [
         _vbtn("« 15s", f"vc:seekb:{chat_id}", style="primary", icon_key="refresh"),
         _vbtn(f"◈ {elapsed_str} ◈", f"vc:time:{chat_id}", style="success", icon_key="bolt_blue"),
@@ -327,7 +328,7 @@ def _vc_controls_kb(chat_id: int) -> InlineKeyboardMarkup:
     row4 = [
         _vbtn("‹ إغلاق ›", f"vc:close:{chat_id}", style="danger", icon_key="close"),
     ]
-    return InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3, row4])
+    return InlineKeyboardMarkup(inline_keyboard=[row1a, row1b, row2, row3, row4])
 
 
 def _full_member_permissions() -> ChatPermissions:
@@ -2049,7 +2050,7 @@ async def bridge_fetch_file_id(query: str, bot_username: str, timeout: float = 2
                 return "", 0, "", "", f"relay_copy_failed: {type(copy_err).__name__}: {str(copy_err)[:80]}"
 
             try:
-                fid, dur, title, perf = await asyncio.wait_for(fut, timeout=15.0)
+                fid, dur, title, perf = await asyncio.wait_for(fut, timeout=20.0)
                 return fid, dur, title, perf, ""
             except asyncio.TimeoutError:
                 return "", 0, "", "", f"relay_wait_timeout(15s) mid={relay_msg_id} bot={bot_user} last={_bridge_last_seen[:60]}"
@@ -2163,7 +2164,7 @@ async def bridge_recognize_chat_media(chat_id: int, message_id: int, timeout: fl
                                 if cb and verify_btn is None and any(w in btxt for w in _VERIFY_BTN_WORDS):
                                     verify_btn = (r_idx, c_idx, cb)
 
-                    is_fs = bool(btn_urls) or any(w in txt.lower() for w in _FORCE_SUB_WORDS)
+                    is_fs = any(w in txt.lower() for w in _FORCE_SUB_WORDS) or any(("t.me/+" in bu.lower() or "joinchat/" in bu.lower()) for bu in btn_urls)
                     if is_fs and not force_sub_retried:
                         join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
                         if join_tgts:
@@ -2255,7 +2256,7 @@ async def bridge_fetch_yt_media(
                 to_delete.append(base_id)
             clicked = False
             force_sub_retried = False
-            deadline = time.monotonic() + max(12.0, float(timeout))
+            deadline = time.monotonic() + max(25.0, float(timeout))
             media_msg: Any = None
             last_text = ""
 
@@ -2309,7 +2310,7 @@ async def bridge_fetch_yt_media(
                                 if cb and verify_btn is None and any(w in btxt for w in _VERIFY_BTN_WORDS):
                                     verify_btn = (r_idx, c_idx, cb)
 
-                    is_fs = bool(btn_urls) or any(w in txt.lower() for w in _FORCE_SUB_WORDS)
+                    is_fs = any(w in txt.lower() for w in _FORCE_SUB_WORDS) or any(("t.me/+" in bu.lower() or "joinchat/" in bu.lower()) for bu in btn_urls)
                     if is_fs and not force_sub_retried:
                         join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
                         if join_tgts:
@@ -2345,7 +2346,7 @@ async def bridge_fetch_yt_media(
                             ok = await _bridge_click_cb(target, m, chosen[0], chosen[1], chosen[2])
                             if ok:
                                 clicked = True
-                                deadline = max(deadline, time.monotonic() + 30.0)
+                                deadline = max(deadline, time.monotonic() + 90.0)
                                 break
 
                 if media_msg is not None:

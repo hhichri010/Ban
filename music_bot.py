@@ -1095,9 +1095,10 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
                     allow_sending_without_reply=True,
                 )
                 return
+            dev_d = f"\n<code>{_esc(err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and err) else ""
             await st_yt.edit_text(
-                f"{_ce('warn')} تعذّر سحب الصوت من رابط يوتيوب حالياً.\n"
-                f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code> أو رابط من منصة أخرى (TikTok / IG / X)."
+                f"{_ce('warn')} تعذّر جلب فيديو يوتيوب حالياً.{dev_d}\n"
+                f"{_ce('bolt_blue')} جرّب رابط أقصر أو منصة أخرى (TikTok / IG / X)."
             )
         except Exception:
             try:
@@ -1537,8 +1538,9 @@ async def on_yout_trigger(message: Message) -> None:
                     allow_sending_without_reply=True,
                 )
                 return
+            dev_d = f"\n<code>{_esc(_err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and _err) else ""
             await st_aud.edit_text(
-                f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.\n"
+                f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.{dev_d}\n"
                 f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code>."
             )
         except Exception:
