@@ -309,27 +309,29 @@ def _vc_controls_kb(chat_id: int) -> InlineKeyboardMarkup:
     stepped_el = (raw_el // 5) * 5
     elapsed_str = _fmt_dur(stepped_el)
 
-    row1a = [
-        _vbtn("كمل" if paused else "مؤقت", f"vc:toggle:{chat_id}", style="success" if paused else "primary", icon_key="check_blue" if paused else "dots"),
-        _vbtn("صوت" if muted else "كتم", f"vc:mute:{chat_id}", style="danger" if muted else "primary", icon_key="warn" if muted else "shield"),
-        _vbtn("إعادة", f"vc:replay:{chat_id}", style="primary", icon_key="refresh"),
-    ]
-    row1b = [
-        _vbtn("تخطي", f"vc:skip:{chat_id}", style="primary", icon_key="bolt_blue"),
-        _vbtn("إنهاء", f"vc:stop:{chat_id}", style="danger", icon_key="ban"),
+    # Sleek minimalist icon-only layout (no custom emojis), matching user reference
+    mm, ss = divmod(stepped_el, 60)
+    hh, mm = divmod(mm, 60)
+    elapsed_clean = f"{hh:02d}:{mm:02d}:{ss:02d}" if hh else f"{mm:02d}:{ss:02d}"
+    row1 = [
+        _vbtn("▷" if paused else "❚❚", f"vc:toggle:{chat_id}", style="success" if paused else "primary"),
+        _vbtn("◉" if muted else "⊘", f"vc:mute:{chat_id}", style="danger" if muted else "primary"),
+        _vbtn("↻", f"vc:replay:{chat_id}", style="primary"),
+        _vbtn("⇥", f"vc:skip:{chat_id}", style="primary"),
+        _vbtn("■", f"vc:stop:{chat_id}", style="danger"),
     ]
     row2 = [
-        _vbtn("« 15s", f"vc:seekb:{chat_id}", style="primary", icon_key="refresh"),
-        _vbtn(f"◈ {elapsed_str} ◈", f"vc:time:{chat_id}", style="success", icon_key="bolt_blue"),
-        _vbtn("15s »", f"vc:seekf:{chat_id}", style="primary", icon_key="bolt_blue"),
+        _vbtn("⇤ 15", f"vc:seekb:{chat_id}", style="primary"),
+        _vbtn(elapsed_clean, f"vc:time:{chat_id}", style="primary"),
+        _vbtn("15 ⇥", f"vc:seekf:{chat_id}", style="primary"),
     ]
     row3 = [
-        _vbtn("‹ قائمة الانتظار ›", f"vc:queue:{chat_id}", style="primary", icon_key="gear"),
+        _vbtn("☰", f"vc:queue:{chat_id}", style="primary"),
     ]
     row4 = [
-        _vbtn("‹ إغلاق ›", f"vc:close:{chat_id}", style="danger", icon_key="close"),
+        _vbtn("✕", f"vc:close:{chat_id}", style="danger"),
     ]
-    return InlineKeyboardMarkup(inline_keyboard=[row1a, row1b, row2, row3, row4])
+    return InlineKeyboardMarkup(inline_keyboard=[row1, row2, row3, row4])
 
 
 def _full_member_permissions() -> ChatPermissions:
