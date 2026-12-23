@@ -1584,16 +1584,47 @@ async def on_yout_trigger(message: Message) -> None:
             item.artwork_url = sp_art
         tracks.append(item)
 
-    # 0. Instant local SQLite cache search
-    for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
-        _add_unique(TrackItem(
-            source="cache",
-            title=c_title or query,
-            artist=c_artist or "",
-            duration_sec=c_dur,
-            url=f"cache://{c_key}",
-            artwork_url=c_art,
-        ))
+    # 0. PRIORITY #1: Fetch the EXACT top 5 track buttons directly from @VoiceShazamBot!
+    try:
+        from vc_player import bridge_list_tracks
+        br_titles, _br_err = await asyncio.wait_for(bridge_list_tracks(query, limit=5, timeout=18.0), timeout=20.0)
+        for bt in br_titles:
+            t_clean = bt.strip()[:90]
+            if not t_clean:
+                continue
+            t_name, t_art = t_clean, ""
+            for sep in ("—", "–"):
+                if sep in t_clean:
+                    parts_t = [x.strip() for x in t_clean.split(sep, 1)]
+                    if parts_t[0]:
+                        t_name = parts_t[0]
+                        t_art = parts_t[1] if len(parts_t) > 1 else ""
+                        break
+            _add_unique(TrackItem(
+                source="shazam",
+                title=t_name,
+                artist=t_art,
+                duration_sec=0,
+                url="",
+                artwork_url=sp_art,
+            ))
+            if len(tracks) >= 5:
+                break
+    except Exception:
+        pass
+    # 0b. Only use local SQLite cache as fallback when @VoiceShazamBot didn't fill 5 results
+    if len(tracks) < 5:
+        for c_key, _fid, c_title, c_artist, c_dur, c_art in _cache_search(query, limit=5):
+            _add_unique(TrackItem(
+                source="cache",
+                title=c_title or query,
+                artist=c_artist or "",
+                duration_sec=c_dur,
+                url=f"cache://{c_key}",
+                artwork_url=c_art,
+            ))
+            if len(tracks) >= 5:
+                break
     # 1. Ultra-light Shazam/Apple Music search (exact names & covers, zero yt-dlp!)
     if len(tracks) < 5:
         shz_tracks = await _search_shazam_fast(query, limit=5)
@@ -2426,7 +2457,13 @@ async def on_track_info_reply(message: Message, bot: Bot) -> None:
         return
 
     status = await _safe_reply(message, f"{_ce('loading')} جارٍ التعرّف على الأغنية من الصوت...")
-    shz_info, shz_state = await _shazam_identify_media(bot, reply)
+    shz_info, shz_state = {}, "timeout"
+    try:
+        shz_info, shz_state = await asyncio.wait_for(_shazam_identify_media(bot, reply), timeout=16.0)
+    except asyncio.TimeoutError:
+        shz_info, shz_state = {}, "timeout"
+    except Exception:
+        shz_info, shz_state = {}, "error"
     if shz_info:
         try:
             await status.delete()
@@ -2438,7 +2475,7 @@ async def on_track_info_reply(message: Message, bot: Bot) -> None:
     # Fallback #1: Ask @VoiceShazamBot via assistant userbot directly from the replied audio (0 download, no failure!)
     try:
         from vc_player import bridge_recognize_chat_media
-        bt, bp, _berr = await bridge_recognize_chat_media(reply.chat.id, reply.message_id, timeout=20.0)
+        bt, bp, _berr = await asyncio.wait_for(bridge_recognize_chat_media(reply.chat.id, reply.message_id, timeout=18.0), timeout=20.0)
         if bt:
             q_full = _clean_cover_query(bt, bp)
             q_title = _clean_cover_query(bt, "")

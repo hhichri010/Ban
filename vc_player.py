@@ -2420,3 +2420,110 @@ async def bridge_fetch_yt_media(
                     await _pyro_app.delete_messages(bot_user, relay_msg_id)
                 except Exception:
                     pass
+
+
+async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) -> tuple[list[str], str]:
+    """Query SHAZAM_BRIDGE_BOT via assistant userbot and return the first `limit` track button labels.
+    Deletes temporary messages in the bridge chat. Returns (titles_list, err_msg).
+    """
+    q = (query or "").strip()[:100]
+    if not q:
+        return [], "empty_query"
+    if not _vc_ready or _pyro_app is None:
+        return [], "assistant_not_ready"
+
+    target = _BRIDGE_BOT.lstrip("@")
+    async with _bridge_lock:
+        to_delete: list[int] = []
+        try:
+            sent = await _pyro_app.send_message(target, q)
+            base_id = int(getattr(sent, "id", 0) or 0)
+            if base_id:
+                to_delete.append(base_id)
+            force_sub_retried = False
+            deadline = time.monotonic() + max(8.0, float(timeout))
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1.0)
+                msgs: list[Any] = []
+                async for m in _pyro_app.get_chat_history(target, limit=8):
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid <= base_id:
+                        continue
+                    frm = getattr(m, "from_user", None)
+                    if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
+                        continue
+                    msgs.append(m)
+                msgs.reverse()
+
+                for m in msgs:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid and mid not in to_delete:
+                        to_delete.append(mid)
+
+                    txt = (getattr(m, "text", None) or getattr(m, "caption", None) or "").strip()
+                    rm = getattr(m, "reply_markup", None)
+                    kb = getattr(rm, "inline_keyboard", None) if rm else None
+
+                    btn_urls: list[str] = []
+                    verify_btn: tuple[int, int, Any] | None = None
+                    if kb:
+                        for r_idx, row in enumerate(kb):
+                            for c_idx, b in enumerate(row or []):
+                                bu = getattr(b, "url", None)
+                                if bu:
+                                    btn_urls.append(str(bu))
+                                cb = getattr(b, "callback_data", None)
+                                bt = (getattr(b, "text", None) or "").strip().lower()
+                                if cb and verify_btn is None and any(w in bt for w in _VERIFY_BTN_WORDS):
+                                    verify_btn = (r_idx, c_idx, cb)
+
+                    is_fs = any(w in txt.lower() for w in _FORCE_SUB_WORDS) or any(("t.me/+" in bu.lower() or "joinchat/" in bu.lower()) for bu in btn_urls)
+                    if is_fs and not force_sub_retried:
+                        join_tgts = _extract_tg_join_targets(txt, btn_urls, target)
+                        if join_tgts:
+                            joined = await _bridge_auto_join_channels(join_tgts)
+                            force_sub_retried = True
+                            if verify_btn is not None:
+                                await _bridge_click_cb(target, m, verify_btn[0], verify_btn[1], verify_btn[2])
+                            elif joined > 0:
+                                resent = await _pyro_app.send_message(target, q)
+                                rid = int(getattr(resent, "id", 0) or 0)
+                                if rid:
+                                    base_id = rid
+                                    to_delete.append(rid)
+                            deadline = max(deadline, time.monotonic() + 14.0)
+                            break
+
+                    if kb:
+                        found: list[str] = []
+                        for row in kb:
+                            for b in (row or []):
+                                cb = getattr(b, "callback_data", None)
+                                if not cb:
+                                    continue
+                                raw_lbl = (getattr(b, "text", None) or "").strip()
+                                low = raw_lbl.lower()
+                                if not raw_lbl:
+                                    continue
+                                if any(w in low for w in _SKIP_TRACK_WORDS):
+                                    continue
+                                if any(w in low for w in _VERIFY_BTN_WORDS) and len(raw_lbl) <= 24:
+                                    continue
+                                cleaned = re.sub(r"^[•\s\d:]+", "", raw_lbl).strip() or raw_lbl
+                                if cleaned not in found:
+                                    found.append(cleaned)
+                                if len(found) >= limit:
+                                    break
+                            if len(found) >= limit:
+                                break
+                        if found:
+                            return found[:limit], ""
+            return [], "timeout"
+        except Exception as err:
+            return [], f"{type(err).__name__}: {str(err)[:80]}"
+        finally:
+            if to_delete:
+                try:
+                    await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
