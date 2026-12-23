@@ -34,6 +34,7 @@ import html
 import io
 import logging
 import os
+import random
 import re
 import secrets
 import shutil
@@ -591,6 +592,7 @@ async def _play_next(chat_id: int, notify_end: bool = False) -> None:
             pass
     if notify_end:
         try:
+            await _delete_vc_card(bot, chat_id)
             await bot.send_message(
                 chat_id=chat_id,
                 text=f"{_ce('check_blue')} <b>{_BRAND}</b>\nانتهى البثّ وغادر المساعد المكالمة بهدوء.",
@@ -940,6 +942,41 @@ def _stop_vc_ticker(chat_id: int) -> None:
         t.cancel()
 
 
+_VC_BANNERS_DIR = Path(__file__).resolve().parent / "assets" / "vc_banners"
+_last_banner_choice: dict[int, str] = {}
+
+
+def _pick_vc_banner_bytes(chat_id: int) -> tuple[bytes, str]:
+    """Pick a rotating banner from assets/vc_banners/ (never repeating the same image twice in a row)."""
+    files: list[Path] = []
+    if _VC_BANNERS_DIR.is_dir():
+        files = sorted(
+            p for p in _VC_BANNERS_DIR.iterdir()
+            if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png")
+        )
+    if files:
+        prev = _last_banner_choice.get(chat_id, "")
+        pool = [p for p in files if p.name != prev] or files
+        chosen = random.choice(pool)
+        _last_banner_choice[chat_id] = chosen.name
+        try:
+            return chosen.read_bytes(), chosen.name
+        except OSError:
+            pass
+    return _VC_BANNER_BYTES, "suraaki_live.jpg"
+
+
+async def _delete_vc_card(bot: Bot | None, chat_id: int) -> None:
+    """Stop the 5s ticker and delete the active VC player card message."""
+    _stop_vc_ticker(chat_id)
+    mid = _last_card_msg.pop(chat_id, None)
+    if bot is not None and mid:
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=int(mid))
+        except TelegramAPIError:
+            pass
+
+
 async def _vc_ticker_loop(bot: Bot, chat_id: int, message_id: int) -> None:
     """Update the live middle timer button every 5 seconds (0:05, 0:10, 0:15, ...)."""
     try:
@@ -975,14 +1012,17 @@ async def _vc_ticker_loop(bot: Bot, chat_id: int, message_id: int) -> None:
 
 
 async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) -> None:
+    if pos == 0:
+        await _delete_vc_card(bot, chat_id)
     caption = _now_playing_text(track, pos)
     kb = _vc_controls_kb(chat_id) if pos == 0 else None
     sent: Message | None = None
-    if _VC_BANNER_BYTES and pos == 0:
+    banner_bytes, banner_fn = _pick_vc_banner_bytes(chat_id) if pos == 0 else (b"", "suraaki_live.jpg")
+    if banner_bytes and pos == 0:
         try:
             sent = await bot.send_photo(
                 chat_id=chat_id,
-                photo=BufferedInputFile(_VC_BANNER_BYTES, filename="suraaki_live.jpg"),
+                photo=BufferedInputFile(banner_bytes, filename=banner_fn),
                 caption=caption,
                 reply_markup=kb,
                 reply_to_message_id=track.request_msg_id or None,
@@ -992,7 +1032,7 @@ async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) ->
             try:
                 sent = await bot.send_photo(
                     chat_id=chat_id,
-                    photo=BufferedInputFile(_VC_BANNER_BYTES, filename="suraaki_live.jpg"),
+                    photo=BufferedInputFile(banner_bytes, filename=banner_fn),
                     caption=caption,
                     reply_markup=_strip_kb(kb),
                     reply_to_message_id=track.request_msg_id or None,
@@ -1286,7 +1326,7 @@ async def on_vc_text_control(message: Message, bot: Bot) -> None:
                 _cleanup_track(_current.pop(cid, None))
                 _paused[cid] = False
                 _muted[cid] = False
-                _last_card_msg.pop(cid, None)
+                await _delete_vc_card(bot, cid)
             await _leave_call_safe(cid)
             await message.reply(f"{_ce('close')} تم إيقاف البثّ والخروج من المكالمة.")
     except Exception as err:
@@ -1378,6 +1418,8 @@ async def on_vc_callback(callback: CallbackQuery, bot: Bot) -> None:
     cid = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else callback.message.chat.id
 
     if action == "close":
+        _stop_vc_ticker(cid)
+        _last_card_msg.pop(cid, None)
         await callback.answer("تم الإغلاق")
         try:
             await callback.message.delete()

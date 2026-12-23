@@ -1513,7 +1513,8 @@ async def on_yout_trigger(message: Message) -> None:
         yt_u = _YOUTUBE_URL_RE.search(query).group(0)
         st_aud = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب الصوت (<b>MP3</b>) من رابط يوتيوب...")
         try:
-            me = await bot.get_me()
+            _bot = message.bot
+            me = await _bot.get_me()
             bot_u = me.username or "suraakibot"
             from vc_player import bridge_fetch_yt_media
             fid, dur, title, perf, _err = await bridge_fetch_yt_media(yt_u, bot_u, want="audio", timeout=35.0)
@@ -1526,7 +1527,7 @@ async def on_yout_trigger(message: Message) -> None:
                 kb = InlineKeyboardMarkup(inline_keyboard=[[
                     _mbtn("شاركها", switch_inline_query=f"يوت {title or 'music'}", style="success", icon_key="share_green"),
                 ]])
-                await bot.send_audio(
+                await _bot.send_audio(
                     chat_id=message.chat.id,
                     audio=fid,
                     title=title or None,
@@ -1543,9 +1544,10 @@ async def on_yout_trigger(message: Message) -> None:
                 f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.{dev_d}\n"
                 f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code>."
             )
-        except Exception:
+        except Exception as _exc:
+            dev_d = f"\n<code>{_esc(f'{type(_exc).__name__}: {_exc}'[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id()) else ""
             try:
-                await st_aud.edit_text(f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.")
+                await st_aud.edit_text(f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.{dev_d}")
             except TelegramAPIError:
                 pass
         return
