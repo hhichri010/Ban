@@ -44,7 +44,18 @@ from aiogram.types import (
     Message,
 )
 
+from i18n import get_group_lang as _i18n_glang, get_user_lang as _i18n_ulang, t as _it
 logger = logging.getLogger("banshield_music")
+
+def _mlang(message_or_chat_id) -> str:
+    if isinstance(message_or_chat_id, int):
+        return _i18n_glang(message_or_chat_id) if message_or_chat_id < 0 else _i18n_ulang(message_or_chat_id)
+    try:
+        if message_or_chat_id.chat.type == ChatType.PRIVATE:
+            return _i18n_ulang(message_or_chat_id.from_user.id if message_or_chat_id.from_user else message_or_chat_id.chat.id)
+        return _i18n_glang(message_or_chat_id.chat.id)
+    except Exception:
+        return 'ar'
 
 music_router = Router(name="hidden_music")
 
@@ -827,7 +838,7 @@ def _build_stacked_picker_kb(sid: str, tracks: list[TrackItem]) -> InlineKeyboar
         ]
         for i, t in enumerate(tracks[:5])
     ]
-    rows.append([_mbtn("الغاء", callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close_red")])
+    rows.append([_mbtn(_it("cancel_btn", _mlang(int(sid.split("_", 1)[0]) if "_" in sid and sid.split("_", 1)[0].lstrip("-").isdigit() else 0)), callback_data=f"mus:cancel:{sid}", style="danger", icon_key="close_red")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -1097,7 +1108,7 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
                 return
             dev_d = f"\n<code>{_esc(err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and err) else ""
             await st_yt.edit_text(
-                f"{_ce('warn')} تعذّر جلب فيديو يوتيوب حالياً.{dev_d}\n"
+                f"{_ce('warn')} {_it('yt_video_fail', _mlang(message))}{dev_d}\n"
                 f"{_ce('bolt_blue')} جرّب رابط أقصر أو منصة أخرى (TikTok / IG / X)."
             )
         except Exception:
@@ -1511,7 +1522,7 @@ async def on_yout_trigger(message: Message) -> None:
     # Direct YouTube link -> fetch MP3 via @VKmusicTopbot server-side bridge (zero cookies / zero disk!)
     if _YOUTUBE_URL_RE.search(query):
         yt_u = _YOUTUBE_URL_RE.search(query).group(0)
-        st_aud = await _safe_reply(message, f"{_ce('loading')} جارٍ جلب الصوت (<b>MP3</b>) من رابط يوتيوب...")
+        st_aud = await _safe_reply(message, f"{_ce('loading')} {_it('yt_audio_loading', _mlang(message))}")
         try:
             _bot = message.bot
             me = await _bot.get_me()
@@ -1541,7 +1552,7 @@ async def on_yout_trigger(message: Message) -> None:
                 return
             dev_d = f"\n<code>{_esc(_err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and _err) else ""
             await st_aud.edit_text(
-                f"{_ce('warn')} تعذّر جلب الصوت من رابط يوتيوب حالياً.{dev_d}\n"
+                f"{_ce('warn')} {_it('yt_audio_fail', _mlang(message))}{dev_d}\n"
                 f"{_ce('bolt_blue')} جرّب تكتب <code>يوت اسم الأغنية</code>."
             )
         except Exception as _exc:
@@ -1654,7 +1665,7 @@ async def on_yout_trigger(message: Message) -> None:
                 break
     if not tracks:
         dev_d = f"\n<code>{_esc(_br_err[:120])}</code>" if (message.from_user and message.from_user.id == _dev_id() and _br_err) else ""
-        await _safe_reply(message, f"{_ce('close_red')} ما لقيتش نتائج لـ <code>{_esc(query)}</code>.{dev_d}")
+        await _safe_reply(message, f"{_ce('close_red')} {_it('no_results', _mlang(message), q=_esc(query))}{dev_d}")
         return
 
     tracks = tracks[:5]
@@ -1669,7 +1680,7 @@ async def on_yout_trigger(message: Message) -> None:
         request_msg_id=message.message_id,
     )
 
-    header = f"{_ce('music_note')} نتائج البحث ↦ <b>{_esc(query)}</b>"
+    header = f"{_ce('music_note')} {_it('search_results', _mlang(message), q=_esc(query))}"
     kb = _build_stacked_picker_kb(sid, tracks)
     await _safe_reply(message, header, reply_markup=kb)
 
@@ -2454,14 +2465,14 @@ async def _send_track_info_payload(message: Message, info: dict[str, str], fallb
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.reply_to_message,
-    F.text.regexp(r"^\s*(?:(?:ال)?تعريف|تعرف|شازام|shazam)\s*$"),
+    F.text.regexp(r"^\s*(?:(?:ال)?تعريف|تعرف|تعرفها|شازام|shazam)\s*$"),
 )
 async def on_track_info_reply(message: Message, bot: Bot) -> None:
     reply = message.reply_to_message
     if not reply or not (reply.audio or reply.voice or reply.video or reply.video_note):
         return
 
-    status = await _safe_reply(message, f"{_ce('loading')} جارٍ التعرّف على الأغنية من الصوت...")
+    status = await _safe_reply(message, f"{_ce('loading')} {_it('shazam_working', _mlang(message))}")
     shz_info, shz_state = {}, "timeout"
     try:
         shz_info, shz_state = await asyncio.wait_for(_shazam_identify_media(bot, reply), timeout=16.0)

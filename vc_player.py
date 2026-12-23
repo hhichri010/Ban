@@ -60,6 +60,7 @@ from aiogram.types import (
     Message,
 )
 
+from i18n import get_group_lang as _vc_glang, t as _vct
 logger = logging.getLogger("banshield_vc")
 
 vc_router = Router(name="voice_chat_player")
@@ -363,6 +364,7 @@ class VCTrack:
     offset_sec: float = 0.0
     stream_url: str = ""
     is_live: bool = False
+    is_video: bool = False
 
 
 _pyro_app: Any = None
@@ -517,7 +519,7 @@ def _format_exc_short(err: BaseException) -> str:
     return f"{base} @ {' -> '.join(frames)}"[:360]
 
 
-def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = False) -> Any:
+def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = False, force_audio_only: bool = False) -> Any:
     kwargs: dict[str, Any] = {}
     if is_live:
         kwargs["ffmpeg_parameters"] = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -525,7 +527,8 @@ def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = F
         kwargs["ffmpeg_parameters"] = f"-ss {start_at}"
     flags = getattr(MediaStream, "Flags", None)
     ignore_flag = getattr(flags, "IGNORE", None) if flags is not None else None
-    if ignore_flag is not None and (is_live or Path(str(target)).suffix.lower() in _AUDIO_EXTS):
+    is_audio_only = force_audio_only or is_live or Path(str(target)).suffix.lower() in _AUDIO_EXTS
+    if ignore_flag is not None and is_audio_only:
         kwargs["video_flags"] = ignore_flag
     try:
         return MediaStream(str(target), **kwargs)
@@ -534,18 +537,18 @@ def _build_media_stream(target: str | Path, start_at: int = 0, is_live: bool = F
         return MediaStream(str(target), **kwargs)
 
 
-async def _play_stream(chat_id: int, track: VCTrack, start_at: int = 0) -> None:
+async def _play_stream(chat_id: int, track: VCTrack, start_at: int = 0, force_audio_only: bool = False) -> None:
     if track.is_live and track.stream_url:
         track.offset_sec = 0.0
         track.started_at = time.monotonic()
-        stream = _build_media_stream(track.stream_url, start_at=0, is_live=True)
+        stream = _build_media_stream(track.stream_url, start_at=0, is_live=True, force_audio_only=True)
         await _tgcalls.play(chat_id, stream)
         return
     if not track.file_path.exists() or track.file_path.stat().st_size <= 0:
         raise FileNotFoundError(f"VC media file missing or empty: {track.file_path}")
     track.offset_sec = float(max(0, start_at))
     track.started_at = time.monotonic()
-    stream = _build_media_stream(track.file_path, start_at=start_at, is_live=False)
+    stream = _build_media_stream(track.file_path, start_at=start_at, is_live=False, force_audio_only=force_audio_only)
     await _tgcalls.play(chat_id, stream)
 
 
@@ -597,7 +600,7 @@ async def _play_next(chat_id: int, notify_end: bool = False) -> None:
             await _delete_vc_card(bot, chat_id)
             await bot.send_message(
                 chat_id=chat_id,
-                text=f"{_ce('check_blue')} <b>{_BRAND}</b>\nانتهى البثّ وغادر المساعد المكالمة بهدوء.",
+                text=f"{_ce('check_blue')} <b>{_BRAND}</b>\n{_vct('vc_ended', _vc_glang(chat_id))}",
             )
         except TelegramAPIError:
             pass
@@ -635,7 +638,7 @@ async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
         last_err: Exception | None = None
         for attempt in range(3):
             try:
-                await _play_stream(chat_id, track, start_at=0)
+                await _play_stream(chat_id, track, start_at=0, force_audio_only=(attempt == 2 and track.is_video))
                 _last_vc_play_error = ""
                 return 0
             except Exception as err:
@@ -770,32 +773,45 @@ async def _ensure_assistant_in_chat(bot: Bot, chat_id: int) -> tuple[bool, str]:
 
 async def _download_replied_media(bot: Bot, message: Message) -> VCTrack | None:
     reply = message.reply_to_message
-    if not reply or not (reply.audio or reply.voice or reply.video):
+    if not reply or not (reply.audio or reply.voice or reply.video or reply.video_note or reply.animation):
         return None
-    media = reply.audio or reply.voice or reply.video
-    default_title = "مقطع صوتي" if (reply.audio or reply.voice) else "فيديو"
+    is_vid = bool(reply.video or reply.video_note or reply.animation)
+    media = reply.audio or reply.voice or reply.video or reply.video_note or reply.animation
+    default_title = "فيديو" if is_vid else "مقطع صوتي"
     title = (getattr(media, "title", None) or getattr(media, "file_name", None) or default_title)[:80]
-    artist = (getattr(media, "performer", None) or "SURAAKI Audio")[:60]
+    artist = (getattr(media, "performer", None) or ("SURAAKI Video" if is_vid else "SURAAKI Audio"))[:60]
     dur = int(getattr(media, "duration", 0) or 0)
     ext = ".mp3" if reply.audio else (".ogg" if reply.voice else ".mp4")
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="banshield_vc_"))
     target = tmp_dir / f"track{ext}"
+    downloaded = False
     try:
         fi = await bot.get_file(media.file_id)
-        if not fi.file_path:
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-            return None
-        await bot.download_file(fi.file_path, destination=target)
-        requester = message.from_user.full_name if message.from_user else "عضو"
-        return VCTrack(
-            title=title, artist=artist, duration_sec=dur, file_path=target,
-            requester=requester, tmp_dir=tmp_dir, request_msg_id=message.message_id,
-        )
+        if fi.file_path:
+            await bot.download_file(fi.file_path, destination=target)
+            downloaded = target.exists() and target.stat().st_size > 0
     except Exception as err:
-        logger.warning("vc download reply media failed: %s", err)
+        logger.warning("vc bot.download_file failed (trying userbot fallback): %s", err)
+
+    if not downloaded and _pyro_app is not None and _vc_ready:
+        try:
+            pm = await _pyro_app.get_messages(reply.chat.id, reply.message_id)
+            if pm:
+                res_p = await asyncio.wait_for(_pyro_app.download_media(pm, file_name=str(target)), timeout=45.0)
+                downloaded = bool(res_p and target.exists() and target.stat().st_size > 0)
+        except Exception as perr:
+            logger.warning("vc userbot download fallback failed: %s", perr)
+
+    if not downloaded:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         return None
+    requester = message.from_user.full_name if message.from_user else "عضو"
+    return VCTrack(
+        title=title, artist=artist, duration_sec=dur, file_path=target,
+        requester=requester, tmp_dir=tmp_dir, request_msg_id=message.message_id,
+        is_video=is_vid,
+    )
 
 
 async def _download_search_for_vc(query: str, requester: str, req_msg_id: int) -> VCTrack | None:
@@ -1024,7 +1040,7 @@ async def _vc_ticker_loop(bot: Bot, chat_id: int, message_id: int) -> None:
 async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) -> None:
     if pos == 0:
         await _delete_vc_card(bot, chat_id)
-    caption = _now_playing_text(track, pos)
+    caption = _now_playing_text(track, pos, lang=_vc_glang(chat_id))
     kb = _vc_controls_kb(chat_id) if pos == 0 else None
     sent: Message | None = None
     banner_bytes, banner_fn = _pick_vc_banner_bytes(chat_id) if pos == 0 else (b"", "suraaki_live.jpg")
@@ -1218,7 +1234,7 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
     parts = message.text.strip().split(maxsplit=1)
     query = parts[1].strip() if len(parts) > 1 else ""
     reply = message.reply_to_message
-    has_reply_media = bool(reply and (reply.audio or reply.voice or reply.video))
+    has_reply_media = bool(reply and (reply.audio or reply.voice or reply.video or reply.video_note or reply.animation))
 
     if not query and not has_reply_media:
         await _send_usage_card(message)
@@ -1238,7 +1254,7 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
 
     status = await message.reply(
         f"{_ce('loading')} <b>{_BRAND}</b> {_ce('music_note')}\n"
-        f"{_ce('wave_green')} جارٍ تجهيز المساعد والمقطع..."
+        f"{_ce('wave_green')} {_vct('vc_preparing', _vc_glang(message.chat.id))}"
     )
 
     joined, reason = await _ensure_assistant_in_chat(bot, message.chat.id)
@@ -1265,7 +1281,7 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
         if "no active" in low or "groupcall" in low or "not found" in low:
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
-                f"لم يتم العثور على مكالمة نشطة — يرجى بدء المكالمة أولاً.{dev_note}"
+                f"{_vct('vc_no_call', _vc_glang(message.chat.id))}{dev_note}"
             )
         elif "telegramservererror" in err_short_low and "connect_call" in err_short_low:
             dev_hint = (
@@ -1293,7 +1309,7 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
                 return
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
-                f"تعذّر ربط بثّ الصوت في المكالمة بعد 3 محاولات.{dev_hint}{dev_note}"
+                f"{_vct('vc_connect_fail', _vc_glang(message.chat.id))}{dev_hint}{dev_note}"
             )
         else:
             await status.edit_text(
@@ -1347,7 +1363,7 @@ async def on_vc_text_control(message: Message, bot: Bot) -> None:
             await message.reply(f"{_ce('shield')} تم إلغاء الكتم.", reply_markup=_vc_controls_kb(cid))
         elif t == "تخطي":
             await _play_next(cid, notify_end=True)
-            await message.reply(f"{_ce('refresh')} تم تخطي المقطع.")
+            await message.reply(f"{_ce('refresh')} {_vct('vc_skipped', _vc_glang(message.chat.id))}")
         elif t in {"ايقاف", "إيقاف", "انهاء", "إنهاء", "اسكت", "كافي"}:
             async with _lock:
                 q = _queues.pop(cid, None)
@@ -1359,7 +1375,7 @@ async def on_vc_text_control(message: Message, bot: Bot) -> None:
                 _muted[cid] = False
                 await _delete_vc_card(bot, cid)
             await _leave_call_safe(cid)
-            await message.reply(f"{_ce('close')} تم إيقاف البثّ والخروج من المكالمة.")
+            await message.reply(f"{_ce('close')} {_vct('vc_stopped', _vc_glang(message.chat.id))}")
     except Exception as err:
         logger.warning("vc control failed: %s", err)
         await message.reply(f"{_ce('warn')} ما فمّاش تشغيل حالياً في المكالمة.")
