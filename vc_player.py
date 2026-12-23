@@ -1003,7 +1003,14 @@ async def _vc_ticker_loop(bot: Bot, chat_id: int, message_id: int) -> None:
                 if "message to edit not found" in msg_l or "chat not found" in msg_l:
                     break
                 if "not modified" not in msg_l:
-                    await asyncio.sleep(2)
+                    try:
+                        await bot.edit_message_reply_markup(
+                            chat_id=chat_id,
+                            message_id=message_id,
+                            reply_markup=_strip_kb(_vc_controls_kb(chat_id)),
+                        )
+                    except TelegramAPIError:
+                        await asyncio.sleep(2)
     except asyncio.CancelledError:
         pass
     finally:
@@ -1057,6 +1064,8 @@ async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) ->
             )
     if sent is not None and pos == 0:
         _last_card_msg[chat_id] = sent.message_id
+        _stop_vc_ticker(chat_id)
+        _vc_tickers[chat_id] = asyncio.create_task(_vc_ticker_loop(bot, chat_id, sent.message_id))
 
 
 # ──────────────────── Group-Only Interactive Commands Menu ────────────────────
