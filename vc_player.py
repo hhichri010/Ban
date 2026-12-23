@@ -633,7 +633,7 @@ async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
         _paused[chat_id] = False
         _muted[chat_id] = False
         last_err: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 await _play_stream(chat_id, track, start_at=0)
                 _last_vc_play_error = ""
@@ -644,10 +644,11 @@ async def _enqueue_and_play(chat_id: int, track: VCTrack) -> int:
                 err_short = _format_exc_short(err)
                 _last_vc_play_error = err_short
                 is_transient = err_name in {"TelegramServerError", "TimeoutError", "OSError"} or "connect_call" in err_short.lower()
-                if attempt == 0 and is_transient:
-                    logger.warning("vc play transient error (retrying once) chat=%s: %s", chat_id, err_short)
+                if attempt < 2 and is_transient:
+                    wait_s = 1.5 if attempt == 0 else 2.5
+                    logger.warning("vc play transient error (attempt %d/3, retrying in %.1fs) chat=%s: %s", attempt + 1, wait_s, chat_id, err_short)
                     await _leave_call_safe(chat_id)
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(wait_s)
                     continue
                 logger.warning("vc play failed chat=%s: %s", chat_id, err_short, exc_info=True)
                 break
@@ -1271,9 +1272,28 @@ async def on_vc_play(message: Message, bot: Bot) -> None:
                 f"\n{_ce('bolt_blue')} <b>التشخيص :</b> اتصال MTProto نجح، لكن ربط الصوت WebRTC/UDP فشل (قد تكون الاستضافة تمنع UDP أو ضغط مؤقت من تلغرام)."
                 if message.from_user.id == _DEV_ID else ""
             )
+            # If py-tgcalls actually joined the group call despite the server error, still render the VC controls card
+            still_in_call = False
+            try:
+                if _tgcalls and _vc_ready:
+                    calls = getattr(_tgcalls, "calls", None)
+                    if isinstance(calls, dict) and message.chat.id in calls:
+                        still_in_call = True
+            except Exception:
+                pass
+            if still_in_call:
+                _current[message.chat.id] = track
+                _paused[message.chat.id] = False
+                _muted[message.chat.id] = False
+                try:
+                    await status.delete()
+                except TelegramAPIError:
+                    pass
+                await _send_vc_card(bot, message.chat.id, track, 0)
+                return
             await status.edit_text(
                 f"{_ce('warn')} <b>{_BRAND}</b>\n"
-                f"تعذّر ربط بثّ الصوت في المكالمة بعد محاولتين.{dev_hint}{dev_note}"
+                f"تعذّر ربط بثّ الصوت في المكالمة بعد 3 محاولات.{dev_hint}{dev_note}"
             )
         else:
             await status.edit_text(
