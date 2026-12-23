@@ -1862,6 +1862,7 @@ async def on_vc_restart_dev(message: Message) -> None:
 # ──────────────────── Userbot Bridge (@VoiceShazamBot Fallback) ────────────────────
 
 _BRIDGE_BOT = os.getenv("SHAZAM_BRIDGE_BOT", "@VoiceShazamBot").strip() or "@VoiceShazamBot"
+_BRIDGE_BOT_BACKUP = os.getenv("BACKUP_BRIDGE_BOT", "@vkmusic_bot").strip() or "@vkmusic_bot"
 _bridge_lock = asyncio.Lock()
 _bridge_joined: set[str] = set()
 _bridge_waiters: dict[str, asyncio.Future[tuple[str, int, str, str]]] = {}
@@ -2019,6 +2020,22 @@ async def on_bridge_relay_audio(message: Message) -> None:
 
 
 async def bridge_fetch_file_id(query: str, bot_username: str, timeout: float = 25.0) -> tuple[str, int, str, str, str]:
+    targets = [_BRIDGE_BOT]
+    if _BRIDGE_BOT_BACKUP and _BRIDGE_BOT_BACKUP.lstrip("@").lower() != _BRIDGE_BOT.lstrip("@").lower():
+        targets.append(_BRIDGE_BOT_BACKUP)
+    last_err = ""
+    for idx, tgt in enumerate(targets):
+        t_out = min(timeout, 12.0) if idx == 0 and len(targets) > 1 else timeout
+        fid, dur, title, perf, err = await _bridge_fetch_file_id_single(query, bot_username, tgt, timeout=t_out)
+        if fid:
+            if idx > 0:
+                logger.info("bridge_fetch_file_id succeeded via backup bot %s", tgt)
+            return fid, dur, title, perf, ""
+        last_err = f"{tgt}:{err}" if not last_err else f"{last_err} | {tgt}:{err}"
+    return "", 0, "", "", last_err
+
+
+async def _bridge_fetch_file_id_single(query: str, bot_username: str, bridge_bot: str, timeout: float = 25.0) -> tuple[str, int, str, str, str]:
     """Fetch audio via SHAZAM_BRIDGE_BOT using server-side copy_message to our bot (0 download, 0 disk).
     Automatically joins force-sub channels and deletes temporary messages in both chats.
     Returns (file_id, duration_sec, title, performer, err_msg).
@@ -2032,7 +2049,7 @@ async def bridge_fetch_file_id(query: str, bot_username: str, timeout: float = 2
     if not _vc_ready or _pyro_app is None:
         return "", 0, "", "", "assistant_not_ready"
 
-    target = _BRIDGE_BOT.lstrip("@")
+    target = bridge_bot.lstrip("@")
     async with _bridge_lock:
         to_delete: list[int] = []
         relay_msg_id = 0
@@ -2473,6 +2490,22 @@ async def bridge_fetch_yt_media(
 
 
 async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) -> tuple[list[str], str]:
+    targets = [_BRIDGE_BOT]
+    if _BRIDGE_BOT_BACKUP and _BRIDGE_BOT_BACKUP.lstrip("@").lower() != _BRIDGE_BOT.lstrip("@").lower():
+        targets.append(_BRIDGE_BOT_BACKUP)
+    last_err = ""
+    for idx, tgt in enumerate(targets):
+        t_out = min(timeout, 10.0) if idx == 0 and len(targets) > 1 else timeout
+        titles, err = await _bridge_list_tracks_single(query, tgt, limit=limit, timeout=t_out)
+        if titles:
+            if idx > 0:
+                logger.info("bridge_list_tracks succeeded via backup bot %s", tgt)
+            return titles, ""
+        last_err = f"{tgt}:{err}" if not last_err else f"{last_err} | {tgt}:{err}"
+    return [], last_err
+
+
+async def _bridge_list_tracks_single(query: str, bridge_bot: str, limit: int = 5, timeout: float = 18.0) -> tuple[list[str], str]:
     """Query SHAZAM_BRIDGE_BOT via assistant userbot and return the first `limit` track button labels.
     Deletes temporary messages in the bridge chat. Returns (titles_list, err_msg).
     """
@@ -2484,7 +2517,7 @@ async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) 
         logger.warning("bridge_list_tracks skipped: %s", err_nr)
         return [], err_nr
 
-    target = _BRIDGE_BOT.lstrip("@")
+    target = bridge_bot.lstrip("@")
     async with _bridge_lock:
         to_delete: list[int] = []
         try:
@@ -2546,6 +2579,20 @@ async def bridge_list_tracks(query: str, limit: int = 5, timeout: float = 18.0) 
                                     to_delete.append(rid)
                             deadline = max(deadline, time.monotonic() + 14.0)
                             break
+
+                    if "3 أحرف على الأقل" in txt or "at least 3" in txt.lower():
+                        return [], "min_3_chars"
+
+                    if txt and kb:
+                        # Support @vkmusic_bot numbered text list ("1. Artist - Song (3:35)")
+                        num_lines = [
+                            re.sub(r"^\s*\d+[\.\)]\s*", "", ln).strip()
+                            for ln in txt.splitlines()
+                            if re.match(r"^\s*\d+[\.\)]\s+\S+", ln)
+                        ]
+                        num_lines = [re.sub(r"\s*\(\d{1,2}:\d{2}\)\s*$", "", ln).strip() for ln in num_lines]
+                        if num_lines:
+                            return num_lines[:limit], ""
 
                     if kb:
                         found: list[str] = []
