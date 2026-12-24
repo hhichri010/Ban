@@ -530,7 +530,9 @@ async def _try_bandcamp_fast(direct_url: str, fallback_query: str) -> tuple[byte
             return raw, dur, ext, ""
         last_err = "[bandcamp] paid/preview" if (raw and 0 < dur <= 35) else (err or "[bandcamp] failed")
     return b"", 0, "", last_err
-_HAS_YTDLP = shutil.which("yt-dlp") is not None
+import importlib.util as _ilu, sys as _sys
+_YTDLP_CMD: list[str] = ["yt-dlp"] if shutil.which("yt-dlp") else ([_sys.executable, "-m", "yt_dlp"] if _ilu.find_spec("yt_dlp") else [])
+_HAS_YTDLP = bool(_YTDLP_CMD)
 _HAS_FFMPEG = shutil.which("ffmpeg") is not None
 _HAS_FFPROBE = shutil.which("ffprobe") is not None
 _HAS_NODE = shutil.which("node") is not None
@@ -619,7 +621,7 @@ async def _search_ytdlp(prefix: str, query: str, source: str, limit: int = 5, us
     if not _HAS_YTDLP:
         return []
     args = [
-        "yt-dlp",
+        *_YTDLP_CMD,
         "--flat-playlist",
         "--dump-json",
         "--no-warnings",
@@ -952,7 +954,7 @@ def _download_other_video_sync(url: str) -> tuple[bytes, str, int, str]:
     try:
         out_tmpl = str(tmp_dir / "video.%(ext)s")
         cmd = [
-            "yt-dlp",
+            *_YTDLP_CMD,
             "--no-playlist",
             "--no-warnings",
             "--geo-bypass",
@@ -1003,7 +1005,7 @@ async def _download_other_video_async(url: str, timeout_s: int = 25) -> tuple[by
     try:
         out_tmpl = str(tmp_dir / "video.%(ext)s")
         cmd = [
-            "yt-dlp",
+            *_YTDLP_CMD,
             "--no-playlist",
             "--no-warnings",
             "--geo-bypass",
