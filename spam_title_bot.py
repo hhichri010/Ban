@@ -1,5 +1,5 @@
 """
-BanShield AI v115 — عربي/EN/PT/RU + منع الإباحي المشدّد (كشف الطُعم الروسي و18+ + عتبة مجمّعة NSFWJS) + إيموجي مميّز.
+BanShield AI v117 — حماية إباحي متعددة الطبقات (NSFWJS + Sightengine + قفل ميديا الجُدد + تقييد فوري) + رفع قيود.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -106,6 +106,7 @@ NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.40") or "0.40")
 NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.50") or "0.50")
 NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.55") or "0.55")
 NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.60") or "0.60")
+MEDIA_LOCK_MIN_MSGS = int(os.getenv("MEDIA_LOCK_MIN_MSGS", "5") or "5")
 
 AI_SYSTEM_PROMPT = (
     "أنت BanShield AI، مساعد أمني عربي متخصص حصرياً في:\n"
@@ -684,8 +685,14 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
             return "", 0.0
         if has_custom:
             res = await _scan_via_custom_nsfwjs(img_bytes)
-            _cache_nsfw_result(uniq_id, res)
-            return res
+            # If NSFWJS caught it directly, return immediately (saves Sightengine quota)
+            if res[0]:
+                _cache_nsfw_result(uniq_id, res)
+                return res
+            # Borderline image (e.g. censored 18+ overlay) -> verify with Sightengine if configured
+            if not (has_se and res[1] >= 0.35):
+                _cache_nsfw_result(uniq_id, res)
+                return res
         form = aiohttp.FormData()
         form.add_field("models", "nudity-2.1")
         form.add_field("api_user", SIGHTENGINE_USER)
@@ -822,6 +829,8 @@ class GroupConfig:
     anti_flood: bool = True
     anti_link: bool = True
     anti_nsfw: bool = False
+    nsfw_strict: bool = True
+    new_member_media_lock: bool = False
     welcome_enabled: bool = True
     lock_mode: bool = False
     expire_hours: int = 0
@@ -878,6 +887,8 @@ class Database:
                     anti_flood        INTEGER NOT NULL DEFAULT 1,
                     anti_link         INTEGER NOT NULL DEFAULT 1,
                     anti_nsfw         INTEGER NOT NULL DEFAULT 0,
+                    nsfw_strict       INTEGER NOT NULL DEFAULT 1,
+                    new_member_media_lock INTEGER NOT NULL DEFAULT 0,
                     welcome_enabled   INTEGER NOT NULL DEFAULT 1,
                     lock_mode         INTEGER NOT NULL DEFAULT 0,
                     expire_hours      INTEGER NOT NULL DEFAULT 0,
@@ -1004,6 +1015,8 @@ class Database:
                 ("groups", "welcome_text", "TEXT NOT NULL DEFAULT ''"),
                 ("groups", "last_report_day", "TEXT NOT NULL DEFAULT ''"),
                 ("groups", "anti_nsfw", "INTEGER NOT NULL DEFAULT 0"),
+                ("groups", "nsfw_strict", "INTEGER NOT NULL DEFAULT 1"),
+                ("groups", "new_member_media_lock", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "warnings", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "expires_at", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "msg_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -1036,6 +1049,8 @@ class Database:
             anti_flood=bool(row["anti_flood"]),
             anti_link=bool(row["anti_link"]),
             anti_nsfw=bool(row["anti_nsfw"]) if "anti_nsfw" in row.keys() else False,
+            nsfw_strict=bool(row["nsfw_strict"]) if "nsfw_strict" in row.keys() else True,
+            new_member_media_lock=bool(row["new_member_media_lock"]) if "new_member_media_lock" in row.keys() else False,
             welcome_enabled=bool(row["welcome_enabled"]),
             lock_mode=bool(row["lock_mode"]),
             expire_hours=int(row["expire_hours"]),
@@ -1056,7 +1071,7 @@ class Database:
 
     def update_group_flag(self, chat_id: int, field: str, value: str | int) -> None:
         allowed = {
-            "mode", "anti_flood", "anti_link", "anti_nsfw", "welcome_enabled", "lock_mode",
+            "mode", "anti_flood", "anti_link", "anti_nsfw", "nsfw_strict", "new_member_media_lock", "welcome_enabled", "lock_mode",
             "expire_hours", "log_chat_id", "trust_target", "captcha_mode",
             "captcha_max_tries", "block_forwards", "block_short_links",
             "welcome_text", "last_report_day",
@@ -1320,6 +1335,10 @@ class Database:
                 (chat_id, user_id, full_name[:120], now),
             )
 
+    def get_member_msg_count(self, chat_id: int, user_id: int) -> int:
+        row = self.conn.execute("SELECT msg_count FROM member_activity WHERE chat_id=? AND user_id=?", (chat_id, user_id)).fetchone()
+        return int(row[0]) if row else 0
+
     def get_activity_count(self, chat_id: int, user_id: int) -> int:
         row = self.conn.execute("SELECT msg_count FROM member_activity WHERE chat_id = ? AND user_id = ?", (chat_id, user_id)).fetchone()
         return int(row["msg_count"]) if row else 0
@@ -1356,9 +1375,9 @@ class Database:
                 cid = int(g.get("chat_id", 0))
                 if cid in allowed_chat_ids:
                     self.conn.execute(
-                        "INSERT OR REPLACE INTO groups (chat_id, title, mode, anti_flood, anti_link, anti_nsfw, welcome_enabled, lock_mode, expire_hours, log_chat_id, trust_target, captcha_mode, captcha_max_tries, block_forwards, block_short_links, welcome_text, last_report_day, max_msgs, window_sec) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (cid, str(g.get("title", "")), str(g.get("mode", "auto")), int(g.get("anti_flood", 1)), int(g.get("anti_link", 1)), int(g.get("anti_nsfw", 0)), int(g.get("welcome_enabled", 1)), int(g.get("lock_mode", 0)), int(g.get("expire_hours", 0)), int(g.get("log_chat_id", 0)), int(g.get("trust_target", 50)), str(g.get("captcha_mode", "math")), int(g.get("captcha_max_tries", 3)), int(g.get("block_forwards", 1)), int(g.get("block_short_links", 1)), str(g.get("welcome_text", "")), str(g.get("last_report_day", "")), int(g.get("max_msgs", 5)), float(g.get("window_sec", 4.0))),
+                        "INSERT OR REPLACE INTO groups (chat_id, title, mode, anti_flood, anti_link, anti_nsfw, nsfw_strict, new_member_media_lock, welcome_enabled, lock_mode, expire_hours, log_chat_id, trust_target, captcha_mode, captcha_max_tries, block_forwards, block_short_links, welcome_text, last_report_day, max_msgs, window_sec) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (cid, str(g.get("title", "")), str(g.get("mode", "auto")), int(g.get("anti_flood", 1)), int(g.get("anti_link", 1)), int(g.get("anti_nsfw", 0)), int(g.get("nsfw_strict", 1)), int(g.get("new_member_media_lock", 0)), int(g.get("welcome_enabled", 1)), int(g.get("lock_mode", 0)), int(g.get("expire_hours", 0)), int(g.get("log_chat_id", 0)), int(g.get("trust_target", 50)), str(g.get("captcha_mode", "math")), int(g.get("captcha_max_tries", 3)), int(g.get("block_forwards", 1)), int(g.get("block_short_links", 1)), str(g.get("welcome_text", "")), str(g.get("last_report_day", "")), int(g.get("max_msgs", 5)), float(g.get("window_sec", 4.0))),
                     )
                     counts["groups"] += 1
             for p in data.get("promoted_users", []):
@@ -1613,7 +1632,8 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         f"{ce('clock')} المدة: <b>{fmt_expire_label(cfg.expire_hours)}</b> | الطوارئ: <b>{'مقفول' if cfg.lock_mode else 'مفتوح'}</b>\n"
         f"{ce('link')} المختصرة: <b>{'مفعّل' if cfg.block_short_links else 'معطّل'}</b> | التحويلات: <b>{'ممنوع' if cfg.block_forwards else 'مسموح'}</b>\n"
         f"{ce('wave')} الترحيب: <b>{'مفعّل' if cfg.welcome_enabled else 'معطّل'}</b> | الروابط: <b>{'مفعّل' if cfg.anti_link else 'معطّل'}</b> | التكرار: <b>{'مفعّل' if cfg.anti_flood else 'معطّل'}</b>\n"
-        f"{ce('blocked')} {('منع الإباحي' if get_group_lang(chat_id) == 'ar' else ('Anti-NSFW' if get_group_lang(chat_id) == 'en' else 'Anti-NSFW'))}: <b>{((('مفعّل' if cfg.anti_nsfw else 'معطّل') if get_group_lang(chat_id) == 'ar' else (('ON' if cfg.anti_nsfw else 'OFF') if get_group_lang(chat_id) == 'en' else ('ON' if cfg.anti_nsfw else 'OFF'))))}</b>\n"
+        f"{ce('blocked')} {('منع الإباحي' if get_group_lang(chat_id) == 'ar' else 'Anti-NSFW')}: <b>{(('مفعّل' if cfg.anti_nsfw else 'معطّل') if get_group_lang(chat_id) == 'ar' else ('ON' if cfg.anti_nsfw else 'OFF'))}</b> | {('تقييد فوري' if get_group_lang(chat_id) == 'ar' else 'Strict')}: <b>{(('مفعّل' if cfg.nsfw_strict else 'معطّل') if get_group_lang(chat_id) == 'ar' else ('ON' if cfg.nsfw_strict else 'OFF'))}</b>\n"
+        f"{ce('shield')} {('قفل ميديا الجُدد' if get_group_lang(chat_id) == 'ar' else 'New-Member Media Lock')}: <b>{(('مفعّل' if cfg.new_member_media_lock else 'معطّل') if get_group_lang(chat_id) == 'ar' else ('ON' if cfg.new_member_media_lock else 'OFF'))}</b> ({MEDIA_LOCK_MIN_MSGS})\n"
         f"{ce('doc')} كلمات: <b>{len(get_db().list_banned_words(chat_id))}</b> | بيضاء: <b>{len(get_db().list_whitelist(chat_id))}</b> | السجل: <b>{log_txt}</b>\n"
         f"{ce('user_ok')} المرفوعون: <b>{st['active']}</b> | السوداء: <b>{st['blacklisted']}</b>"
     )
@@ -1650,7 +1670,11 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
             btn("سجل العمليات", style="primary", callback_data="pnl:logs", emoji_id=ce_id("doc")),
             btn("نشر زر التحقق", style="success", callback_data="pnl:publish", emoji_id=ce_id("pin")),
         ],
-        [btn(('منع الإباحي: ' + ('مفعّل' if cfg.anti_nsfw else 'معطّل')) if get_group_lang(chat_id) == 'ar' else ('Anti-NSFW: ' + ('ON' if cfg.anti_nsfw else 'OFF')), style="success" if cfg.anti_nsfw else "danger", callback_data="pnl:antinsfw", emoji_id=ce_id("blocked"))],
+        [
+            btn(('منع الإباحي: ' + ('مفعّل' if cfg.anti_nsfw else 'معطّل')) if get_group_lang(chat_id) == 'ar' else ('Anti-NSFW: ' + ('ON' if cfg.anti_nsfw else 'OFF')), style="success" if cfg.anti_nsfw else "danger", callback_data="pnl:antinsfw", emoji_id=ce_id("blocked")),
+            btn(('تقييد فوري: ' + ('مفعّل' if cfg.nsfw_strict else 'معطّل')) if get_group_lang(chat_id) == 'ar' else ('Strict: ' + ('ON' if cfg.nsfw_strict else 'OFF')), style="success" if cfg.nsfw_strict else "danger", callback_data="pnl:nsfwstrict", emoji_id=ce_id("ban")),
+        ],
+        [btn(('قفل ميديا الجُدد: ' + ('مفعّل' if cfg.new_member_media_lock else 'معطّل')) if get_group_lang(chat_id) == 'ar' else ('Media Lock: ' + ('ON' if cfg.new_member_media_lock else 'OFF')), style="success" if cfg.new_member_media_lock else "danger", callback_data="pnl:medialock", emoji_id=ce_id("shield"))],
         [btn(_t("lang_btn", get_group_lang(chat_id)), style="primary", callback_data="pnl:lang", emoji_id=ce_id("globe"))],
         [btn("إغلاق اللوحة" if get_group_lang(chat_id) == "ar" else ("Close Panel" if get_group_lang(chat_id) == "en" else "Fechar Painel"), style="danger", callback_data="pnl:close", emoji_id=ce_id("close"))],
     ])
@@ -1781,7 +1805,123 @@ async def punish_spammer(bot: Bot, message: Message, user_id: int, reason: str) 
         )
     except TelegramAPIError:
         pass
-    await send_log_to_channel(bot, chat_id, f"{ce('ban')} <b>إجراء ضد السبام:</b> كتم <code>{user_id}</code> لمدة {MUTE_ON_SPAM_HOURS}س — {safe_name(reason)}.")
+    target_name = safe_name(message.from_user.full_name) if (message.from_user and message.from_user.id == user_id) else f"<code>{user_id}</code>"
+    _lg = get_group_lang(chat_id)
+    if _lg == "en":
+        _mute_txt = (
+            f"{ce('ban')} <b>User has been restricted:</b> {target_name}\n"
+            f"{ce('warn')} <b>Reason:</b> {safe_name(reason)}\n"
+            f"{ce('clock')} <b>Duration:</b> {MUTE_ON_SPAM_HOURS}h"
+        )
+    elif _lg == "pt":
+        _mute_txt = (
+            f"{ce('ban')} <b>Usuário restringido:</b> {target_name}\n"
+            f"{ce('warn')} <b>Motivo:</b> {safe_name(reason)}\n"
+            f"{ce('clock')} <b>Duração:</b> {MUTE_ON_SPAM_HOURS}h"
+        )
+    else:
+        _mute_txt = (
+            f"{ce('ban')} <b>لقد تم تقييد هذا الشخص:</b> {target_name}\n"
+            f"{ce('warn')} <b>السبب:</b> {safe_name(reason)}\n"
+            f"{ce('clock')} <b>المدة:</b> {MUTE_ON_SPAM_HOURS} ساعة"
+        )
+    await safe_send(bot, chat_id, _mute_txt)
+    await send_log_to_channel(bot, chat_id, f"{ce('ban')} <b>إجراء ضد السبام:</b> كتم {target_name} (<code>{user_id}</code>) لمدة {MUTE_ON_SPAM_HOURS}س — {safe_name(reason)}.")
+
+
+UNRESTRICT_PREFIXES = ("رفع قيود", "رفع القيود", "فك التقييد", "فك القيد", "unrestrict", "unmute")
+
+
+async def handle_unrestrict_trigger(message: Message, bot: Bot, raw_text: str) -> bool:
+    """Handles 'رفع قيود' (by reply, numeric user ID, or @username). Returns True if matched."""
+    stripped = raw_text.strip()
+    low = stripped.lower()
+    matched_prefix = ""
+    for pref in UNRESTRICT_PREFIXES:
+        if low == pref or low.startswith(pref + " "):
+            matched_prefix = pref
+            break
+    if not matched_prefix:
+        return False
+
+    chat_id = message.chat.id
+    user = message.from_user
+    if not user:
+        return True
+    _lg = get_group_lang(chat_id)
+    if user.id != DEV_ID and not await is_group_admin(bot, chat_id, user.id):
+        await safe_answer(message, f"{ce('blocked')} هذا الأمر للمشرفين فقط.")
+        return True
+
+    arg = stripped[len(matched_prefix):].strip()
+    target_id: int | None = None
+    target_name = ""
+
+    if message.reply_to_message and message.reply_to_message.from_user and not arg:
+        u = message.reply_to_message.from_user
+        target_id = u.id
+        target_name = safe_name(u.full_name)
+    elif arg.isdigit():
+        target_id = int(arg)
+        try:
+            m = await bot.get_chat_member(chat_id, target_id)
+            target_name = safe_name(m.user.full_name)
+        except TelegramAPIError:
+            target_name = f"<code>{target_id}</code>"
+    elif arg.startswith("@") and len(arg) > 1:
+        uname = arg.lstrip("@").split()[0]
+        try:
+            ch = await bot.get_chat(f"@{uname}")
+            target_id = ch.id
+            target_name = safe_name(ch.full_name or ch.title or f"@{uname}")
+        except TelegramAPIError:
+            await safe_answer(
+                message,
+                f"{ce('warn')} ما نجمتش نلقى <b>@{safe_name(uname)}</b> مباشرة من تلجرام — جرّب <b>بالردّ على رسالته</b> أو <b>بالآيدي</b>."
+            )
+            return True
+    else:
+        await safe_answer(
+            message,
+            f"{ce('info')} استعمل الأمر <b>بالردّ</b> على رسالة الشخص المقيّد، أو اكتب: <code>رفع قيود 123456789</code> أو <code>رفع قيود @username</code>."
+        )
+        return True
+
+    if not target_id:
+        return True
+
+    try:
+        await bot.restrict_chat_member(
+            chat_id=chat_id,
+            user_id=target_id,
+            permissions=ChatPermissions(
+                can_send_messages=True,
+                can_send_audios=True,
+                can_send_documents=True,
+                can_send_photos=True,
+                can_send_videos=True,
+                can_send_video_notes=True,
+                can_send_voice_notes=True,
+                can_send_polls=True,
+                can_send_other_messages=True,
+                can_add_web_page_previews=True,
+                can_invite_users=True,
+            ),
+        )
+    except TelegramAPIError as err:
+        await safe_answer(message, f"{ce('warn')} تعذّر رفع القيود: <code>{safe_name(str(err)[:120])}</code>")
+        return True
+
+    get_db().reset_warns(chat_id, target_id)
+    if _lg == "en":
+        txt = f"{ce('user_ok')} <b>Restrictions lifted for:</b> {target_name} (<code>{target_id}</code>)"
+    elif _lg == "pt":
+        txt = f"{ce('user_ok')} <b>Restrições removidas de:</b> {target_name} (<code>{target_id}</code>)"
+    else:
+        txt = f"{ce('user_ok')} <b>تم رفع القيود عن:</b> {target_name} (<code>{target_id}</code>)"
+    await safe_answer(message, txt)
+    await send_log_to_channel(bot, chat_id, f"{ce('user_ok')} <b>رفع قيود:</b> {target_name} (<code>{target_id}</code>) بواسطة {safe_name(user.full_name)}.")
+    return True
 
 
 async def start_verification_session(
@@ -2081,6 +2221,14 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
         _lg = get_group_lang(chat_id)
         _ans = ("تم تفعيل منع الإباحي." if nxt_nsfw else "تم تعطيل منع الإباحي.") if _lg == "ar" else (("Anti-NSFW enabled." if nxt_nsfw else "Anti-NSFW disabled.") if _lg == "en" else ("Anti-NSFW ativado." if nxt_nsfw else "Anti-NSFW desativado."))
         await callback.answer(_ans)
+    elif action == "nsfwstrict":
+        nxt_st = 0 if cfg.nsfw_strict else 1
+        get_db().update_group_flag(chat_id, "nsfw_strict", nxt_st)
+        await callback.answer("تم تفعيل التقييد الفوري من أول مخالفة إباحية." if nxt_st else "تم تعطيل التقييد الفوري (نظام التحذيرات).")
+    elif action == "medialock":
+        nxt_ml = 0 if cfg.new_member_media_lock else 1
+        get_db().update_group_flag(chat_id, "new_member_media_lock", nxt_ml)
+        await callback.answer(f"تم تفعيل قفل الميديا للجدد (أول {MEDIA_LOCK_MIN_MSGS} رسائل)." if nxt_ml else "تم تعطيل قفل الميديا للجدد.")
     elif action == "publish":
         me = await bot.get_me()
         await safe_send(bot, chat_id, f"{ce('shield')} <b>نظام التحقق التلقائي — {safe_name(BOT_NAME)}</b>\n\nإذا كان حسابك مقيّداً من <b>@SpamBot</b>، اضغط بالأسفل للتحقق ورفعك بلقب «{CUSTOM_TITLE}».", build_verify_button_markup(me.username or "", chat_id))
@@ -2834,8 +2982,28 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
     if low_trigger in DEV_TRIGGER_WORDS:
         await send_dev_card(message, bot)
         return
+    if raw_text and await handle_unrestrict_trigger(message, bot, raw_text):
+        return
     is_wl = get_db().is_whitelisted(chat_id, user.id)
     is_prom = get_db().is_promoted(chat_id, user.id)
+
+    if cfg.new_member_media_lock and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
+        if _extract_scannable_media(message) and get_db().get_member_msg_count(chat_id, user.id) <= MEDIA_LOCK_MIN_MSGS:
+            if not await is_group_admin(bot, chat_id, user.id):
+                try:
+                    await message.delete()
+                except TelegramAPIError:
+                    pass
+                get_db().record_daily_event(chat_id, "deleted")
+                rem = max(0, MEDIA_LOCK_MIN_MSGS - get_db().get_member_msg_count(chat_id, user.id) + 1)
+                _lg = get_group_lang(chat_id)
+                if _lg == "en":
+                    await safe_answer(message, f"{ce('shield')} <b>{safe_name(user.full_name)}</b>: Send <b>{rem}</b> clean text messages before sending media.")
+                elif _lg == "pt":
+                    await safe_answer(message, f"{ce('shield')} <b>{safe_name(user.full_name)}</b>: Envie <b>{rem}</b> mensagens de texto limpas antes de enviar mídia.")
+                else:
+                    await safe_answer(message, f"{ce('shield')} <b>{safe_name(user.full_name)}</b>: لإرسال الصور/الفيديو، اكتب <b>{rem}</b> رسائل نصيّة نظيفة أولاً.")
+                return
 
     if cfg.anti_nsfw and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
         nsfw_reason = is_nsfw_message(message, raw_text)
@@ -2863,7 +3031,7 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
                 "image_erotica": f"صورة مخالفة ({int(nsfw_score * 100)}%)",
                 "image_suggestive": f"صورة غير لائقة ({int(nsfw_score * 100)}%)",
             }.get(nsfw_reason, "محتوى إباحي")
-            if is_prom and warns >= MAX_LINK_WARNINGS:
+            if cfg.nsfw_strict or (is_prom and warns >= MAX_LINK_WARNINGS):
                 await punish_spammer(bot, message, user.id, f"محتوى إباحي ({_reason_lbl})")
             else:
                 if _lg == "en":
