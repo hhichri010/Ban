@@ -1,5 +1,5 @@
 """
-BanShield AI v114 — عربي/EN/PT + منع الإباحي (NSFWJS API / Sightengine + Metadata + كاش) + إيموجي مميّز.
+BanShield AI v115 — عربي/EN/PT/RU + منع الإباحي المشدّد (كشف الطُعم الروسي و18+ + عتبة مجمّعة NSFWJS) + إيموجي مميّز.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -102,9 +102,10 @@ SIGHTENGINE_USER = os.getenv("SIGHTENGINE_USER", "").strip()
 SIGHTENGINE_SECRET = os.getenv("SIGHTENGINE_SECRET", "").strip()
 NSFW_API_URL = os.getenv("NSFW_API_URL", "").strip()
 NSFW_API_KEY = os.getenv("NSFW_API_KEY", "").strip()
-NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.55") or "0.55")
-NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.60") or "0.60")
-NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.78") or "0.78")
+NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.40") or "0.40")
+NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.50") or "0.50")
+NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.55") or "0.55")
+NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.60") or "0.60")
 
 AI_SYSTEM_PROMPT = (
     "أنت BanShield AI، مساعد أمني عربي متخصص حصرياً في:\n"
@@ -537,8 +538,15 @@ NSFW_KEYWORD_PATTERN = re.compile(
     r"شرموط|شرموطه|شرموطة|قحبه|قحبة|عاهرة|دعارة|صور\s+عارية|عاري|عارية|"
     r"سحاق|لواط|استمناء|كسها|زبر|زبك|قضيب|"
     # Portuguese
-    r"putaria|buceta|piroca|xvideos|novinha\s+pelada|nuds?|boquete|suruba"
-    r")(?!\w)",
+    r"putaria|buceta|piroca|xvideos|novinha\s+pelada|nuds?|boquete|suruba|"
+    # Russian NSFW & sub-for-full adult bait
+    r"порно|секс|интим|нюдс\w*|онлифанс|слив\w*|фулл\w*|скину\s+фулл|"
+    r"подпишешься\s+на\s+(?:эти\s+)?канал\w*|я\s+подписался|"
+    r"шлюх\w*|эскорт\w*|обнажен\w*|трах\w*|минет|хентай|сиськ\w*|"
+    r"попка|голая|голые|без\s+одежды|18\+|"
+    # English / Arabic bait phrases
+    r"send\s+nudes|free\s+onlyfans|full\s+video\s+in\s+bio|leaks\s+18"
+    r")(?!\w)|🔞",
     re.IGNORECASE,
 )
 
@@ -556,6 +564,15 @@ def is_nsfw_message(message: Message, raw_text: str) -> str:
             return "domain"
         if NSFW_KEYWORD_PATTERN.search(raw_text):
             return "keyword"
+    # Check inline keyboard button labels (common in "Я ПОДПИСАЛСЯ" adult bait spam)
+    rm = getattr(message, "reply_markup", None)
+    if rm and getattr(rm, "inline_keyboard", None):
+        for row in rm.inline_keyboard:
+            for b in row:
+                btxt = getattr(b, "text", "") or ""
+                burl = getattr(b, "url", "") or ""
+                if (burl and NSFW_DOMAIN_PATTERN.search(burl)) or (btxt and NSFW_KEYWORD_PATTERN.search(btxt)):
+                    return "bait_button"
     # Check hidden text_link URLs in entities
     for ent in (message.entities or []) + (message.caption_entities or []):
         url = getattr(ent, "url", None) or ""
@@ -634,10 +651,13 @@ async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
     s_porn = float(scores.get("Porn") or 0.0)
     s_hentai = float(scores.get("Hentai") or 0.0)
     s_sexy = float(scores.get("Sexy") or 0.0)
+    combined = s_porn + s_hentai + s_sexy
     if s_porn >= NSFW_SCORE_EXPLICIT or s_hentai >= NSFW_SCORE_EXPLICIT:
         return ("image_explicit", max(s_porn, s_hentai))
     if s_sexy >= NSFW_SCORE_SUGGESTIVE:
         return ("image_suggestive", s_sexy)
+    if combined >= NSFW_SCORE_COMBINED:
+        return ("image_explicit", min(combined, 1.0))
     return ("", max(s_porn, s_hentai, s_sexy))
 
 
@@ -2838,6 +2858,7 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
                 "sticker": "ملصق إباحي",
                 "forward": "تحويل من قناة مخالفة",
                 "filename": "اسم ملف إباحي",
+                "bait_button": "إعلان إباحي / قنوات +18",
                 "image_explicit": f"صورة إباحية ({int(nsfw_score * 100)}%)",
                 "image_erotica": f"صورة مخالفة ({int(nsfw_score * 100)}%)",
                 "image_suggestive": f"صورة غير لائقة ({int(nsfw_score * 100)}%)",
