@@ -2060,6 +2060,7 @@ async def _bridge_fetch_file_id_single(query: str, bot_username: str, bridge_bot
         try:
             sent = await _pyro_app.send_message(target, q)
             base_id = int(getattr(sent, "id", 0) or 0)
+            logger.info("bridge_fetch_file_id sent to %s (id=%s): %s", target, base_id, q)
             if base_id:
                 to_delete.append(base_id)
             clicked = False

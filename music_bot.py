@@ -1825,10 +1825,13 @@ async def on_music_callback(callback: CallbackQuery, bot: Bot) -> None:
         # PRIORITY #1: Zero-download server-side copy_message relay (0 MB RAM, no OOM!)
         try:
             from vc_player import bridge_fetch_file_id
-            bfid, bdur, _bt, _bp, berr = await bridge_fetch_file_id(
-                (track.title if track.source == "shazam" else f"{track.title} {sess.query}")[:80],
-                bot_tag.lstrip("@"),
-                timeout=24.0,
+            bfid, bdur, _bt, _bp, berr = await asyncio.wait_for(
+                bridge_fetch_file_id(
+                    (track.title if track.source == "shazam" else f"{track.title} {sess.query}")[:80],
+                    bot_tag.lstrip("@"),
+                    timeout=24.0,
+                ),
+                timeout=28.0,
             )
             if bfid:
                 bridge_fid = bfid
