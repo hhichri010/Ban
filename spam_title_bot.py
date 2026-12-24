@@ -1,5 +1,5 @@
 """
-BanShield AI v9 — عربي بالكامل + ذكاء اصطناعي + إيموجي مميّز بآلية حماية تلقائية.
+BanShield AI v114 — عربي/EN/PT + منع الإباحي (NSFWJS API / Sightengine + Metadata + كاش) + إيموجي مميّز.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -98,6 +98,13 @@ CAPTCHA_BAN_SECONDS = 3600
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+SIGHTENGINE_USER = os.getenv("SIGHTENGINE_USER", "").strip()
+SIGHTENGINE_SECRET = os.getenv("SIGHTENGINE_SECRET", "").strip()
+NSFW_API_URL = os.getenv("NSFW_API_URL", "").strip()
+NSFW_API_KEY = os.getenv("NSFW_API_KEY", "").strip()
+NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.55") or "0.55")
+NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.60") or "0.60")
+NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.78") or "0.78")
 
 AI_SYSTEM_PROMPT = (
     "أنت BanShield AI، مساعد أمني عربي متخصص حصرياً في:\n"
@@ -504,6 +511,195 @@ def has_short_link(text: str) -> bool:
     return bool(text and SHORT_LINK_PATTERN.search(text))
 
 
+# ---------------------------------------------------------------------------
+# فلتر منع المحتوى الإباحي الخفيف (~0 MB RAM — روابط + كلمات + حزم ملصقات)
+# ---------------------------------------------------------------------------
+
+NSFW_DOMAIN_PATTERN = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:"
+    r"pornhub|xvideos|xnxx|xhamster|redtube|youporn|spankbang|eporner|tube8|"
+    r"txxx|hqporner|beeg|motherless|brazzers|bangbros|onlyfans|fansly|"
+    r"chaturbate|stripchat|cam4|bongacams|livejasmin|myfreecams|"
+    r"rule34|nhentai|hentaihaven|hanime|e-hentai|gelbooru|danbooru|sex\.com|"
+    r"adultfriendfinder|fapello|coomer\.party|kemono\.party|erome|redgifs"
+    r")(?:\.[a-z]{2,})?(?:/|\b)",
+    re.IGNORECASE,
+)
+
+NSFW_KEYWORD_PATTERN = re.compile(
+    r"(?<!\w)(?:"
+    # English
+    r"porn|porno|pornography|xxx|nsfw|hentai|nudes?|nudity|blowjob|handjob|"
+    r"cumshot|gangbang|milf|onlyfans|camgirl|sexvideo|sextape|hotsex|"
+    # Arabic
+    r"سكس|سكسي|اباحي|إباحي|اباحية|إباحية|اباحيه|إباحيه|بورن|بورنو|"
+    r"نيك|نيج|جنسيه|جنسية|افلام\s+سكس|مقاطع\s+سكس|مقطع\s+اباحي|فيديو\s+اباحي|"
+    r"شرموط|شرموطه|شرموطة|قحبه|قحبة|عاهرة|دعارة|صور\s+عارية|عاري|عارية|"
+    r"سحاق|لواط|استمناء|كسها|زبر|زبك|قضيب|"
+    # Portuguese
+    r"putaria|buceta|piroca|xvideos|novinha\s+pelada|nuds?|boquete|suruba"
+    r")(?!\w)",
+    re.IGNORECASE,
+)
+
+NSFW_STICKER_PATTERN = re.compile(
+    r"(?:nsfw|porn|hentai|xxx|18plus|18_plus|sex|nude|boobs|ass|dick|pussy|adult|erotic|ecchi)",
+    re.IGNORECASE,
+)
+
+
+def is_nsfw_message(message: Message, raw_text: str) -> str:
+    """Returns a short reason key if message matches lightweight NSFW checks, else ''."""
+    # Check visible text / caption
+    if raw_text:
+        if NSFW_DOMAIN_PATTERN.search(raw_text):
+            return "domain"
+        if NSFW_KEYWORD_PATTERN.search(raw_text):
+            return "keyword"
+    # Check hidden text_link URLs in entities
+    for ent in (message.entities or []) + (message.caption_entities or []):
+        url = getattr(ent, "url", None) or ""
+        if url and NSFW_DOMAIN_PATTERN.search(url):
+            return "domain"
+    # Check forwarded source chat title/username
+    fwd_chat = getattr(message, "forward_from_chat", None)
+    if fwd_chat:
+        fwd_meta = f"{getattr(fwd_chat, 'title', '') or ''} {getattr(fwd_chat, 'username', '') or ''}"
+        if fwd_meta.strip() and (NSFW_DOMAIN_PATTERN.search(fwd_meta) or NSFW_KEYWORD_PATTERN.search(fwd_meta) or "+18" in fwd_meta or "18+" in fwd_meta):
+            return "forward"
+    # Check attached file / video name
+    for media_attr in ("document", "video", "animation"):
+        media_obj = getattr(message, media_attr, None)
+        fname = (getattr(media_obj, "file_name", None) or "") if media_obj else ""
+        if fname and (NSFW_KEYWORD_PATTERN.search(fname) or NSFW_STICKER_PATTERN.search(fname)):
+            return "filename"
+    # Check sticker pack name
+    st = getattr(message, "sticker", None)
+    if st:
+        set_name = (getattr(st, "set_name", None) or "")
+        if set_name and NSFW_STICKER_PATTERN.search(set_name):
+            return "sticker"
+    return ""
+
+
+# In-memory cache of scanned file_unique_id -> (reason, score) to save free API quota
+_NSFW_MEDIA_CACHE: dict[str, tuple[str, float]] = {}
+_NSFW_CACHE_ORDER: deque[str] = deque(maxlen=500)
+
+
+def _extract_scannable_media(message: Message) -> tuple[str, str] | None:
+    """Returns (file_id, file_unique_id) for the lightest image/thumbnail to scan."""
+    if message.photo:
+        # Use medium resolution (fast upload, accurate enough for Sightengine)
+        ph = message.photo[-2] if len(message.photo) >= 2 else message.photo[-1]
+        return ph.file_id, ph.file_unique_id
+    st = getattr(message, "sticker", None)
+    if st and not getattr(st, "is_animated", False) and not getattr(st, "is_video", False):
+        return st.file_id, st.file_unique_id
+    if st and getattr(st, "thumbnail", None):
+        return st.thumbnail.file_id, st.thumbnail.file_unique_id
+    for media_attr in ("video", "animation", "video_note"):
+        media_obj = getattr(message, media_attr, None)
+        thumb = getattr(media_obj, "thumbnail", None) if media_obj else None
+        if thumb:
+            return thumb.file_id, thumb.file_unique_id
+    return None
+
+
+def _cache_nsfw_result(uniq_id: str, result: tuple[str, float]) -> None:
+    if uniq_id not in _NSFW_MEDIA_CACHE:
+        if len(_NSFW_CACHE_ORDER) >= 500:
+            oldest = _NSFW_CACHE_ORDER.popleft()
+            _NSFW_MEDIA_CACHE.pop(oldest, None)
+        _NSFW_CACHE_ORDER.append(uniq_id)
+    _NSFW_MEDIA_CACHE[uniq_id] = result
+
+
+async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
+    url = NSFW_API_URL
+    if not url.endswith("/check"):
+        url = url.rstrip("/") + "/check"
+    form = aiohttp.FormData()
+    form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
+    headers = {"x-api-key": NSFW_API_KEY} if NSFW_API_KEY else {}
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+        async with session.post(url, data=form, headers=headers) as resp:
+            if resp.status != 200:
+                logger.warning("NSFWJS API HTTP %s", resp.status)
+                return "", 0.0
+            data = await resp.json()
+    if data.get("status") != "success":
+        return "", 0.0
+    scores = data.get("scores") or {}
+    s_porn = float(scores.get("Porn") or 0.0)
+    s_hentai = float(scores.get("Hentai") or 0.0)
+    s_sexy = float(scores.get("Sexy") or 0.0)
+    if s_porn >= NSFW_SCORE_EXPLICIT or s_hentai >= NSFW_SCORE_EXPLICIT:
+        return ("image_explicit", max(s_porn, s_hentai))
+    if s_sexy >= NSFW_SCORE_SUGGESTIVE:
+        return ("image_suggestive", s_sexy)
+    return ("", max(s_porn, s_hentai, s_sexy))
+
+
+async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
+    """Scans photo/thumbnail via custom NSFWJS API or Sightengine nudity-2.1 (~0 MB RAM)."""
+    has_custom = bool(NSFW_API_URL)
+    has_se = bool(SIGHTENGINE_USER and SIGHTENGINE_SECRET)
+    if not (has_custom or has_se):
+        return "", 0.0
+    target = _extract_scannable_media(message)
+    if not target:
+        return "", 0.0
+    file_id, uniq_id = target
+    if uniq_id in _NSFW_MEDIA_CACHE:
+        return _NSFW_MEDIA_CACHE[uniq_id]
+    try:
+        tg_file = await bot.get_file(file_id)
+        if not tg_file.file_path:
+            return "", 0.0
+        buf = io.BytesIO()
+        await bot.download_file(tg_file.file_path, destination=buf)
+        img_bytes = buf.getvalue()
+        if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
+            return "", 0.0
+        if has_custom:
+            res = await _scan_via_custom_nsfwjs(img_bytes)
+            _cache_nsfw_result(uniq_id, res)
+            return res
+        form = aiohttp.FormData()
+        form.add_field("models", "nudity-2.1")
+        form.add_field("api_user", SIGHTENGINE_USER)
+        form.add_field("api_secret", SIGHTENGINE_SECRET)
+        form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
+            async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
+                if resp.status != 200:
+                    logger.warning("Sightengine HTTP %s", resp.status)
+                    return "", 0.0
+                data = await resp.json()
+        if data.get("status") != "success":
+            logger.warning("Sightengine error: %s", data.get("error"))
+            return "", 0.0
+        nudity = data.get("nudity") or {}
+        s_act = float(nudity.get("sexual_activity") or 0.0)
+        s_disp = float(nudity.get("sexual_display") or 0.0)
+        s_ero = float(nudity.get("erotica") or 0.0)
+        s_sug = float(nudity.get("very_suggestive") or 0.0)
+        if s_act >= NSFW_SCORE_EXPLICIT or s_disp >= NSFW_SCORE_EXPLICIT:
+            res = ("image_explicit", max(s_act, s_disp))
+        elif s_ero >= NSFW_SCORE_EROTICA:
+            res = ("image_erotica", s_ero)
+        elif s_sug >= NSFW_SCORE_SUGGESTIVE:
+            res = ("image_suggestive", s_sug)
+        else:
+            res = ("", max(s_act, s_disp, s_ero, s_sug))
+        _cache_nsfw_result(uniq_id, res)
+        return res
+    except Exception as err:
+        logger.warning("NSFW image scan failed: %s", err)
+        return "", 0.0
+
+
 def analyze_suspicious_link(text: str) -> str | None:
     if not text:
         return None
@@ -605,6 +801,7 @@ class GroupConfig:
     mode: GroupMode = "auto"
     anti_flood: bool = True
     anti_link: bool = True
+    anti_nsfw: bool = False
     welcome_enabled: bool = True
     lock_mode: bool = False
     expire_hours: int = 0
@@ -660,6 +857,7 @@ class Database:
                     mode              TEXT NOT NULL DEFAULT 'auto',
                     anti_flood        INTEGER NOT NULL DEFAULT 1,
                     anti_link         INTEGER NOT NULL DEFAULT 1,
+                    anti_nsfw         INTEGER NOT NULL DEFAULT 0,
                     welcome_enabled   INTEGER NOT NULL DEFAULT 1,
                     lock_mode         INTEGER NOT NULL DEFAULT 0,
                     expire_hours      INTEGER NOT NULL DEFAULT 0,
@@ -785,6 +983,7 @@ class Database:
                 ("groups", "block_short_links", "INTEGER NOT NULL DEFAULT 1"),
                 ("groups", "welcome_text", "TEXT NOT NULL DEFAULT ''"),
                 ("groups", "last_report_day", "TEXT NOT NULL DEFAULT ''"),
+                ("groups", "anti_nsfw", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "warnings", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "expires_at", "INTEGER NOT NULL DEFAULT 0"),
                 ("promoted_users", "msg_count", "INTEGER NOT NULL DEFAULT 0"),
@@ -816,6 +1015,7 @@ class Database:
             mode=mode,
             anti_flood=bool(row["anti_flood"]),
             anti_link=bool(row["anti_link"]),
+            anti_nsfw=bool(row["anti_nsfw"]) if "anti_nsfw" in row.keys() else False,
             welcome_enabled=bool(row["welcome_enabled"]),
             lock_mode=bool(row["lock_mode"]),
             expire_hours=int(row["expire_hours"]),
@@ -836,7 +1036,7 @@ class Database:
 
     def update_group_flag(self, chat_id: int, field: str, value: str | int) -> None:
         allowed = {
-            "mode", "anti_flood", "anti_link", "welcome_enabled", "lock_mode",
+            "mode", "anti_flood", "anti_link", "anti_nsfw", "welcome_enabled", "lock_mode",
             "expire_hours", "log_chat_id", "trust_target", "captcha_mode",
             "captcha_max_tries", "block_forwards", "block_short_links",
             "welcome_text", "last_report_day",
@@ -1136,9 +1336,9 @@ class Database:
                 cid = int(g.get("chat_id", 0))
                 if cid in allowed_chat_ids:
                     self.conn.execute(
-                        "INSERT OR REPLACE INTO groups (chat_id, title, mode, anti_flood, anti_link, welcome_enabled, lock_mode, expire_hours, log_chat_id, trust_target, captcha_mode, captcha_max_tries, block_forwards, block_short_links, welcome_text, last_report_day, max_msgs, window_sec) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (cid, str(g.get("title", "")), str(g.get("mode", "auto")), int(g.get("anti_flood", 1)), int(g.get("anti_link", 1)), int(g.get("welcome_enabled", 1)), int(g.get("lock_mode", 0)), int(g.get("expire_hours", 0)), int(g.get("log_chat_id", 0)), int(g.get("trust_target", 50)), str(g.get("captcha_mode", "math")), int(g.get("captcha_max_tries", 3)), int(g.get("block_forwards", 1)), int(g.get("block_short_links", 1)), str(g.get("welcome_text", "")), str(g.get("last_report_day", "")), int(g.get("max_msgs", 5)), float(g.get("window_sec", 4.0))),
+                        "INSERT OR REPLACE INTO groups (chat_id, title, mode, anti_flood, anti_link, anti_nsfw, welcome_enabled, lock_mode, expire_hours, log_chat_id, trust_target, captcha_mode, captcha_max_tries, block_forwards, block_short_links, welcome_text, last_report_day, max_msgs, window_sec) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (cid, str(g.get("title", "")), str(g.get("mode", "auto")), int(g.get("anti_flood", 1)), int(g.get("anti_link", 1)), int(g.get("anti_nsfw", 0)), int(g.get("welcome_enabled", 1)), int(g.get("lock_mode", 0)), int(g.get("expire_hours", 0)), int(g.get("log_chat_id", 0)), int(g.get("trust_target", 50)), str(g.get("captcha_mode", "math")), int(g.get("captcha_max_tries", 3)), int(g.get("block_forwards", 1)), int(g.get("block_short_links", 1)), str(g.get("welcome_text", "")), str(g.get("last_report_day", "")), int(g.get("max_msgs", 5)), float(g.get("window_sec", 4.0))),
                     )
                     counts["groups"] += 1
             for p in data.get("promoted_users", []):
@@ -1393,6 +1593,7 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
         f"{ce('clock')} المدة: <b>{fmt_expire_label(cfg.expire_hours)}</b> | الطوارئ: <b>{'مقفول' if cfg.lock_mode else 'مفتوح'}</b>\n"
         f"{ce('link')} المختصرة: <b>{'مفعّل' if cfg.block_short_links else 'معطّل'}</b> | التحويلات: <b>{'ممنوع' if cfg.block_forwards else 'مسموح'}</b>\n"
         f"{ce('wave')} الترحيب: <b>{'مفعّل' if cfg.welcome_enabled else 'معطّل'}</b> | الروابط: <b>{'مفعّل' if cfg.anti_link else 'معطّل'}</b> | التكرار: <b>{'مفعّل' if cfg.anti_flood else 'معطّل'}</b>\n"
+        f"{ce('blocked')} {('منع الإباحي' if get_group_lang(chat_id) == 'ar' else ('Anti-NSFW' if get_group_lang(chat_id) == 'en' else 'Anti-NSFW'))}: <b>{((('مفعّل' if cfg.anti_nsfw else 'معطّل') if get_group_lang(chat_id) == 'ar' else (('ON' if cfg.anti_nsfw else 'OFF') if get_group_lang(chat_id) == 'en' else ('ON' if cfg.anti_nsfw else 'OFF'))))}</b>\n"
         f"{ce('doc')} كلمات: <b>{len(get_db().list_banned_words(chat_id))}</b> | بيضاء: <b>{len(get_db().list_whitelist(chat_id))}</b> | السجل: <b>{log_txt}</b>\n"
         f"{ce('user_ok')} المرفوعون: <b>{st['active']}</b> | السوداء: <b>{st['blacklisted']}</b>"
     )
@@ -1429,6 +1630,7 @@ def build_panel_view(chat_id: int) -> tuple[str, InlineKeyboardMarkup]:
             btn("سجل العمليات", style="primary", callback_data="pnl:logs", emoji_id=ce_id("doc")),
             btn("نشر زر التحقق", style="success", callback_data="pnl:publish", emoji_id=ce_id("pin")),
         ],
+        [btn(('منع الإباحي: ' + ('مفعّل' if cfg.anti_nsfw else 'معطّل')) if get_group_lang(chat_id) == 'ar' else ('Anti-NSFW: ' + ('ON' if cfg.anti_nsfw else 'OFF')), style="success" if cfg.anti_nsfw else "danger", callback_data="pnl:antinsfw", emoji_id=ce_id("blocked"))],
         [btn(_t("lang_btn", get_group_lang(chat_id)), style="primary", callback_data="pnl:lang", emoji_id=ce_id("globe"))],
         [btn("إغلاق اللوحة" if get_group_lang(chat_id) == "ar" else ("Close Panel" if get_group_lang(chat_id) == "en" else "Fechar Painel"), style="danger", callback_data="pnl:close", emoji_id=ce_id("close"))],
     ])
@@ -1853,6 +2055,12 @@ async def on_panel_action(callback: CallbackQuery, bot: Bot) -> None:
     elif action == "antiflood":
         get_db().update_group_flag(chat_id, "anti_flood", 0 if cfg.anti_flood else 1)
         await callback.answer("تم تحديث التكرار.")
+    elif action == "antinsfw":
+        nxt_nsfw = 0 if cfg.anti_nsfw else 1
+        get_db().update_group_flag(chat_id, "anti_nsfw", nxt_nsfw)
+        _lg = get_group_lang(chat_id)
+        _ans = ("تم تفعيل منع الإباحي." if nxt_nsfw else "تم تعطيل منع الإباحي.") if _lg == "ar" else (("Anti-NSFW enabled." if nxt_nsfw else "Anti-NSFW disabled.") if _lg == "en" else ("Anti-NSFW ativado." if nxt_nsfw else "Anti-NSFW desativado."))
+        await callback.answer(_ans)
     elif action == "publish":
         me = await bot.get_me()
         await safe_send(bot, chat_id, f"{ce('shield')} <b>نظام التحقق التلقائي — {safe_name(BOT_NAME)}</b>\n\nإذا كان حسابك مقيّداً من <b>@SpamBot</b>، اضغط بالأسفل للتحقق ورفعك بلقب «{CUSTOM_TITLE}».", build_verify_button_markup(me.username or "", chat_id))
@@ -2608,6 +2816,43 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         return
     is_wl = get_db().is_whitelisted(chat_id, user.id)
     is_prom = get_db().is_promoted(chat_id, user.id)
+
+    if cfg.anti_nsfw and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
+        nsfw_reason = is_nsfw_message(message, raw_text)
+        nsfw_score = 0.0
+        if not nsfw_reason and (NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
+            if not await is_group_admin(bot, chat_id, user.id):
+                nsfw_reason, nsfw_score = await scan_image_nsfw_api(bot, message)
+        if nsfw_reason and (nsfw_reason.startswith("image_") or not await is_group_admin(bot, chat_id, user.id)):
+            try:
+                await message.delete()
+            except TelegramAPIError:
+                pass
+            get_db().record_daily_event(chat_id, "deleted")
+            get_db().record_daily_event(chat_id, "warnings")
+            warns = get_db().add_warning(chat_id, user.id)
+            _lg = get_group_lang(chat_id)
+            _reason_lbl = {
+                "domain": "رابط إباحي",
+                "keyword": "كلمة إباحية",
+                "sticker": "ملصق إباحي",
+                "forward": "تحويل من قناة مخالفة",
+                "filename": "اسم ملف إباحي",
+                "image_explicit": f"صورة إباحية ({int(nsfw_score * 100)}%)",
+                "image_erotica": f"صورة مخالفة ({int(nsfw_score * 100)}%)",
+                "image_suggestive": f"صورة غير لائقة ({int(nsfw_score * 100)}%)",
+            }.get(nsfw_reason, "محتوى إباحي")
+            if is_prom and warns >= MAX_LINK_WARNINGS:
+                await punish_spammer(bot, message, user.id, f"محتوى إباحي ({_reason_lbl})")
+            else:
+                if _lg == "en":
+                    await safe_answer(message, f"{ce('blocked')} Warning <b>{warns}/{MAX_LINK_WARNINGS}</b> for <b>{safe_name(user.full_name)}</b>: NSFW content is blocked.")
+                elif _lg == "pt":
+                    await safe_answer(message, f"{ce('blocked')} Aviso <b>{warns}/{MAX_LINK_WARNINGS}</b> para <b>{safe_name(user.full_name)}</b>: conteúdo NSFW proibido.")
+                else:
+                    await safe_answer(message, f"{ce('blocked')} تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: ممنوع المحتوى الإباحي ({_reason_lbl}).")
+            await send_log_to_channel(bot, chat_id, f"{ce('blocked')} حذف محتوى إباحي ({_reason_lbl}): {safe_name(user.full_name)} (<code>{user.id}</code>)")
+            return
 
     if not is_wl and not is_prom:
         if cfg.block_short_links and has_short_link(raw_text) and not await is_group_admin(bot, chat_id, user.id):
