@@ -619,6 +619,38 @@ def is_nsfw_message(message: Message, raw_text: str) -> str:
 _NSFW_MEDIA_CACHE: dict[str, tuple[str, float]] = {}
 _NSFW_LAST_STATUS: str = "no_scan_yet"
 _NSFW_LAST_SE_STATUS: str = "no_scan_yet"
+
+_CHAT_OWNER_CACHE: dict[int, tuple[float, int | None, str]] = {}
+
+async def _get_chat_owner_info(bot: Bot, chat_id: int) -> tuple[int | None, str]:
+    """Returns (owner_user_id, owner_display_name) cached for 5 minutes."""
+    now = time.monotonic()
+    cached = _CHAT_OWNER_CACHE.get(chat_id)
+    if cached and (now - cached[0]) < 300.0:
+        return cached[1], cached[2]
+    try:
+        admins = await bot.get_chat_administrators(chat_id)
+        for adm in admins:
+            if adm.status == "creator" and adm.user:
+                name = safe_name(adm.user.full_name or "المالك")
+                _CHAT_OWNER_CACHE[chat_id] = (now, adm.user.id, name)
+                return adm.user.id, name
+    except TelegramAPIError as err:
+        logger.warning("get_chat_administrators owner lookup failed for %s: %s", chat_id, err)
+    _CHAT_OWNER_CACHE[chat_id] = (now, None, "المالك")
+    return None, "المالك"
+
+async def _get_sender_role(bot: Bot, chat_id: int, user_id: int) -> str:
+    """Returns 'creator', 'administrator', or 'member'."""
+    try:
+        member = await bot.get_chat_member(chat_id, user_id)
+        st = getattr(member, "status", "member")
+        if hasattr(st, "value"):
+            st = st.value
+        return str(st or "member")
+    except TelegramAPIError:
+        return "member"
+
 _NSFW_CACHE_ORDER: deque[str] = deque(maxlen=500)
 
 
@@ -2658,7 +2690,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v127)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v128)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3258,14 +3290,14 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
                     await safe_answer(message, f"{ce('shield')} <b>{safe_name(user.full_name)}</b>: لإرسال الصور/الفيديو، اكتب <b>{rem}</b> رسائل نصيّة نظيفة أولاً.")
                 return
 
-    async def _enforce_nsfw(reason_key: str, score: float) -> None:
+    async def _enforce_nsfw(reason_key: str, score: float, sender_role: str = "member") -> None:
+        if sender_role == "creator":
+            return
         try:
             await message.delete()
         except TelegramAPIError:
             pass
         get_db().record_daily_event(chat_id, "deleted")
-        get_db().record_daily_event(chat_id, "warnings")
-        warns = get_db().add_warning(chat_id, user.id)
         _lg = get_group_lang(chat_id)
         _reason_lbl = {
             "domain": "رابط إباحي",
@@ -3278,6 +3310,38 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
             "image_erotica": f"صورة مخالفة ({int(score * 100)}%)",
             "image_suggestive": f"صورة غير لائقة ({int(score * 100)}%)",
         }.get(reason_key, "محتوى إباحي")
+        if sender_role == "administrator":
+            owner_id, owner_name = await _get_chat_owner_info(bot, chat_id)
+            chat_title = safe_name(message.chat.title or "المجموعة")
+            uname = f" (@{user.username})" if user.username else ""
+            adm_link = f'<a href="tg://user?id={user.id}">{safe_name(user.full_name)}</a>'
+            report_txt = (
+                f"{ce('warn')} <b>بلاغ مخالفة مشرف (anti_nsfw)</b>\n\n"
+                f"{ce('shield')} المجموعة: <b>{chat_title}</b> (<code>{chat_id}</code>)\n"
+                f"{ce('user')} المشرف: {adm_link}{uname} (<code>{user.id}</code>)\n"
+                f"{ce('blocked')} السبب: <b>{_reason_lbl}</b>\n"
+                f"{ce('check')} الإجراء: تم حذف الرسالة تلقائياً."
+            )
+            dm_sent = False
+            if owner_id and owner_id != user.id:
+                try:
+                    await bot.send_message(owner_id, report_txt, parse_mode="HTML")
+                    dm_sent = True
+                except TelegramAPIError as dm_err:
+                    logger.warning("Owner DM report failed for %s: %s", owner_id, dm_err)
+            if not dm_sent and owner_id:
+                owner_tag = f'<a href="tg://user?id={owner_id}">{owner_name}</a>'
+                try:
+                    await safe_answer(
+                        message,
+                        f"{ce('warn')} تم حذف محتوى مخالف من المشرف {adm_link} ({_reason_lbl}). تنبيه للمالك: {owner_tag}",
+                    )
+                except TelegramAPIError:
+                    pass
+            await send_log_to_channel(bot, chat_id, f"{ce('warn')} بلاغ مشرف — حذف {_reason_lbl}: {safe_name(user.full_name)} (<code>{user.id}</code>)")
+            return
+        get_db().record_daily_event(chat_id, "warnings")
+        warns = get_db().add_warning(chat_id, user.id)
         if cfg.nsfw_strict or (is_prom and warns >= MAX_LINK_WARNINGS):
             await punish_spammer(bot, message, user.id, f"محتوى إباحي ({_reason_lbl})")
         else:
@@ -3291,33 +3355,36 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
 
     if cfg.anti_nsfw and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
         nsfw_reason = is_nsfw_message(message, raw_text)
-        if nsfw_reason and not await is_group_admin(bot, chat_id, user.id):
-            await _enforce_nsfw(nsfw_reason, 0.0)
-            return
+        if nsfw_reason:
+            s_role = await _get_sender_role(bot, chat_id, user.id)
+            if s_role != "creator":
+                await _enforce_nsfw(nsfw_reason, 0.0, s_role)
+                return
         if not nsfw_reason and raw_text and "t.me/" in raw_text.lower():
             _tme_slugs = re.findall(r"(?:https?://)?t\.me/([A-Za-z0-9_]{5,32})(?![A-Za-z0-9_/])", raw_text, re.IGNORECASE)
             if _tme_slugs:
                 async def _bg_tme_scan() -> None:
-                    if await is_group_admin(bot, chat_id, user.id):
+                    s_role = await _get_sender_role(bot, chat_id, user.id)
+                    if s_role == "creator":
                         return
                     for _sl in _tme_slugs[:2]:
                         if _sl.lower() in {"suraakibot", "spambot", "vkmusictopbot"}:
                             continue
                         _meta = await assistant_inspect_tme_chat(_sl)
                         if _meta and (NSFW_DOMAIN_PATTERN.search(_meta) or NSFW_KEYWORD_PATTERN.search(_meta) or "+18" in _meta or "18+" in _meta):
-                            await _enforce_nsfw("forward", 0.0)
+                            await _enforce_nsfw("forward", 0.0, s_role)
                             return
                 asyncio.create_task(_bg_tme_scan())
         if not nsfw_reason and (OPENAI_API_KEY or NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
             async def _bg_scan() -> None:
-                is_adm, (r_key, r_score) = await asyncio.gather(
-                    is_group_admin(bot, chat_id, user.id),
+                s_role, (r_key, r_score) = await asyncio.gather(
+                    _get_sender_role(bot, chat_id, user.id),
                     scan_image_nsfw_api(bot, message),
                 )
-                if is_adm:
+                if s_role == "creator":
                     return
                 if r_key:
-                    await _enforce_nsfw(r_key, r_score)
+                    await _enforce_nsfw(r_key, r_score, s_role)
             asyncio.create_task(_bg_scan())
 
     if not is_wl and not is_prom:
