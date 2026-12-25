@@ -1,5 +1,5 @@
 """
-BanShield AI v119 — دعم OpenAI omni-moderation-latest (مجاني وفائق السرعة للصور والنصوص) + NSFWJS + Sightengine.
+BanShield AI v120 — سلسلة fallback حقيقية (OpenAI → NSFWJS → Sightengine) + فحص إطارات متعددة للفيديو/GIF + /nsfwstatus.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -19,6 +19,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -604,6 +605,7 @@ def is_nsfw_message(message: Message, raw_text: str) -> str:
 
 # In-memory cache of scanned file_unique_id -> (reason, score) to save free API quota
 _NSFW_MEDIA_CACHE: dict[str, tuple[str, float]] = {}
+_NSFW_LAST_STATUS: str = "no_scan_yet"
 _NSFW_CACHE_ORDER: deque[str] = deque(maxlen=500)
 
 
@@ -653,7 +655,7 @@ def _get_nsfw_http_session() -> aiohttp.ClientSession:
 
 
 
-async def _scan_via_openai_moderation(img_bytes: bytes, caption: str = "") -> tuple[str, float]:
+async def _scan_via_openai_moderation(img_bytes: bytes, caption: str = "") -> tuple[str, float, bool]:
     """Scans image (+ optional caption) via OpenAI free omni-moderation-latest endpoint."""
     b64 = base64.b64encode(img_bytes).decode("ascii")
     inputs: list[dict] = [
@@ -664,28 +666,38 @@ async def _scan_via_openai_moderation(img_bytes: bytes, caption: str = "") -> tu
     payload = {"model": "omni-moderation-latest", "input": inputs}
     headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
     session = _get_nsfw_http_session()
-    async with session.post("https://api.openai.com/v1/moderations", json=payload, headers=headers) as resp:
-        if resp.status != 200:
-            logger.warning("OpenAI moderation HTTP %s", resp.status)
-            return "", 0.0
-        data = await resp.json()
+    global _NSFW_LAST_STATUS
+    try:
+        async with session.post("https://api.openai.com/v1/moderations", json=payload, headers=headers) as resp:
+            if resp.status != 200:
+                body = (await resp.text())[:140]
+                _NSFW_LAST_STATUS = f"openai_http_{resp.status}: {body}"
+                logger.warning("OpenAI moderation HTTP %s: %s", resp.status, body)
+                return "", 0.0, False
+            data = await resp.json()
+    except Exception as err:
+        _NSFW_LAST_STATUS = f"openai_err: {err}"
+        logger.warning("OpenAI moderation exception: %s", err)
+        return "", 0.0, False
     results = data.get("results") or []
     if not results:
-        return "", 0.0
+        _NSFW_LAST_STATUS = "openai_empty_results"
+        return "", 0.0, False
     r0 = results[0]
     cats = r0.get("categories") or {}
     scores = r0.get("category_scores") or {}
     s_sex = float(scores.get("sexual") or 0.0)
     s_minors = float(scores.get("sexual/minors") or 0.0)
     s_vgraph = float(scores.get("violence/graphic") or 0.0)
+    _NSFW_LAST_STATUS = f"openai_ok sex={s_sex:.2f} minors={s_minors:.2f} flagged={r0.get('flagged')}"
     logger.info("OpenAI mod scores: sexual=%.2f minors=%.2f v_graph=%.2f flagged=%s", s_sex, s_minors, s_vgraph, r0.get("flagged"))
-    if cats.get("sexual/minors") or s_minors >= 0.35:
-        return ("image_explicit", max(s_minors, s_sex, 0.99))
+    if cats.get("sexual/minors") or s_minors >= 0.30:
+        return ("image_explicit", max(s_minors, s_sex, 0.99), True)
     if cats.get("sexual") or s_sex >= NSFW_SCORE_EXPLICIT:
-        return ("image_explicit", max(s_sex, 0.65 if cats.get("sexual") else s_sex))
+        return ("image_explicit", max(s_sex, 0.65 if cats.get("sexual") else s_sex), True)
     if cats.get("violence/graphic") or s_vgraph >= 0.70:
-        return ("image_erotica", s_vgraph)
-    return ("", max(s_sex, s_minors, s_vgraph))
+        return ("image_erotica", s_vgraph, True)
+    return ("", max(s_sex, s_minors, s_vgraph), True)
 
 
 async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
@@ -746,21 +758,64 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         img_bytes = buf.getvalue()
         if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
             return "", 0.0
-        if has_openai:
-            cap = (message.caption or message.text or "")
-            res = await _scan_via_openai_moderation(img_bytes, cap)
-            _cache_nsfw_result(uniq_id, res)
-            return res
-        if has_custom:
-            res = await _scan_via_custom_nsfwjs(img_bytes)
-            # If NSFWJS caught it directly, return immediately (saves Sightengine quota)
-            if res[0]:
-                _cache_nsfw_result(uniq_id, res)
-                return res
-            # Borderline image (e.g. censored 18+ overlay) -> verify with Sightengine if configured
-            if not (has_se and res[1] >= 0.35):
-                _cache_nsfw_result(uniq_id, res)
-                return res
+        cap = (message.caption or message.text or "")
+        # Build list of frames to scan: for short GIF/video with ffmpeg, sample mid & late frames too
+        frames_to_scan: list[bytes] = [img_bytes]
+        media_for_frames = getattr(message, "animation", None) or getattr(message, "video", None)
+        if media_for_frames and shutil.which("ffmpeg"):
+            fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
+            dur = float(getattr(media_for_frames, "duration", 0) or 0)
+            if 0 < fsize <= 6 * 1024 * 1024 and dur >= 1.5:
+                try:
+                    mfile = await bot.get_file(media_for_frames.file_id)
+                    if mfile.file_path:
+                        with tempfile.TemporaryDirectory() as td:
+                            in_path = Path(td) / "clip.mp4"
+                            await bot.download_file(mfile.file_path, destination=str(in_path))
+                            for frac in (0.30, 0.60, 0.85):
+                                out_jpg = Path(td) / f"f_{int(frac*100)}.jpg"
+                                ts = max(0.2, dur * frac)
+                                proc = await asyncio.create_subprocess_exec(
+                                    "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(in_path),
+                                    "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", str(out_jpg),
+                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                                )
+                                try:
+                                    await asyncio.wait_for(proc.wait(), timeout=6.0)
+                                except asyncio.TimeoutError:
+                                    proc.kill()
+                                if out_jpg.exists() and out_jpg.stat().st_size > 0:
+                                    frames_to_scan.append(out_jpg.read_bytes())
+                except Exception as ferr:
+                    logger.warning("ffmpeg frame sampling failed: %s", ferr)
+
+        best_res: tuple[str, float] = ("", 0.0)
+        for frame_bytes in frames_to_scan:
+            if has_openai:
+                r_key, r_score, ok = await _scan_via_openai_moderation(frame_bytes, cap)
+                if ok:
+                    if r_key:
+                        _cache_nsfw_result(uniq_id, (r_key, r_score))
+                        return (r_key, r_score)
+                    if r_score > best_res[1]:
+                        best_res = ("", r_score)
+                    continue
+                # If OpenAI failed (401/429/timeout), fall through to NSFWJS / Sightengine!
+            if has_custom:
+                res = await _scan_via_custom_nsfwjs(frame_bytes)
+                if res[0]:
+                    _cache_nsfw_result(uniq_id, res)
+                    return res
+                if res[1] > best_res[1]:
+                    best_res = res
+                if not (has_se and res[1] >= 0.35):
+                    continue
+            if has_se:
+                img_bytes = frame_bytes
+                break
+        else:
+            _cache_nsfw_result(uniq_id, best_res)
+            return best_res
         form = aiohttp.FormData()
         form.add_field("models", "nudity-2.1")
         form.add_field("api_user", SIGHTENGINE_USER)
@@ -3034,6 +3089,22 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
 # ---------------------------------------------------------------------------
 # مراقب الرسائل داخل المجموعة
 # ---------------------------------------------------------------------------
+
+
+@router.message(Command("nsfwstatus"))
+async def cmd_nsfw_status(message: Message) -> None:
+    if not message.from_user or message.from_user.id != DEV_ID:
+        return
+    txt = (
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v120)</b>\n\n"
+        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} NSFWJS (Render): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if shutil.which('ffmpeg') else 'red_badge')} ffmpeg (فحص إطارات GIF/فيديو): <b>{'متوفر' if shutil.which('ffmpeg') else 'غير متوفر'}</b>\n"
+        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
+        f"{ce('doc')} آخر نتيجة: <code>{safe_name(_NSFW_LAST_STATUS[:200])}</code>"
+    )
+    await safe_answer(message, txt)
 
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
