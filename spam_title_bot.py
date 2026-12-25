@@ -1,5 +1,5 @@
 """
-BanShield AI v124 — فحص 4 لقطات من GIF/فيديو عبر سيرفر Render (ffmpeg) + OpenAI Moderation بصفر ثقل RAM على البوت.
+BanShield AI v125 — فحص متوازي فائق السرعة لكل إطارات GIF/فيديو عبر OpenAI Moderation + عتبة أكثر صرامة (0.15).
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -115,7 +115,7 @@ NSFW_API_URL = os.getenv("NSFW_API_URL", "").strip()
 NSFW_API_KEY = os.getenv("NSFW_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 NSFW_ENABLE_FFMPEG = os.getenv("NSFW_ENABLE_FFMPEG", "0").strip().lower() in {"1", "true", "yes"}
-NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.35") or "0.35")
+NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.15") or "0.15")
 NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.45") or "0.45")
 NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.45") or "0.45")
 NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.48") or "0.48")
@@ -851,17 +851,33 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
                     logger.warning("ffmpeg frame sampling failed: %s", ferr)
 
         best_res: tuple[str, float] = ("", 0.0)
+        if has_openai:
+            # Fire ALL frames in parallel to OpenAI (fastest possible deletion!)
+            tasks = [asyncio.create_task(_scan_via_openai_moderation(fb, cap)) for fb in frames_to_scan]
+            pending = set(tasks)
+            any_ok = False
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    try:
+                        r_key, r_score, ok = t.result()
+                    except Exception:
+                        continue
+                    if ok:
+                        any_ok = True
+                        if r_key:
+                            for pt in pending:
+                                pt.cancel()
+                            _cache_nsfw_result(uniq_id, (r_key, r_score))
+                            return (r_key, r_score)
+                        if r_score > best_res[1]:
+                            best_res = ("", r_score)
+            if any_ok:
+                _cache_nsfw_result(uniq_id, best_res)
+                return best_res
         for frame_bytes in frames_to_scan:
-            if has_openai:
-                r_key, r_score, ok = await _scan_via_openai_moderation(frame_bytes, cap)
-                if ok:
-                    if r_key:
-                        _cache_nsfw_result(uniq_id, (r_key, r_score))
-                        return (r_key, r_score)
-                    if r_score > best_res[1]:
-                        best_res = ("", r_score)
-                    continue
-                # If OpenAI failed (401/429/timeout), fall through to NSFWJS / Sightengine!
+            if False:
+                pass
             if has_custom:
                 res = await _scan_via_custom_nsfwjs(frame_bytes)
                 if res[0]:
@@ -2636,7 +2652,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v124)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v125)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
