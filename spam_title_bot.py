@@ -1,5 +1,5 @@
 """
-BanShield AI v117 — حماية إباحي متعددة الطبقات (NSFWJS + Sightengine + قفل ميديا الجُدد + تقييد فوري) + رفع قيود.
+BanShield AI v119 — دعم OpenAI omni-moderation-latest (مجاني وفائق السرعة للصور والنصوص) + NSFWJS + Sightengine.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -11,6 +11,7 @@ from i18n import (LANG_LABELS, get_group_lang, get_user_lang, inherit_group_lang
 import io
 
 import asyncio
+import base64
 import html
 import inspect
 import json
@@ -102,10 +103,11 @@ SIGHTENGINE_USER = os.getenv("SIGHTENGINE_USER", "").strip()
 SIGHTENGINE_SECRET = os.getenv("SIGHTENGINE_SECRET", "").strip()
 NSFW_API_URL = os.getenv("NSFW_API_URL", "").strip()
 NSFW_API_KEY = os.getenv("NSFW_API_KEY", "").strip()
-NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.40") or "0.40")
-NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.50") or "0.50")
-NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.55") or "0.55")
-NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.60") or "0.60")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.35") or "0.35")
+NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.45") or "0.45")
+NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.45") or "0.45")
+NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.48") or "0.48")
 MEDIA_LOCK_MIN_MSGS = int(os.getenv("MEDIA_LOCK_MIN_MSGS", "5") or "5")
 
 AI_SYSTEM_PROMPT = (
@@ -606,19 +608,26 @@ _NSFW_CACHE_ORDER: deque[str] = deque(maxlen=500)
 
 
 def _extract_scannable_media(message: Message) -> tuple[str, str] | None:
-    """Returns (file_id, file_unique_id) for the lightest image/thumbnail to scan."""
+    """Returns (file_id, file_unique_id) for the fastest compact image/thumbnail to scan."""
     if message.photo:
-        # Use medium resolution (fast upload, accurate enough for Sightengine)
-        ph = message.photo[-2] if len(message.photo) >= 2 else message.photo[-1]
+        # Use compact photo (~15-40KB): fast download+upload, sharp enough for 224x224 NSFWJS
+        ph = message.photo[1] if len(message.photo) >= 2 else message.photo[0]
         return ph.file_id, ph.file_unique_id
     st = getattr(message, "sticker", None)
     if st and not getattr(st, "is_animated", False) and not getattr(st, "is_video", False):
+        thumb = getattr(st, "thumbnail", None) or getattr(st, "thumb", None)
+        if thumb:
+            return thumb.file_id, thumb.file_unique_id
         return st.file_id, st.file_unique_id
-    if st and getattr(st, "thumbnail", None):
-        return st.thumbnail.file_id, st.thumbnail.file_unique_id
+    if st:
+        thumb = getattr(st, "thumbnail", None) or getattr(st, "thumb", None)
+        if thumb:
+            return thumb.file_id, thumb.file_unique_id
     for media_attr in ("video", "animation", "video_note"):
         media_obj = getattr(message, media_attr, None)
-        thumb = getattr(media_obj, "thumbnail", None) if media_obj else None
+        if not media_obj:
+            continue
+        thumb = getattr(media_obj, "thumbnail", None) or getattr(media_obj, "thumb", None)
         if thumb:
             return thumb.file_id, thumb.file_unique_id
     return None
@@ -633,26 +642,79 @@ def _cache_nsfw_result(uniq_id: str, result: tuple[str, float]) -> None:
     _NSFW_MEDIA_CACHE[uniq_id] = result
 
 
+_NSFW_HTTP_SESSION: aiohttp.ClientSession | None = None
+
+
+def _get_nsfw_http_session() -> aiohttp.ClientSession:
+    global _NSFW_HTTP_SESSION
+    if _NSFW_HTTP_SESSION is None or _NSFW_HTTP_SESSION.closed:
+        _NSFW_HTTP_SESSION = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18))
+    return _NSFW_HTTP_SESSION
+
+
+
+async def _scan_via_openai_moderation(img_bytes: bytes, caption: str = "") -> tuple[str, float]:
+    """Scans image (+ optional caption) via OpenAI free omni-moderation-latest endpoint."""
+    b64 = base64.b64encode(img_bytes).decode("ascii")
+    inputs: list[dict] = [
+        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}}
+    ]
+    if caption and caption.strip():
+        inputs.append({"type": "text", "text": caption.strip()[:1000]})
+    payload = {"model": "omni-moderation-latest", "input": inputs}
+    headers = {"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"}
+    session = _get_nsfw_http_session()
+    async with session.post("https://api.openai.com/v1/moderations", json=payload, headers=headers) as resp:
+        if resp.status != 200:
+            logger.warning("OpenAI moderation HTTP %s", resp.status)
+            return "", 0.0
+        data = await resp.json()
+    results = data.get("results") or []
+    if not results:
+        return "", 0.0
+    r0 = results[0]
+    cats = r0.get("categories") or {}
+    scores = r0.get("category_scores") or {}
+    s_sex = float(scores.get("sexual") or 0.0)
+    s_minors = float(scores.get("sexual/minors") or 0.0)
+    s_vgraph = float(scores.get("violence/graphic") or 0.0)
+    logger.info("OpenAI mod scores: sexual=%.2f minors=%.2f v_graph=%.2f flagged=%s", s_sex, s_minors, s_vgraph, r0.get("flagged"))
+    if cats.get("sexual/minors") or s_minors >= 0.35:
+        return ("image_explicit", max(s_minors, s_sex, 0.99))
+    if cats.get("sexual") or s_sex >= NSFW_SCORE_EXPLICIT:
+        return ("image_explicit", max(s_sex, 0.65 if cats.get("sexual") else s_sex))
+    if cats.get("violence/graphic") or s_vgraph >= 0.70:
+        return ("image_erotica", s_vgraph)
+    return ("", max(s_sex, s_minors, s_vgraph))
+
+
 async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
     url = NSFW_API_URL
     if not url.endswith("/check"):
         url = url.rstrip("/") + "/check"
-    form = aiohttp.FormData()
-    form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
     headers = {"x-api-key": NSFW_API_KEY} if NSFW_API_KEY else {}
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+    session = _get_nsfw_http_session()
+    data = None
+    for attempt in range(2):
+        form = aiohttp.FormData()
+        form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
         async with session.post(url, data=form, headers=headers) as resp:
+            if resp.status == 429 and attempt == 0:
+                await asyncio.sleep(0.8)
+                continue
             if resp.status != 200:
                 logger.warning("NSFWJS API HTTP %s", resp.status)
                 return "", 0.0
             data = await resp.json()
-    if data.get("status") != "success":
+            break
+    if not data or data.get("status") != "success":
         return "", 0.0
     scores = data.get("scores") or {}
     s_porn = float(scores.get("Porn") or 0.0)
     s_hentai = float(scores.get("Hentai") or 0.0)
     s_sexy = float(scores.get("Sexy") or 0.0)
     combined = s_porn + s_hentai + s_sexy
+    logger.info("NSFWJS scores: Porn=%.2f Hentai=%.2f Sexy=%.2f Combined=%.2f", s_porn, s_hentai, s_sexy, combined)
     if s_porn >= NSFW_SCORE_EXPLICIT or s_hentai >= NSFW_SCORE_EXPLICIT:
         return ("image_explicit", max(s_porn, s_hentai))
     if s_sexy >= NSFW_SCORE_SUGGESTIVE:
@@ -663,10 +725,11 @@ async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
 
 
 async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
-    """Scans photo/thumbnail via custom NSFWJS API or Sightengine nudity-2.1 (~0 MB RAM)."""
+    """Scans photo/thumbnail via OpenAI omni-moderation-latest -> NSFWJS -> Sightengine (~0 MB RAM)."""
+    has_openai = bool(OPENAI_API_KEY)
     has_custom = bool(NSFW_API_URL)
     has_se = bool(SIGHTENGINE_USER and SIGHTENGINE_SECRET)
-    if not (has_custom or has_se):
+    if not (has_openai or has_custom or has_se):
         return "", 0.0
     target = _extract_scannable_media(message)
     if not target:
@@ -683,6 +746,11 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         img_bytes = buf.getvalue()
         if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
             return "", 0.0
+        if has_openai:
+            cap = (message.caption or message.text or "")
+            res = await _scan_via_openai_moderation(img_bytes, cap)
+            _cache_nsfw_result(uniq_id, res)
+            return res
         if has_custom:
             res = await _scan_via_custom_nsfwjs(img_bytes)
             # If NSFWJS caught it directly, return immediately (saves Sightengine quota)
@@ -698,8 +766,8 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         form.add_field("api_user", SIGHTENGINE_USER)
         form.add_field("api_secret", SIGHTENGINE_SECRET)
         form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as session:
-            async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
+        session = _get_nsfw_http_session()
+        async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
                 if resp.status != 200:
                     logger.warning("Sightengine HTTP %s", resp.status)
                     return "", 0.0
@@ -3005,43 +3073,50 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
                     await safe_answer(message, f"{ce('shield')} <b>{safe_name(user.full_name)}</b>: لإرسال الصور/الفيديو، اكتب <b>{rem}</b> رسائل نصيّة نظيفة أولاً.")
                 return
 
+    async def _enforce_nsfw(reason_key: str, score: float) -> None:
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            pass
+        get_db().record_daily_event(chat_id, "deleted")
+        get_db().record_daily_event(chat_id, "warnings")
+        warns = get_db().add_warning(chat_id, user.id)
+        _lg = get_group_lang(chat_id)
+        _reason_lbl = {
+            "domain": "رابط إباحي",
+            "keyword": "كلمة إباحية",
+            "sticker": "ملصق إباحي",
+            "forward": "تحويل من قناة مخالفة",
+            "filename": "اسم ملف إباحي",
+            "bait_button": "إعلان إباحي / قنوات +18",
+            "image_explicit": f"صورة إباحية ({int(score * 100)}%)",
+            "image_erotica": f"صورة مخالفة ({int(score * 100)}%)",
+            "image_suggestive": f"صورة غير لائقة ({int(score * 100)}%)",
+        }.get(reason_key, "محتوى إباحي")
+        if cfg.nsfw_strict or (is_prom and warns >= MAX_LINK_WARNINGS):
+            await punish_spammer(bot, message, user.id, f"محتوى إباحي ({_reason_lbl})")
+        else:
+            if _lg == "en":
+                await safe_answer(message, f"{ce('blocked')} Warning <b>{warns}/{MAX_LINK_WARNINGS}</b> for <b>{safe_name(user.full_name)}</b>: NSFW content is blocked.")
+            elif _lg == "pt":
+                await safe_answer(message, f"{ce('blocked')} Aviso <b>{warns}/{MAX_LINK_WARNINGS}</b> para <b>{safe_name(user.full_name)}</b>: conteúdo NSFW proibido.")
+            else:
+                await safe_answer(message, f"{ce('blocked')} تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: ممنوع المحتوى الإباحي ({_reason_lbl}).")
+        await send_log_to_channel(bot, chat_id, f"{ce('blocked')} حذف محتوى إباحي ({_reason_lbl}): {safe_name(user.full_name)} (<code>{user.id}</code>)")
+
     if cfg.anti_nsfw and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
         nsfw_reason = is_nsfw_message(message, raw_text)
-        nsfw_score = 0.0
-        if not nsfw_reason and (NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
-            if not await is_group_admin(bot, chat_id, user.id):
-                nsfw_reason, nsfw_score = await scan_image_nsfw_api(bot, message)
-        if nsfw_reason and (nsfw_reason.startswith("image_") or not await is_group_admin(bot, chat_id, user.id)):
-            try:
-                await message.delete()
-            except TelegramAPIError:
-                pass
-            get_db().record_daily_event(chat_id, "deleted")
-            get_db().record_daily_event(chat_id, "warnings")
-            warns = get_db().add_warning(chat_id, user.id)
-            _lg = get_group_lang(chat_id)
-            _reason_lbl = {
-                "domain": "رابط إباحي",
-                "keyword": "كلمة إباحية",
-                "sticker": "ملصق إباحي",
-                "forward": "تحويل من قناة مخالفة",
-                "filename": "اسم ملف إباحي",
-                "bait_button": "إعلان إباحي / قنوات +18",
-                "image_explicit": f"صورة إباحية ({int(nsfw_score * 100)}%)",
-                "image_erotica": f"صورة مخالفة ({int(nsfw_score * 100)}%)",
-                "image_suggestive": f"صورة غير لائقة ({int(nsfw_score * 100)}%)",
-            }.get(nsfw_reason, "محتوى إباحي")
-            if cfg.nsfw_strict or (is_prom and warns >= MAX_LINK_WARNINGS):
-                await punish_spammer(bot, message, user.id, f"محتوى إباحي ({_reason_lbl})")
-            else:
-                if _lg == "en":
-                    await safe_answer(message, f"{ce('blocked')} Warning <b>{warns}/{MAX_LINK_WARNINGS}</b> for <b>{safe_name(user.full_name)}</b>: NSFW content is blocked.")
-                elif _lg == "pt":
-                    await safe_answer(message, f"{ce('blocked')} Aviso <b>{warns}/{MAX_LINK_WARNINGS}</b> para <b>{safe_name(user.full_name)}</b>: conteúdo NSFW proibido.")
-                else:
-                    await safe_answer(message, f"{ce('blocked')} تحذير <b>{warns}/{MAX_LINK_WARNINGS}</b> لـ <b>{safe_name(user.full_name)}</b>: ممنوع المحتوى الإباحي ({_reason_lbl}).")
-            await send_log_to_channel(bot, chat_id, f"{ce('blocked')} حذف محتوى إباحي ({_reason_lbl}): {safe_name(user.full_name)} (<code>{user.id}</code>)")
+        if nsfw_reason and not await is_group_admin(bot, chat_id, user.id):
+            await _enforce_nsfw(nsfw_reason, 0.0)
             return
+        if not nsfw_reason and (OPENAI_API_KEY or NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
+            async def _bg_scan() -> None:
+                if await is_group_admin(bot, chat_id, user.id):
+                    return
+                r_key, r_score = await scan_image_nsfw_api(bot, message)
+                if r_key:
+                    await _enforce_nsfw(r_key, r_score)
+            asyncio.create_task(_bg_scan())
 
     if not is_wl and not is_prom:
         if cfg.block_short_links and has_short_link(raw_text) and not await is_group_admin(bot, chat_id, user.id):
