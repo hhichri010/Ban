@@ -1,5 +1,5 @@
 """
-BanShield AI v123 — ميزات المساعد الآمنة (حلّ @username + فحص روابط t.me + فحص بايو الأعضاء الجُدد) بدون التأثير على الميوزك.
+BanShield AI v124 — فحص 4 لقطات من GIF/فيديو عبر سيرفر Render (ffmpeg) + OpenAI Moderation بصفر ثقل RAM على البوت.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -710,6 +710,43 @@ async def _scan_via_openai_moderation(img_bytes: bytes, caption: str = "") -> tu
     return ("", max(s_sex, s_minors, s_vgraph), True)
 
 
+
+async def _extract_frames_remote(clip_bytes: bytes, duration: float = 0.0) -> list[bytes]:
+    """Uploads short GIF/video to Render ffmpeg microservice (/extract-frames) and returns JPEG frame bytes."""
+    if not NSFW_API_URL:
+        return []
+    base = NSFW_API_URL.rstrip("/")
+    for suffix in ("/check", "/extract-frames"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+    url = base.rstrip("/") + "/extract-frames"
+    headers = {"x-api-key": NSFW_API_KEY} if NSFW_API_KEY else {}
+    form = aiohttp.FormData()
+    form.add_field("media", clip_bytes, filename="clip.mp4", content_type="video/mp4")
+    if duration > 0:
+        form.add_field("duration", f"{duration:.2f}")
+    session = _get_nsfw_http_session()
+    try:
+        async with session.post(url, data=form, headers=headers) as resp:
+            if resp.status != 200:
+                logger.warning("Remote /extract-frames HTTP %s", resp.status)
+                return []
+            data = await resp.json()
+        if data.get("status") != "success":
+            return []
+        out: list[bytes] = []
+        for b64_f in (data.get("frames") or [])[:4]:
+            try:
+                out.append(base64.b64decode(b64_f))
+            except Exception:
+                pass
+        logger.info("Remote /extract-frames returned %d frames (dur=%s)", len(out), data.get("duration"))
+        return out
+    except Exception as err:
+        logger.warning("Remote /extract-frames failed: %s", err)
+        return []
+
+
 async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
     url = NSFW_API_URL
     if not url.endswith("/check"):
@@ -769,10 +806,24 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
             return "", 0.0
         cap = (message.caption or message.text or "")
-        # Build list of frames to scan: for short GIF/video with ffmpeg, sample mid & late frames too
+        # Build list of frames to scan: remote Render /extract-frames (0 MB RAM on bot!)
         frames_to_scan: list[bytes] = [img_bytes]
-        media_for_frames = getattr(message, "animation", None) or getattr(message, "video", None)
-        if NSFW_ENABLE_FFMPEG and media_for_frames and shutil.which("ffmpeg"):
+        media_for_frames = getattr(message, "animation", None) or getattr(message, "video", None) or getattr(message, "video_note", None)
+        if media_for_frames and has_custom and has_openai:
+            fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
+            dur = float(getattr(media_for_frames, "duration", 0) or 0)
+            if 0 < fsize <= 8 * 1024 * 1024:
+                try:
+                    mfile = await bot.get_file(media_for_frames.file_id)
+                    if mfile.file_path:
+                        cbuf = io.BytesIO()
+                        await bot.download_file(mfile.file_path, destination=cbuf)
+                        rframes = await _extract_frames_remote(cbuf.getvalue(), dur)
+                        if rframes:
+                            frames_to_scan = rframes + [img_bytes]
+                except Exception as rerr:
+                    logger.warning("Remote frame extraction failed: %s", rerr)
+        elif NSFW_ENABLE_FFMPEG and media_for_frames and shutil.which("ffmpeg"):
             fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
             dur = float(getattr(media_for_frames, "duration", 0) or 0)
             if 0 < fsize <= 2 * 1024 * 1024 and dur >= 1.5:
@@ -2585,9 +2636,9 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v122)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v124)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} NSFWJS (Render): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'red_badge')} ffmpeg (إطارات إضافية): <b>{'مفعّل' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'معطّل لحماية RAM'}</b>\n"
         f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
