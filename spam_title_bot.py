@@ -1,5 +1,5 @@
 """
-BanShield AI v120 — سلسلة fallback حقيقية (OpenAI → NSFWJS → Sightengine) + فحص إطارات متعددة للفيديو/GIF + /nsfwstatus.
+BanShield AI v121 — إصلاح ترتيب معالج /nsfwstatus قبل catch-all الخاص.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -2540,6 +2540,21 @@ async def _get_admin_group_ids(bot: Bot, user_id: int) -> list[int]:
     return [int(r["chat_id"]) for r in get_db().list_groups(limit=50) if await is_group_admin(bot, int(r["chat_id"]), user_id)]
 
 
+@router.message(Command("nsfwstatus"))
+async def cmd_nsfw_status(message: Message) -> None:
+    if not message.from_user or message.from_user.id != DEV_ID:
+        return
+    txt = (
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v121)</b>\n\n"
+        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} NSFWJS (Render): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if shutil.which('ffmpeg') else 'red_badge')} ffmpeg (فحص إطارات GIF/فيديو): <b>{'متوفر' if shutil.which('ffmpeg') else 'غير متوفر'}</b>\n"
+        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
+        f"{ce('doc')} آخر نتيجة: <code>{safe_name(_NSFW_LAST_STATUS[:200])}</code>"
+    )
+    await safe_answer(message, txt)
+
 @router.message(Command("backup"))
 async def cmd_backup(message: Message, bot: Bot) -> None:
     if not message.from_user:
@@ -3090,21 +3105,6 @@ async def on_admin_decision(callback: CallbackQuery, bot: Bot) -> None:
 # مراقب الرسائل داخل المجموعة
 # ---------------------------------------------------------------------------
 
-
-@router.message(Command("nsfwstatus"))
-async def cmd_nsfw_status(message: Message) -> None:
-    if not message.from_user or message.from_user.id != DEV_ID:
-        return
-    txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v120)</b>\n\n"
-        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} NSFWJS (Render): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if shutil.which('ffmpeg') else 'red_badge')} ffmpeg (فحص إطارات GIF/فيديو): <b>{'متوفر' if shutil.which('ffmpeg') else 'غير متوفر'}</b>\n"
-        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
-        f"{ce('doc')} آخر نتيجة: <code>{safe_name(_NSFW_LAST_STATUS[:200])}</code>"
-    )
-    await safe_answer(message, txt)
 
 @router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
