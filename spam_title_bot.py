@@ -117,9 +117,10 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 NSFW_ENABLE_FFMPEG = os.getenv("NSFW_ENABLE_FFMPEG", "0").strip().lower() in {"1", "true", "yes"}
 NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.15") or "0.15")
 NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.45") or "0.45")
-NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.35") or "0.35")
+NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.25") or "0.25")
 NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.48") or "0.48")
 NSFW_SE_FALLBACK_MIN = float(os.getenv("NSFW_SE_FALLBACK_MIN", "0.02") or "0.02")
+NSFW_PARALLEL_SE = os.getenv("NSFW_PARALLEL_SE", "1").strip().lower() in {"1", "true", "yes"}
 MEDIA_LOCK_MIN_MSGS = int(os.getenv("MEDIA_LOCK_MIN_MSGS", "5") or "5")
 
 AI_SYSTEM_PROMPT = (
@@ -785,9 +786,47 @@ async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
     return ("", max(s_porn, s_hentai, s_sexy))
 
 
-async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
-    """Scans photo/thumbnail via OpenAI omni-moderation-latest -> NSFWJS -> Sightengine (~0 MB RAM)."""
+async def _scan_via_sightengine(img_bytes: bytes) -> tuple[str, float, bool]:
+    """Scans image bytes via Sightengine nudity-2.1 (catches erotica & suggestive outfits)."""
     global _NSFW_LAST_SE_STATUS
+    form = aiohttp.FormData()
+    form.add_field("models", "nudity-2.1")
+    form.add_field("api_user", SIGHTENGINE_USER)
+    form.add_field("api_secret", SIGHTENGINE_SECRET)
+    form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
+    session = _get_nsfw_http_session()
+    try:
+        async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
+            if resp.status != 200:
+                _NSFW_LAST_SE_STATUS = f"se_http_{resp.status}"
+                logger.warning("Sightengine HTTP %s", resp.status)
+                return "", 0.0, False
+            data = await resp.json()
+    except Exception as serr:
+        _NSFW_LAST_SE_STATUS = f"se_err: {serr}"
+        logger.warning("Sightengine exception: %s", serr)
+        return "", 0.0, False
+    if data.get("status") != "success":
+        _NSFW_LAST_SE_STATUS = f"se_api_err: {data.get('error')}"
+        logger.warning("Sightengine error: %s", data.get("error"))
+        return "", 0.0, False
+    nudity = data.get("nudity") or {}
+    s_act = float(nudity.get("sexual_activity") or 0.0)
+    s_disp = float(nudity.get("sexual_display") or 0.0)
+    s_ero = float(nudity.get("erotica") or 0.0)
+    s_sug = float(nudity.get("very_suggestive") or 0.0)
+    _NSFW_LAST_SE_STATUS = f"se_ok act={s_act:.2f} disp={s_disp:.2f} ero={s_ero:.2f} sug={s_sug:.2f}"
+    if s_act >= NSFW_SCORE_EXPLICIT or s_disp >= NSFW_SCORE_EXPLICIT:
+        return ("image_explicit", max(s_act, s_disp), True)
+    if s_ero >= NSFW_SCORE_EROTICA:
+        return ("image_erotica", s_ero, True)
+    if s_sug >= NSFW_SCORE_SUGGESTIVE:
+        return ("image_suggestive", s_sug, True)
+    return ("", max(s_act, s_disp, s_ero, s_sug), True)
+
+
+async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
+    """Ultra-fast parallel scanner: Thumbnail(OpenAI + Sightengine) + Render ffmpeg frames simultaneously."""
     has_openai = bool(OPENAI_API_KEY)
     has_custom = bool(NSFW_API_URL)
     has_se = bool(SIGHTENGINE_USER and SIGHTENGINE_SECRET)
@@ -809,134 +848,90 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         if not img_bytes or len(img_bytes) > 8 * 1024 * 1024:
             return "", 0.0
         cap = (message.caption or message.text or "")
-        # Build list of frames to scan: remote Render /extract-frames (0 MB RAM on bot!)
-        frames_to_scan: list[bytes] = [img_bytes]
+
+        # 1. Start scanning the instant thumbnail immediately in parallel!
+        tasks: list[asyncio.Task] = []
+        if has_openai:
+            tasks.append(asyncio.create_task(_scan_via_openai_moderation(img_bytes, cap)))
+        if has_se and (NSFW_PARALLEL_SE or not has_openai):
+            tasks.append(asyncio.create_task(_scan_via_sightengine(img_bytes)))
+
+        # 2. For GIF/video/video_note, start Render /extract-frames in parallel with thumbnail scan
+        render_task: asyncio.Task | None = None
         media_for_frames = getattr(message, "animation", None) or getattr(message, "video", None) or getattr(message, "video_note", None)
         if media_for_frames and has_custom and has_openai:
             fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
             dur = float(getattr(media_for_frames, "duration", 0) or 0)
             if 0 < fsize <= 8 * 1024 * 1024:
-                try:
-                    mfile = await bot.get_file(media_for_frames.file_id)
-                    if mfile.file_path:
+                async def _fetch_remote_frames() -> list[bytes]:
+                    try:
+                        mfile = await bot.get_file(media_for_frames.file_id)
+                        if not mfile.file_path:
+                            return []
                         cbuf = io.BytesIO()
                         await bot.download_file(mfile.file_path, destination=cbuf)
-                        rframes = await _extract_frames_remote(cbuf.getvalue(), dur)
-                        if rframes:
-                            frames_to_scan = rframes + [img_bytes]
-                except Exception as rerr:
-                    logger.warning("Remote frame extraction failed: %s", rerr)
-        elif NSFW_ENABLE_FFMPEG and media_for_frames and shutil.which("ffmpeg"):
-            fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
-            dur = float(getattr(media_for_frames, "duration", 0) or 0)
-            if 0 < fsize <= 2 * 1024 * 1024 and dur >= 1.5:
-                try:
-                    mfile = await bot.get_file(media_for_frames.file_id)
-                    if mfile.file_path:
-                        with tempfile.TemporaryDirectory() as td:
-                            in_path = Path(td) / "clip.mp4"
-                            await bot.download_file(mfile.file_path, destination=str(in_path))
-                            for frac in (0.30, 0.60, 0.85):
-                                out_jpg = Path(td) / f"f_{int(frac*100)}.jpg"
-                                ts = max(0.2, dur * frac)
-                                proc = await asyncio.create_subprocess_exec(
-                                    "ffmpeg", "-y", "-threads", "1", "-ss", f"{ts:.2f}", "-i", str(in_path),
-                                    "-frames:v", "1", "-vf", "scale=256:-2", "-q:v", "8", str(out_jpg),
-                                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                                )
-                                try:
-                                    await asyncio.wait_for(proc.wait(), timeout=6.0)
-                                except asyncio.TimeoutError:
-                                    proc.kill()
-                                if out_jpg.exists() and out_jpg.stat().st_size > 0:
-                                    frames_to_scan.append(out_jpg.read_bytes())
-                except Exception as ferr:
-                    logger.warning("ffmpeg frame sampling failed: %s", ferr)
+                        return await _extract_frames_remote(cbuf.getvalue(), dur)
+                    except Exception as rerr:
+                        logger.warning("Remote frame extraction failed: %s", rerr)
+                        return []
+                render_task = asyncio.create_task(_fetch_remote_frames())
 
         best_res: tuple[str, float] = ("", 0.0)
-        if has_openai:
-            # Fire ALL frames in parallel to OpenAI (fastest possible deletion!)
-            tasks = [asyncio.create_task(_scan_via_openai_moderation(fb, cap)) for fb in frames_to_scan]
-            pending = set(tasks)
-            any_ok = False
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                for t in done:
+        any_ok = False
+        pending: set[asyncio.Task] = set(tasks)
+        if render_task:
+            pending.add(render_task)
+
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                if render_task and t is render_task:
                     try:
-                        r_key, r_score, ok = t.result()
+                        rframes = t.result() or []
                     except Exception:
-                        continue
-                    if ok:
-                        any_ok = True
-                        if r_key:
-                            for pt in pending:
-                                pt.cancel()
-                            _cache_nsfw_result(uniq_id, (r_key, r_score))
-                            return (r_key, r_score)
-                        if r_score > best_res[1]:
-                            best_res = ("", r_score)
-            if any_ok:
-                if has_se and best_res[1] >= NSFW_SE_FALLBACK_MIN:
-                    img_bytes = frames_to_scan[0]
-                else:
-                    _cache_nsfw_result(uniq_id, best_res)
-                    return best_res
-        if has_openai and _NSFW_LAST_STATUS.startswith("openai_ok") and has_se:
-            frames_to_scan_fallback = []
-        else:
-            frames_to_scan_fallback = frames_to_scan
-        for frame_bytes in frames_to_scan_fallback:
-            if has_custom:
-                res = await _scan_via_custom_nsfwjs(frame_bytes)
-                if res[0]:
-                    _cache_nsfw_result(uniq_id, res)
-                    return res
-                if res[1] > best_res[1]:
-                    best_res = res
-                if not (has_se and res[1] >= 0.35):
+                        rframes = []
+                    for fb in rframes:
+                        if has_openai:
+                            nt = asyncio.create_task(_scan_via_openai_moderation(fb, cap))
+                            pending.add(nt)
                     continue
-            if has_se:
-                img_bytes = frame_bytes
-                break
-        else:
-            if not (has_openai and _NSFW_LAST_STATUS.startswith("openai_ok") and has_se):
-                _cache_nsfw_result(uniq_id, best_res)
-                return best_res
-        form = aiohttp.FormData()
-        form.add_field("models", "nudity-2.1")
-        form.add_field("api_user", SIGHTENGINE_USER)
-        form.add_field("api_secret", SIGHTENGINE_SECRET)
-        form.add_field("media", img_bytes, filename="scan.jpg", content_type="image/jpeg")
-        session = _get_nsfw_http_session()
-        async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
-                if resp.status != 200:
-                    _NSFW_LAST_SE_STATUS = f"se_http_{resp.status}"
-                    logger.warning("Sightengine HTTP %s", resp.status)
-                    return "", 0.0
-                data = await resp.json()
-        if data.get("status") != "success":
-            logger.warning("Sightengine error: %s", data.get("error"))
-            return "", 0.0
-        nudity = data.get("nudity") or {}
-        s_act = float(nudity.get("sexual_activity") or 0.0)
-        s_disp = float(nudity.get("sexual_display") or 0.0)
-        s_ero = float(nudity.get("erotica") or 0.0)
-        s_sug = float(nudity.get("very_suggestive") or 0.0)
-        _NSFW_LAST_SE_STATUS = f"se_ok act={s_act:.2f} disp={s_disp:.2f} ero={s_ero:.2f} sug={s_sug:.2f}"
-        if s_act >= NSFW_SCORE_EXPLICIT or s_disp >= NSFW_SCORE_EXPLICIT:
-            res = ("image_explicit", max(s_act, s_disp))
-        elif s_ero >= NSFW_SCORE_EROTICA:
-            res = ("image_erotica", s_ero)
-        elif s_sug >= NSFW_SCORE_SUGGESTIVE:
-            res = ("image_suggestive", s_sug)
-        else:
-            res = ("", max(s_act, s_disp, s_ero, s_sug))
-        _cache_nsfw_result(uniq_id, res)
-        return res
+                try:
+                    r_key, r_score, ok = t.result()
+                except Exception:
+                    continue
+                if ok:
+                    any_ok = True
+                    if r_key:
+                        for pt in pending:
+                            pt.cancel()
+                        _cache_nsfw_result(uniq_id, (r_key, r_score))
+                        return (r_key, r_score)
+                    if r_score > best_res[1]:
+                        best_res = ("", r_score)
+
+        # If parallel SE was disabled, run smart fallback SE when OpenAI was borderline
+        if has_se and not NSFW_PARALLEL_SE and has_openai and best_res[1] >= NSFW_SE_FALLBACK_MIN:
+            r_key, r_score, ok = await _scan_via_sightengine(img_bytes)
+            if ok and r_key:
+                _cache_nsfw_result(uniq_id, (r_key, r_score))
+                return (r_key, r_score)
+            if ok and r_score > best_res[1]:
+                best_res = ("", r_score)
+
+        if any_ok:
+            _cache_nsfw_result(uniq_id, best_res)
+            return best_res
+
+        # Final fallback to custom NSFWJS if OpenAI/SE were unreachable
+        if has_custom and not has_openai:
+            res = await _scan_via_custom_nsfwjs(img_bytes)
+            _cache_nsfw_result(uniq_id, res)
+            return res
+        _cache_nsfw_result(uniq_id, best_res)
+        return best_res
     except Exception as err:
         logger.warning("NSFW image scan failed: %s", err)
         return "", 0.0
-
 
 def analyze_suspicious_link(text: str) -> str | None:
     if not text:
@@ -2663,12 +2658,12 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v126)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v127)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'red_badge')} ffmpeg (إطارات إضافية): <b>{'مفعّل' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'معطّل لحماية RAM'}</b>\n"
-        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | se_min=<code>{NSFW_SE_FALLBACK_MIN}</code>\n"
+        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | se_min=<code>{NSFW_SE_FALLBACK_MIN}</code> | parallel_se=<code>{'ON' if NSFW_PARALLEL_SE else 'OFF'}</code>\n"
         f"{ce('doc')} OpenAI: <code>{safe_name(_NSFW_LAST_STATUS[:140])}</code>\n"
         f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
     )
@@ -3315,9 +3310,12 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
                 asyncio.create_task(_bg_tme_scan())
         if not nsfw_reason and (OPENAI_API_KEY or NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
             async def _bg_scan() -> None:
-                if await is_group_admin(bot, chat_id, user.id):
+                is_adm, (r_key, r_score) = await asyncio.gather(
+                    is_group_admin(bot, chat_id, user.id),
+                    scan_image_nsfw_api(bot, message),
+                )
+                if is_adm:
                     return
-                r_key, r_score = await scan_image_nsfw_api(bot, message)
                 if r_key:
                     await _enforce_nsfw(r_key, r_score)
             asyncio.create_task(_bg_scan())
