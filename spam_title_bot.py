@@ -1,5 +1,5 @@
 """
-BanShield AI v121 — إصلاح ترتيب معالج /nsfwstatus قبل catch-all الخاص.
+BanShield AI v123 — ميزات المساعد الآمنة (حلّ @username + فحص روابط t.me + فحص بايو الأعضاء الجُدد) بدون التأثير على الميوزك.
 - إصلاح جذري لعدم رد /start و/ai و/help: وسم <tg-emoji> ببديل إيموجي صحيح +
   إعادة إرسال تلقائية بدون إيموجي مميّز إذا رفض تلجرام أي معرّف (أبداً لا يفشل الرد).
 - إعداد تلقائي للاسم، البايو، الوصف، وصورة البروفايل الجديدة عند التشغيل.
@@ -8,6 +8,15 @@ BanShield AI v121 — إصلاح ترتيب معالج /nsfwstatus قبل catch-
 
 from __future__ import annotations
 from i18n import (LANG_LABELS, get_group_lang, get_user_lang, inherit_group_lang_from_user, set_group_lang, set_user_lang, t as _t)
+try:
+    from vc_player import assistant_resolve_user, assistant_inspect_tme_chat, assistant_inspect_user_bio
+except Exception:
+    async def assistant_resolve_user(username: str) -> tuple[int | None, str]:
+        return None, ""
+    async def assistant_inspect_tme_chat(slug: str) -> str:
+        return ""
+    async def assistant_inspect_user_bio(user_id: int) -> str:
+        return ""
 import io
 
 import asyncio
@@ -105,6 +114,7 @@ SIGHTENGINE_SECRET = os.getenv("SIGHTENGINE_SECRET", "").strip()
 NSFW_API_URL = os.getenv("NSFW_API_URL", "").strip()
 NSFW_API_KEY = os.getenv("NSFW_API_KEY", "").strip()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
+NSFW_ENABLE_FFMPEG = os.getenv("NSFW_ENABLE_FFMPEG", "0").strip().lower() in {"1", "true", "yes"}
 NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.35") or "0.35")
 NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.45") or "0.45")
 NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.45") or "0.45")
@@ -762,10 +772,10 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         # Build list of frames to scan: for short GIF/video with ffmpeg, sample mid & late frames too
         frames_to_scan: list[bytes] = [img_bytes]
         media_for_frames = getattr(message, "animation", None) or getattr(message, "video", None)
-        if media_for_frames and shutil.which("ffmpeg"):
+        if NSFW_ENABLE_FFMPEG and media_for_frames and shutil.which("ffmpeg"):
             fsize = int(getattr(media_for_frames, "file_size", 0) or 0)
             dur = float(getattr(media_for_frames, "duration", 0) or 0)
-            if 0 < fsize <= 6 * 1024 * 1024 and dur >= 1.5:
+            if 0 < fsize <= 2 * 1024 * 1024 and dur >= 1.5:
                 try:
                     mfile = await bot.get_file(media_for_frames.file_id)
                     if mfile.file_path:
@@ -776,8 +786,8 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
                                 out_jpg = Path(td) / f"f_{int(frac*100)}.jpg"
                                 ts = max(0.2, dur * frac)
                                 proc = await asyncio.create_subprocess_exec(
-                                    "ffmpeg", "-y", "-ss", f"{ts:.2f}", "-i", str(in_path),
-                                    "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "6", str(out_jpg),
+                                    "ffmpeg", "-y", "-threads", "1", "-ss", f"{ts:.2f}", "-i", str(in_path),
+                                    "-frames:v", "1", "-vf", "scale=256:-2", "-q:v", "8", str(out_jpg),
                                     stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
                                 )
                                 try:
@@ -1998,11 +2008,16 @@ async def handle_unrestrict_trigger(message: Message, bot: Bot, raw_text: str) -
             target_id = ch.id
             target_name = safe_name(ch.full_name or ch.title or f"@{uname}")
         except TelegramAPIError:
-            await safe_answer(
-                message,
-                f"{ce('warn')} ما نجمتش نلقى <b>@{safe_name(uname)}</b> مباشرة من تلجرام — جرّب <b>بالردّ على رسالته</b> أو <b>بالآيدي</b>."
-            )
-            return True
+            a_id, a_name = await assistant_resolve_user(uname)
+            if a_id:
+                target_id = a_id
+                target_name = safe_name(a_name)
+            else:
+                await safe_answer(
+                    message,
+                    f"{ce('warn')} ما نجمتش نلقى <b>@{safe_name(uname)}</b> — جرّب <b>بالردّ على رسالته</b> أو <b>بالآيدي</b>."
+                )
+                return True
     else:
         await safe_answer(
             message,
@@ -2186,6 +2201,31 @@ async def on_new_members(message: Message, bot: Bot) -> None:
     if not cfg.welcome_enabled:
         return
     for member in message.new_chat_members or []:
+        if cfg.anti_nsfw and not member.is_bot and member.id not in (DEV_ID, ASSISTANT_ID) and not get_db().is_whitelisted(chat_id, member.id):
+            _nuid, _nname = member.id, member.full_name
+            async def _bg_bio_scan(_uid: int = _nuid, _nm: str = _nname) -> None:
+                _bio = await assistant_inspect_user_bio(_uid)
+                if _bio and (NSFW_DOMAIN_PATTERN.search(_bio) or NSFW_KEYWORD_PATTERN.search(_bio) or "+18" in _bio or "18+" in _bio):
+                    await send_log_to_channel(
+                        bot, chat_id,
+                        f"{ce('blocked')} <b>تنبيه عضو جديد (بايو/قناة +18):</b> {safe_name(_nm)} (<code>{_uid}</code>)"
+                    )
+                    if cfg.nsfw_strict:
+                        try:
+                            await bot.restrict_chat_member(
+                                chat_id=chat_id, user_id=_uid,
+                                permissions=ChatPermissions(can_send_messages=False),
+                                until_date=datetime.now(timezone.utc) + timedelta(hours=MUTE_ON_SPAM_HOURS),
+                            )
+                            await safe_send(
+                                bot, chat_id,
+                                f"{ce('ban')} <b>لقد تم تقييد هذا الشخص:</b> {safe_name(_nm)}\n"
+                                f"{ce('warn')} <b>السبب:</b> بايو أو قناة +18\n"
+                                f"{ce('clock')} <b>المدة:</b> {MUTE_ON_SPAM_HOURS} ساعة"
+                            )
+                        except TelegramAPIError:
+                            pass
+            asyncio.create_task(_bg_bio_scan())
         if member.is_bot:
             continue
         if member.id == ASSISTANT_ID:
@@ -2545,11 +2585,11 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v121)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v122)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} NSFWJS (Render): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if shutil.which('ffmpeg') else 'red_badge')} ffmpeg (فحص إطارات GIF/فيديو): <b>{'متوفر' if shutil.which('ffmpeg') else 'غير متوفر'}</b>\n"
+        f"{ce('dot_green' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'red_badge')} ffmpeg (إطارات إضافية): <b>{'مفعّل' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'معطّل لحماية RAM'}</b>\n"
         f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
         f"{ce('doc')} آخر نتيجة: <code>{safe_name(_NSFW_LAST_STATUS[:200])}</code>"
     )
@@ -3180,6 +3220,20 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         if nsfw_reason and not await is_group_admin(bot, chat_id, user.id):
             await _enforce_nsfw(nsfw_reason, 0.0)
             return
+        if not nsfw_reason and raw_text and "t.me/" in raw_text.lower():
+            _tme_slugs = re.findall(r"(?:https?://)?t\.me/([A-Za-z0-9_]{5,32})(?![A-Za-z0-9_/])", raw_text, re.IGNORECASE)
+            if _tme_slugs:
+                async def _bg_tme_scan() -> None:
+                    if await is_group_admin(bot, chat_id, user.id):
+                        return
+                    for _sl in _tme_slugs[:2]:
+                        if _sl.lower() in {"suraakibot", "spambot", "vkmusictopbot"}:
+                            continue
+                        _meta = await assistant_inspect_tme_chat(_sl)
+                        if _meta and (NSFW_DOMAIN_PATTERN.search(_meta) or NSFW_KEYWORD_PATTERN.search(_meta) or "+18" in _meta or "18+" in _meta):
+                            await _enforce_nsfw("forward", 0.0)
+                            return
+                asyncio.create_task(_bg_tme_scan())
         if not nsfw_reason and (OPENAI_API_KEY or NSFW_API_URL or (SIGHTENGINE_USER and SIGHTENGINE_SECRET)) and _extract_scannable_media(message):
             async def _bg_scan() -> None:
                 if await is_group_admin(bot, chat_id, user.id):

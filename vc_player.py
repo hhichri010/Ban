@@ -2631,3 +2631,100 @@ async def _bridge_list_tracks_single(query: str, bridge_bot: str, limit: int = 5
                     await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
                 except Exception:
                     pass
+
+
+# --- v123 assistant read-only moderation helpers ---
+_ASST_MOD_LAST_TS: float = 0.0
+_ASST_MOD_CACHE: dict[str, tuple[float, str]] = {}
+_ASST_MOD_COOLDOWN: float = 1.5
+_ASST_MOD_CACHE_TTL: float = 300.0
+
+
+def _asst_cache_get(key: str) -> str | None:
+    item = _ASST_MOD_CACHE.get(key)
+    if not item:
+        return None
+    ts, val = item
+    if time.monotonic() - ts > _ASST_MOD_CACHE_TTL:
+        _ASST_MOD_CACHE.pop(key, None)
+        return None
+    return val
+
+
+def _asst_cache_set(key: str, val: str) -> None:
+    if len(_ASST_MOD_CACHE) >= 300:
+        oldest = min(_ASST_MOD_CACHE, key=lambda k: _ASST_MOD_CACHE[k][0])
+        _ASST_MOD_CACHE.pop(oldest, None)
+    _ASST_MOD_CACHE[key] = (time.monotonic(), val)
+
+
+async def assistant_resolve_user(username: str) -> tuple[int | None, str]:
+    """Resolves @username via the existing Pyrogram assistant session (read-only)."""
+    if not _pyro_app or not _vc_ready:
+        return None, ""
+    uname = (username or "").strip().lstrip("@").split()[0]
+    if not uname:
+        return None, ""
+    try:
+        u = await asyncio.wait_for(_pyro_app.get_users(uname), timeout=8.0)
+        uid = int(getattr(u, "id", 0) or 0)
+        name = " ".join(p for p in [getattr(u, "first_name", "") or "", getattr(u, "last_name", "") or ""] if p).strip()
+        return (uid if uid else None), (name or f"@{uname}")
+    except Exception:
+        return None, ""
+
+
+async def assistant_inspect_tme_chat(slug: str) -> str:
+    """Returns 'title description' for a public t.me/<slug> chat via Pyrogram (rate-limited & cached)."""
+    global _ASST_MOD_LAST_TS
+    if not _pyro_app or not _vc_ready:
+        return ""
+    clean = (slug or "").strip().lstrip("@").split("?")[0].strip("/")
+    if not clean or "/" in clean or clean.startswith("+") or clean.lower().startswith("joinchat"):
+        return ""
+    ckey = f"chat:{clean.lower()}"
+    cached = _asst_cache_get(ckey)
+    if cached is not None:
+        return cached
+    now = time.monotonic()
+    if now - _ASST_MOD_LAST_TS < _ASST_MOD_COOLDOWN:
+        return ""
+    _ASST_MOD_LAST_TS = now
+    try:
+        ch = await asyncio.wait_for(_pyro_app.get_chat(clean), timeout=8.0)
+        title = str(getattr(ch, "title", "") or getattr(ch, "first_name", "") or "")
+        desc = str(getattr(ch, "description", "") or getattr(ch, "bio", "") or "")
+        meta = f"{title} {desc}".strip()[:800]
+        _asst_cache_set(ckey, meta)
+        return meta
+    except Exception:
+        _asst_cache_set(ckey, "")
+        return ""
+
+
+async def assistant_inspect_user_bio(user_id: int) -> str:
+    """Returns user's bio + linked personal channel title/username via Pyrogram (rate-limited & cached)."""
+    global _ASST_MOD_LAST_TS
+    if not _pyro_app or not _vc_ready or not user_id:
+        return ""
+    ckey = f"user:{int(user_id)}"
+    cached = _asst_cache_get(ckey)
+    if cached is not None:
+        return cached
+    now = time.monotonic()
+    if now - _ASST_MOD_LAST_TS < _ASST_MOD_COOLDOWN:
+        return ""
+    _ASST_MOD_LAST_TS = now
+    try:
+        ch = await asyncio.wait_for(_pyro_app.get_chat(int(user_id)), timeout=8.0)
+        parts = [str(getattr(ch, "bio", "") or "")]
+        pch = getattr(ch, "personal_chat", None)
+        if pch:
+            parts.append(str(getattr(pch, "title", "") or ""))
+            parts.append(str(getattr(pch, "username", "") or ""))
+        meta = " ".join(p for p in parts if p).strip()[:800]
+        _asst_cache_set(ckey, meta)
+        return meta
+    except Exception:
+        _asst_cache_set(ckey, "")
+        return ""
