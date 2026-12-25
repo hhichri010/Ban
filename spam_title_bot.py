@@ -117,8 +117,9 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 NSFW_ENABLE_FFMPEG = os.getenv("NSFW_ENABLE_FFMPEG", "0").strip().lower() in {"1", "true", "yes"}
 NSFW_SCORE_EXPLICIT = float(os.getenv("NSFW_SCORE_EXPLICIT", "0.15") or "0.15")
 NSFW_SCORE_EROTICA = float(os.getenv("NSFW_SCORE_EROTICA", "0.45") or "0.45")
-NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.45") or "0.45")
+NSFW_SCORE_SUGGESTIVE = float(os.getenv("NSFW_SCORE_SUGGESTIVE", "0.35") or "0.35")
 NSFW_SCORE_COMBINED = float(os.getenv("NSFW_SCORE_COMBINED", "0.48") or "0.48")
+NSFW_SE_FALLBACK_MIN = float(os.getenv("NSFW_SE_FALLBACK_MIN", "0.02") or "0.02")
 MEDIA_LOCK_MIN_MSGS = int(os.getenv("MEDIA_LOCK_MIN_MSGS", "5") or "5")
 
 AI_SYSTEM_PROMPT = (
@@ -616,6 +617,7 @@ def is_nsfw_message(message: Message, raw_text: str) -> str:
 # In-memory cache of scanned file_unique_id -> (reason, score) to save free API quota
 _NSFW_MEDIA_CACHE: dict[str, tuple[str, float]] = {}
 _NSFW_LAST_STATUS: str = "no_scan_yet"
+_NSFW_LAST_SE_STATUS: str = "no_scan_yet"
 _NSFW_CACHE_ORDER: deque[str] = deque(maxlen=500)
 
 
@@ -785,6 +787,7 @@ async def _scan_via_custom_nsfwjs(img_bytes: bytes) -> tuple[str, float]:
 
 async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
     """Scans photo/thumbnail via OpenAI omni-moderation-latest -> NSFWJS -> Sightengine (~0 MB RAM)."""
+    global _NSFW_LAST_SE_STATUS
     has_openai = bool(OPENAI_API_KEY)
     has_custom = bool(NSFW_API_URL)
     has_se = bool(SIGHTENGINE_USER and SIGHTENGINE_SECRET)
@@ -873,11 +876,16 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
                         if r_score > best_res[1]:
                             best_res = ("", r_score)
             if any_ok:
-                _cache_nsfw_result(uniq_id, best_res)
-                return best_res
-        for frame_bytes in frames_to_scan:
-            if False:
-                pass
+                if has_se and best_res[1] >= NSFW_SE_FALLBACK_MIN:
+                    img_bytes = frames_to_scan[0]
+                else:
+                    _cache_nsfw_result(uniq_id, best_res)
+                    return best_res
+        if has_openai and _NSFW_LAST_STATUS.startswith("openai_ok") and has_se:
+            frames_to_scan_fallback = []
+        else:
+            frames_to_scan_fallback = frames_to_scan
+        for frame_bytes in frames_to_scan_fallback:
             if has_custom:
                 res = await _scan_via_custom_nsfwjs(frame_bytes)
                 if res[0]:
@@ -891,8 +899,9 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
                 img_bytes = frame_bytes
                 break
         else:
-            _cache_nsfw_result(uniq_id, best_res)
-            return best_res
+            if not (has_openai and _NSFW_LAST_STATUS.startswith("openai_ok") and has_se):
+                _cache_nsfw_result(uniq_id, best_res)
+                return best_res
         form = aiohttp.FormData()
         form.add_field("models", "nudity-2.1")
         form.add_field("api_user", SIGHTENGINE_USER)
@@ -901,6 +910,7 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         session = _get_nsfw_http_session()
         async with session.post("https://api.sightengine.com/1.0/check.json", data=form) as resp:
                 if resp.status != 200:
+                    _NSFW_LAST_SE_STATUS = f"se_http_{resp.status}"
                     logger.warning("Sightengine HTTP %s", resp.status)
                     return "", 0.0
                 data = await resp.json()
@@ -912,6 +922,7 @@ async def scan_image_nsfw_api(bot: Bot, message: Message) -> tuple[str, float]:
         s_disp = float(nudity.get("sexual_display") or 0.0)
         s_ero = float(nudity.get("erotica") or 0.0)
         s_sug = float(nudity.get("very_suggestive") or 0.0)
+        _NSFW_LAST_SE_STATUS = f"se_ok act={s_act:.2f} disp={s_disp:.2f} ero={s_ero:.2f} sug={s_sug:.2f}"
         if s_act >= NSFW_SCORE_EXPLICIT or s_disp >= NSFW_SCORE_EXPLICIT:
             res = ("image_explicit", max(s_act, s_disp))
         elif s_ero >= NSFW_SCORE_EROTICA:
@@ -2652,13 +2663,14 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v125)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v126)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'red_badge')} ffmpeg (إطارات إضافية): <b>{'مفعّل' if (NSFW_ENABLE_FFMPEG and shutil.which('ffmpeg')) else 'معطّل لحماية RAM'}</b>\n"
-        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | combined=<code>{NSFW_SCORE_COMBINED}</code>\n"
-        f"{ce('doc')} آخر نتيجة: <code>{safe_name(_NSFW_LAST_STATUS[:200])}</code>"
+        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | se_min=<code>{NSFW_SE_FALLBACK_MIN}</code>\n"
+        f"{ce('doc')} OpenAI: <code>{safe_name(_NSFW_LAST_STATUS[:140])}</code>\n"
+        f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
     )
     await safe_answer(message, txt)
 
