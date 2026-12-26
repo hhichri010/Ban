@@ -43,6 +43,8 @@ _btn_fn: Optional[Callable[..., Any]] = None
 _safe_edit_fn: Optional[Callable[..., Any]] = None
 _music_text_fn: Optional[Callable[..., str]] = None
 _get_lang_fn: Callable[[int], str] = lambda uid: "ar"
+_bot_instance: Any = None
+_bot_username: str = ""
 
 FF_DIR = Path(__file__).resolve().parent / "ff_bot"
 _UID_RE = re.compile(r"^\d{5,15}$")
@@ -61,8 +63,10 @@ def configure_ff_panel(
     safe_edit_view: Callable[..., Any],
     build_music_commands_text: Callable[..., str],
     get_user_lang: Callable[[int], str],
+    bot: Any = None,
+    bot_username: str = "",
 ) -> None:
-    global _DEV_ID, _ce_fn, _ce_id_fn, _btn_fn, _safe_edit_fn, _music_text_fn, _get_lang_fn
+    global _DEV_ID, _ce_fn, _ce_id_fn, _btn_fn, _safe_edit_fn, _music_text_fn, _get_lang_fn, _bot_instance, _bot_username
     _DEV_ID = int(dev_id)
     _ce_fn = ce
     _ce_id_fn = ce_id
@@ -70,6 +74,8 @@ def configure_ff_panel(
     _safe_edit_fn = safe_edit_view
     _music_text_fn = build_music_commands_text
     _get_lang_fn = get_user_lang
+    _bot_instance = bot
+    _bot_username = bot_username
 
 
 def _ce(key: str) -> str:
@@ -230,6 +236,8 @@ class FFBotController:
             bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
             bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
             bot_core._stop_requested = False
+            bot_core._on_ff_yt_search = _ff_vk_search
+            bot_core._on_ff_yt_select = _ff_vk_send_selected
 
             key = result["key"]
             iv = result["iv"]
@@ -721,3 +729,60 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         return
 
     await cb.answer()
+
+
+async def _ff_vk_search(query: str, limit: int = 5) -> list[dict]:
+    """Query @VKmusicTopbot via Telegram assistant (vc_player.bridge_list_tracks)."""
+    try:
+        from vc_player import bridge_list_tracks
+        titles, _ = await bridge_list_tracks(query, limit=limit, timeout=14.0)
+        if titles:
+            return [
+                {"title": str(t)[:48], "duration": "", "url": "", "channel": "@VKmusicTopbot", "source": "vk"}
+                for t in titles[:limit]
+            ]
+    except Exception as exc:
+        logger.debug("FF VK bridge_list_tracks skipped: %s", exc)
+    return []
+
+
+async def _ff_vk_send_selected(sender_uid: str, item: dict) -> None:
+    """When a player picks 1-5 in Free Fire chat, fetch via @VKmusicTopbot & send MP3 to DEV_ID on Telegram."""
+    if _bot_instance is None:
+        return
+    title = str(item.get("title") or "").strip()
+    url = str(item.get("url") or "").strip()
+    try:
+        from vc_player import bridge_fetch_file_id
+        uname = _bot_username
+        if not uname:
+            try:
+                me = await _bot_instance.get_me()
+                uname = me.username or ""
+            except Exception:
+                uname = ""
+        if title and uname:
+            fid, dur, t_out, perf, _ = await bridge_fetch_file_id(title, uname, timeout=22.0)
+            if fid:
+                cap = (
+                    f"{_ce('sparkle')} <b>طلب من شات فري فاير</b>\n"
+                    f"{_ce('dot_lime')} <b>{html.escape(t_out or title)}</b>"
+                )
+                if perf:
+                    cap += f"\n{_ce('dot_lime')} {html.escape(perf)}"
+                cap += f"\n{_ce('dot_lime')} UID: <code>{html.escape(str(sender_uid))}</code>"
+                await _bot_instance.send_audio(_DEV_ID, fid, caption=cap)
+                return
+    except Exception as exc:
+        logger.debug("FF VK bridge_fetch_file_id error: %s", exc)
+    try:
+        msg = (
+            f"{_ce('sparkle')} <b>اختيار أغنية من شات فري فاير</b>\n"
+            f"{_ce('dot_lime')} <b>{html.escape(title)}</b>"
+        )
+        if url:
+            msg += f"\n{_ce('dot_lime')} {html.escape(url)}"
+        msg += f"\n{_ce('dot_lime')} UID: <code>{html.escape(str(sender_uid))}</code>"
+        await _bot_instance.send_message(_DEV_ID, msg)
+    except Exception:
+        pass

@@ -111,20 +111,27 @@ _yt_pending = {}        # (uid, chat_id) -> list of {title, duration, url, chann
 _on_ff_yt_select = None # optional async callback(sender_uid, item_dict)
 
 
+_on_ff_yt_search = None  # optional async callback(query, limit) -> list[dict]
+
+
 def _ff_api_urls(path: str) -> list:
     path = "/" + path.lstrip("/")
+    reg = str(region or "ME").upper()
     bases = []
     if LIVE_SERVER_URL:
         bases.append(LIVE_SERVER_URL.rstrip("/"))
-    for b in (
-        "https://clientbp.common.ggbluefox.com",
-        "https://clientbp.ggblueshark.com",
-        "https://clientbp.ppmainecoonghj.com",
-        "https://client.ind.freefiremobile.com",
-        "https://client.us.freefiremobile.com",
-    ):
-        if b not in bases:
-            bases.append(b)
+    if reg == "IND":
+        bases.append("https://client.ind.freefiremobile.com")
+    elif reg in ("US", "NA", "BR", "SAC"):
+        bases.append("https://client.us.freefiremobile.com")
+    else:
+        for b in (
+            "https://clientbp.common.ggbluefox.com",
+            "https://clientbp.ggblueshark.com",
+            "https://clientbp.ppmainecoonghj.com",
+        ):
+            if b not in bases:
+                bases.append(b)
     return [b + path for b in bases]
 
 
@@ -1355,18 +1362,19 @@ async def send_friend_request(target_uid, token, region):
             "Content-Type": "application/x-www-form-urlencoded",
             "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
         }
-        last_err = ""
+        errs = []
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for url in _ff_api_urls("/RequestAddingFriend"):
+                host = url.split("/")[2]
                 try:
                     async with session.post(url, headers=headers, data=ep, ssl=False) as r:
                         if r.status in (200, 201):
                             return True, "✅ تم إرسال طلب الصداقة"
-                        last_err = f"الحالة: {r.status} ({url.split('/')[2]})"
+                        errs.append(f"{host}:{r.status}")
                 except Exception as exc:
-                    last_err = f"{url.split('/')[2]}: {exc}"
-        return False, f"❌ تعذر الإرسال: {last_err}"
+                    errs.append(f"{host}:ERR")
+        return False, "❌ تعذر الإرسال (" + " | ".join(errs[:4]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1391,18 +1399,19 @@ async def remove_friend(target_uid, token, region):
             "X-GA": "v1 1",
             "ReleaseVersion": rel,
         }
-        last_err = ""
+        errs = []
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for url in _ff_api_urls("/RemoveFriend"):
+                host = url.split("/")[2]
                 try:
                     async with session.post(url, data=eb, headers=headers, ssl=False) as r:
                         if r.status in (200, 201):
                             return True, "✅ تم حذف الصديق"
-                        last_err = f"الحالة: {r.status} ({url.split('/')[2]})"
+                        errs.append(f"{host}:{r.status}")
                 except Exception as exc:
-                    last_err = f"{url.split('/')[2]}: {exc}"
-        return False, f"❌ تعذر الحذف: {last_err}"
+                    errs.append(f"{host}:ERR")
+        return False, "❌ تعذر الحذف (" + " | ".join(errs[:4]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -2430,6 +2439,8 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
 [C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
 [C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
+[C][B][FFFFFF]┣ ⬩➤ /ping [00FFFF]» فحص البوت
+[C][B][FFFFFF]┣ ⬩➤ /id [00FFFF]» آيدي اللاعب
 [C][B][FFFFFF]┣ ⬩➤ /ai <text> [00FFFF]» ذكاء اصطناعي
 [C][B][FFFFFF]┣ ⬩➤ /menu [00FFFF]» قائمة الرقصات
 [C][B][FFFFFF]┣ ⬩➤ /help [00FFFF]» هذه القائمة
@@ -3551,6 +3562,27 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /add <uid>
                 # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower() == "/ping":
+                    reply = (
+                        "[B][C][32CD32]━━━ BOT PING ━━━\n"
+                        f"[C][B][FFFFFF]┣ ⬩➤ Status [00FFFF]» ONLINE\n"
+                        f"[C][B][FFFFFF]┣ ⬩➤ Region [00FFFF]» {region}\n"
+                        f"[C][B][FFFFFF]┣ ⬩➤ Ver [00FFFF]» {LIVE_RELEASE_VERSION}\n"
+                        "[B][C][32CD32]━━━━━━━━━━━━━━"
+                    )
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() == "/id":
+                    reply = (
+                        "[B][C][00FFFF]━━━ YOUR ID ━━━\n"
+                        f"[C][B][FFFFFF]┣ ⬩➤ UID [00FFFF]» {uid}\n"
+                        f"[C][B][FFFFFF]┣ ⬩➤ Chat [00FFFF]» {chat_id}\n"
+                        "[B][C][00FFFF]━━━━━━━━━━━━━━"
+                    )
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
                 elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية")):
                     raw_msg = inPuTMsG.strip()
                     parts_yt = raw_msg.split(" ", 1)
@@ -3563,7 +3595,14 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             "[B][C][00FFFF]━━━━━━━━━━━━━━"
                         )
                     else:
-                        results = await asyncio.to_thread(_yt_search_sync, q_text, 5)
+                        results = []
+                        if _on_ff_yt_search is not None:
+                            try:
+                                results = await _on_ff_yt_search(q_text, 5)
+                            except Exception:
+                                results = []
+                        if not results:
+                            results = await asyncio.to_thread(_yt_search_sync, q_text, 5)
                         if not results:
                             reply = (
                                 "[B][C][FF0000]━━━ YOUTUBE ━━━\n"
@@ -3571,27 +3610,43 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                                 "[B][C][FF0000]━━━━━━━━━━━━━━"
                             )
                         else:
+                            _yt_pending[str(chat_id)] = results
                             _yt_pending[(str(uid), str(chat_id))] = results
+                            _yt_pending["__last__"] = results
                             lines = ["[B][C][00FFFF]━━━ YOUTUBE (1-5) ━━━"]
                             for idx, it in enumerate(results, 1):
-                                lines.append(f"[C][B][FFFFFF]┣ ⬩➤ {idx} [00FFFF]» {it['title'][:36]} ({it['duration']})")
+                                d_txt = f" ({it['duration']})" if it.get('duration') else ""
+                                lines.append(f"[C][B][FFFFFF]┣ ⬩➤ {idx} [00FFFF]» {it['title'][:34]}{d_txt}")
                             lines.append("[C][B][32CD32]┣ ⬩➤ ابعث رقم من 1 إلى 5")
                             lines.append("[B][C][00FFFF]━━━━━━━━━━━━━━━━━━")
                             reply = "\n".join(lines)
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
-                elif inPuTMsG.strip().translate(str.maketrans("١٢٣٤٥", "12345")) in ("1", "2", "3", "4", "5") and (str(uid), str(chat_id)) in _yt_pending:
-                    pick_str = inPuTMsG.strip().translate(str.maketrans("١٢٣٤٥", "12345"))
+                elif (
+                    len(inPuTMsG.strip()) <= 6
+                    and __import__("re").sub(r"[^0-9١٢٣٤٥]", "", inPuTMsG.strip()).translate(str.maketrans("١٢٣٤٥", "12345")) in ("1", "2", "3", "4", "5")
+                    and ((str(uid), str(chat_id)) in _yt_pending or str(chat_id) in _yt_pending or "__last__" in _yt_pending)
+                ):
+                    pick_str = __import__("re").sub(r"[^0-9١٢٣٤٥]", "", inPuTMsG.strip()).translate(str.maketrans("١٢٣٤٥", "12345"))
                     pick_idx = int(pick_str) - 1
-                    saved = _yt_pending.pop((str(uid), str(chat_id)), [])
+                    saved = (
+                        _yt_pending.get((str(uid), str(chat_id)))
+                        or _yt_pending.get(str(chat_id))
+                        or _yt_pending.get("__last__")
+                        or []
+                    )
                     if 0 <= pick_idx < len(saved):
                         item = saved[pick_idx]
+                        _yt_pending.pop((str(uid), str(chat_id)), None)
+                        _yt_pending.pop(str(chat_id), None)
+                        _yt_pending.pop("__last__", None)
+                        src_lbl = "@VKmusicTopbot" if item.get("source") == "vk" else "YouTube"
                         reply = (
-                            "[B][C][32CD32]━━━ NOW SELECTED ━━━\n"
-                            f"[C][B][FFFFFF]┣ ⬩➤ {item['title'][:40]}\n"
-                            f"[C][B][00FFFF]┣ ⬩➤ {item['duration']} | {item['channel'][:22]}\n"
-                            f"[C][B][FFD700]┣ ⬩➤ {item['url']}\n"
+                            "[B][C][32CD32]━━━ NOW PLAYING ━━━\n"
+                            f"[C][B][FFFFFF]┣ ⬩➤ {item['title'][:38]}\n"
+                            f"[C][B][00FFFF]┣ ⬩➤ {item.get('duration') or 'MP3'} | {src_lbl}\n"
+                            "[C][B][FFD700]┣ ⬩➤ تم إرسال الأغنية لتلجرام ✅\n"
                             "[B][C][32CD32]━━━━━━━━━━━━━━━━━━"
                         )
                         if _on_ff_yt_select is not None:
@@ -3600,7 +3655,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             except Exception:
                                 pass
                     else:
-                        reply = "[B][C][FF0000]رقم غير صالح."
+                        reply = "[B][C][FF0000]رقم غير صالح (1-5)."
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 

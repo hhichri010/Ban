@@ -3702,6 +3702,7 @@ async def main() -> None:
         safe_edit_view=safe_edit_view,
         build_music_commands_text=build_music_commands_text,
         get_user_lang=get_user_lang,
+        bot=bot,
     )
     dp.include_router(bridge_relay_router)
     dp.include_router(music_router)
