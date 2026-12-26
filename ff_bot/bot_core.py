@@ -114,6 +114,12 @@ _on_ff_yt_select = None # optional async callback(sender_uid, item_dict)
 _on_ff_yt_search = None  # optional async callback(query, limit) -> list[dict]
 _on_ff_temp_friend = None   # optional async callback(target_uid, dur_str) -> str
 _on_ff_list_friends = None  # optional sync callback() -> list[str]
+
+try:
+    import RAYHAN_music as _RAYHAN_MUSIC
+except Exception as _rm_err:
+    print(f"[RAYHAN_music import skipped] {_rm_err}")
+    _RAYHAN_MUSIC = None
 _ff_sound_level = 100
 _NEON_COLORS = ["00FFFF", "FF1493", "32CD32", "FFD700", "FF69B4", "9370DB", "00FF7F", "FF4500", "1E90FF"]
 _neon_idx = 0
@@ -2122,6 +2128,11 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                 try:
                     uid_g, chat_code, squad_code = await GeTSQDaTa(packet_json)
                     if uid_g is not None:
+                        if _RAYHAN_MUSIC is not None:
+                            try:
+                                _RAYHAN_MUSIC.on_squad_joined(uid_g, chat_code, region, bot_uid)
+                            except Exception as _sq_err:
+                                print(f"[RAYHAN_music squad hook] {_sq_err}")
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
@@ -2473,7 +2484,10 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
 [C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
 [C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
-[C][B][FFFFFF]┣ ⬩➤ @play <اسم> [00FFFF]» موسيقى (1-5)
+[C][B][FFFFFF]┣ ⬩➤ /play <اسم> [00FFFF]» تشغيل في المايك
+[C][B][FFFFFF]┣ ⬩➤ /pause /resume /stop [00FFFF]» تحكم
+[C][B][FFFFFF]┣ ⬩➤ /say <نص> [00FFFF]» البوت يتكلم
+[C][B][FFFFFF]┣ ⬩➤ /music [00FFFF]» قائمة الميوزك
 [C][B][FFFFFF]┣ ⬩➤ @sound <0-200> [00FFFF]» الصوت
 [C][B][FFFFFF]┣ ⬩➤ /stats [00FFFF]» إحصائيات
 [C][B][FFFFFF]┣ ⬩➤ /list [00FFFF]» المؤقتين
@@ -3653,7 +3667,21 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
-                elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية", "@play", "/play")):
+                elif _RAYHAN_MUSIC is not None and (
+                    _RAYHAN_MUSIC.is_music_command(inPuTMsG)
+                    or inPuTMsG.strip().lower().startswith(("@play ", "@play"))
+                ):
+                    async def _ff_voice_reply(_text, _XX=XX, _uid=uid, _cid=chat_id):
+                        await safe_send_message(_XX, _text, _uid, _cid, key, iv)
+                    _cmd_norm = inPuTMsG.strip()
+                    if _cmd_norm.lower().startswith("@play"):
+                        _cmd_norm = "/play" + _cmd_norm[5:]
+                    try:
+                        await _RAYHAN_MUSIC.handle_command(_cmd_norm, _ff_voice_reply)
+                    except Exception as _me:
+                        await _ff_voice_reply(_neon_box("MUSIC ERR", [str(_me)[:40]]))
+
+                elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية")):
                     raw_msg = inPuTMsG.strip()
                     parts_yt = raw_msg.split(" ", 1)
                     q_text = parts_yt[1].strip() if len(parts_yt) > 1 else ""
@@ -3704,10 +3732,18 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         item = saved[pick_idx]
                         # cleared after send below
                         src_lbl = "@VKmusicTopbot" if item.get("source") == "vk" else "YouTube"
+                        if _RAYHAN_MUSIC is not None:
+                            try:
+                                async def _ff_voice_reply2(_text, _XX=XX, _uid=uid, _cid=chat_id):
+                                    await safe_send_message(_XX, _text, _uid, _cid, key, iv)
+                                _q_play = item.get("url") or item["title"]
+                                asyncio.create_task(_RAYHAN_MUSIC.handle_command(f"/play {_q_play}", _ff_voice_reply2))
+                            except Exception as _vp_e:
+                                print(f"[RAYHAN play pick err] {_vp_e}")
                         reply = _neon_box("NOW PLAYING", [
                             f"{item['title'][:36]}",
                             f"{item.get('duration') or 'MP3'} | {src_lbl} | Vol:{_ff_sound_level}%",
-                            "تم الإرسال لتلجرام ✅",
+                            "جاري التشغيل في المايك + تلجرام 🎵",
                         ])
                         if _on_ff_yt_select is not None:
                             try:

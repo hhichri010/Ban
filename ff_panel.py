@@ -241,6 +241,12 @@ class FFBotController:
             bot_core._on_ff_temp_friend = _ff_temp_friend_hook
             bot_core._on_ff_list_friends = _list_temp_friend_lines
             _ensure_expiry_watcher()
+            try:
+                _rm = getattr(bot_core, "_RAYHAN_MUSIC", None)
+                if _rm is not None:
+                    _rm.on_bot_online(self.bot_uid, self.region)
+            except Exception as _rme:
+                logger.debug("RAYHAN on_bot_online skipped: %s", _rme)
 
             key = result["key"]
             iv = result["iv"]
@@ -308,6 +314,9 @@ class FFBotController:
             try:
                 _, _bc = _lazy_import_ff()
                 _bc._stop_requested = True
+                _rm = getattr(_bc, "_RAYHAN_MUSIC", None)
+                if _rm is not None:
+                    _rm.on_kicked()
                 for w_name in ("online_writer", "whisper_writer"):
                     w = getattr(_bc, w_name, None)
                     if w is not None:
@@ -653,7 +662,7 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
         f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
-        f"{_ce('dot_lime')} داخل شات فري فاير: <code>يوت اسم الأغنية</code> ثم اختر 1–5"
+        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/stop</code> | <code>يوت اسم</code> (1–5)"
     )
     return "\n".join(lines)
 
