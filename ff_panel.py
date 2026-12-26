@@ -1,0 +1,665 @@
+# -*- coding: utf-8 -*-
+"""Free Fire TCP Bot Control Panel for BanShield AI | درع التحقق.
+
+Integrates DEV_TCP_BOT (placed inside ./ff_bot/) with Telegram inline controls:
+- Start / Stop / Restart the Free Fire TCP session (asyncio background tasks)
+- Live status (account name, masked/dev UID, region, clan, servers, uptime)
+- Send friend request (/ffadd <uid> or interactive button)
+- Remove friend (/ffdel <uid> or interactive button)
+- Player info lookup (/ffinfo <uid>)
+- Garena ban check (/ffban <uid>)
+- Direct link to the exact same Music, Shazam & Voice Chat panel
+
+Credentials MUST be supplied via environment variables:
+  FF_UID, FF_PW, FF_REGION (default: ME)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command, CommandObject
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+
+logger = logging.getLogger("ff_panel")
+
+ff_router = Router(name="ff_panel")
+
+# Injected from spam_title_bot.py via configure_ff_panel(...)
+_DEV_ID: int = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
+_ce_fn: Callable[[str], str] = lambda k: "•"
+_ce_id_fn: Callable[[str], Optional[str]] = lambda k: None
+_btn_fn: Optional[Callable[..., Any]] = None
+_safe_edit_fn: Optional[Callable[..., Any]] = None
+_music_text_fn: Optional[Callable[..., str]] = None
+_get_lang_fn: Callable[[int], str] = lambda uid: "ar"
+
+FF_DIR = Path(__file__).resolve().parent / "ff_bot"
+_UID_RE = re.compile(r"^\d{5,15}$")
+
+# user_id -> (action, expires_monotonic)
+_pending_actions: dict[int, tuple[str, float]] = {}
+_PENDING_TTL = 120.0
+
+
+def configure_ff_panel(
+    *,
+    dev_id: int,
+    ce: Callable[[str], str],
+    ce_id: Callable[[str], Optional[str]],
+    btn: Callable[..., Any],
+    safe_edit_view: Callable[..., Any],
+    build_music_commands_text: Callable[..., str],
+    get_user_lang: Callable[[int], str],
+) -> None:
+    global _DEV_ID, _ce_fn, _ce_id_fn, _btn_fn, _safe_edit_fn, _music_text_fn, _get_lang_fn
+    _DEV_ID = int(dev_id)
+    _ce_fn = ce
+    _ce_id_fn = ce_id
+    _btn_fn = btn
+    _safe_edit_fn = safe_edit_view
+    _music_text_fn = build_music_commands_text
+    _get_lang_fn = get_user_lang
+
+
+def _ce(key: str) -> str:
+    try:
+        return _ce_fn(key)
+    except Exception:
+        return "•"
+
+
+def _ce_id(key: str) -> Optional[str]:
+    try:
+        return _ce_id_fn(key)
+    except Exception:
+        return None
+
+
+def _mk_btn(text: str, *, style: str = "primary", callback_data: str = "", emoji_key: Optional[str] = None):
+    if _btn_fn is not None:
+        return _btn_fn(
+            text,
+            style=style,
+            callback_data=callback_data,
+            emoji_id=_ce_id(emoji_key) if emoji_key else None,
+        )
+    from aiogram.types import InlineKeyboardButton
+
+    return InlineKeyboardButton(text=text, callback_data=callback_data)
+
+
+async def _edit_or_send(target: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None) -> None:
+    if _safe_edit_fn is not None:
+        await _safe_edit_fn(target, text, reply_markup=reply_markup)
+        return
+    try:
+        await target.edit_text(text, reply_markup=reply_markup)
+    except TelegramBadRequest:
+        await target.answer(text, reply_markup=reply_markup)
+
+
+def _ensure_ff_path() -> None:
+    p = str(FF_DIR)
+    if FF_DIR.is_dir() and p not in sys.path:
+        sys.path.insert(0, p)
+
+
+def _lazy_import_ff():
+    """Import ff_bot core & bot_core only when actually needed."""
+    _ensure_ff_path()
+    import bot_core  # type: ignore
+    import core  # type: ignore
+
+    return core, bot_core
+
+
+def _mask_uid(uid: str) -> str:
+    s = str(uid or "").strip()
+    if len(s) <= 4:
+        return s or "—"
+    return f"{s[:3]}{'*' * (len(s) - 5)}{s[-2:]}"
+
+
+def _format_uptime(started_at: Optional[float]) -> str:
+    if not started_at:
+        return "—"
+    sec = max(0, int(time.monotonic() - started_at))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h {m}m {s}s"
+    if m:
+        return f"{m}m {s}s"
+    return f"{s}s"
+
+
+class FFBotController:
+    """Manages the Free Fire TCP bot lifecycle inside the Telegram bot event loop."""
+
+    def __init__(self) -> None:
+        self.status: str = "stopped"  # stopped | connecting | online | error
+        self.last_error: str = ""
+        self.started_at: Optional[float] = None
+        self.account_name: str = ""
+        self.bot_uid: str = ""
+        self.region: str = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+        self.clan_id: Optional[str] = None
+        self.chat_addr: str = ""
+        self.online_addr: str = ""
+        self.token: str = ""
+        self._runner_task: Optional[asyncio.Task] = None
+        self._chat_task: Optional[asyncio.Task] = None
+        self._online_task: Optional[asyncio.Task] = None
+        self._lock = asyncio.Lock()
+
+    def env_configured(self) -> bool:
+        return bool(os.getenv("FF_UID", "").strip() and os.getenv("FF_PW", "").strip())
+
+    def is_running(self) -> bool:
+        return self._runner_task is not None and not self._runner_task.done()
+
+    async def start(self) -> tuple[bool, str]:
+        async with self._lock:
+            if self.is_running():
+                return False, "بوت فري فاير يخدم أصلاً."
+
+            uid = os.getenv("FF_UID", "").strip()
+            pw = os.getenv("FF_PW", "").strip()
+            region_pref = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+            if not uid or not pw:
+                self.status = "error"
+                self.last_error = "FF_UID أو FF_PW ناقصين في متغيرات البيئة (Environment Variables)."
+                return False, self.last_error
+
+            try:
+                _lazy_import_ff()
+            except Exception as exc:
+                self.status = "error"
+                self.last_error = f"مكتبات فري فاير ناقصة: {exc}"
+                logger.exception("FF lazy import failed")
+                return False, self.last_error
+
+            self.status = "connecting"
+            self.last_error = ""
+            self.region = region_pref
+            self.started_at = time.monotonic()
+            self._runner_task = asyncio.create_task(self._run_session(uid, pw, region_pref), name="ff_tcp_runner")
+            return True, "تم بدء تشغيل بوت فري فاير… جاري الاتصال بالسيرفر."
+
+    async def _run_session(self, uid: str, pw: str, region_pref: str) -> None:
+        try:
+            core, bot_core = _lazy_import_ff()
+            result = await core.do_login(uid, pw, region_pref)
+            if not result or not result.get("token"):
+                self.status = "error"
+                self.last_error = "فشل تسجيل الدخول (تأكد من FF_UID / FF_PW / FF_REGION)."
+                return
+
+            self.bot_uid = str(result.get("bot_uid", ""))
+            self.token = str(result.get("token", ""))
+            self.region = str(result.get("region") or region_pref)
+            self.account_name = str(result.get("account_name") or "Unknown")
+            self.clan_id = str(result.get("clan_id")) if result.get("clan_id") else None
+            oip, oport = result.get("online_ip", "0.0.0.0"), result.get("online_port", "0")
+            cip, cport = result.get("chat_ip", oip), result.get("chat_port", oport)
+            self.online_addr = f"{oip}:{oport}"
+            self.chat_addr = f"{cip}:{cport}"
+
+            # Mirror state onto bot_core globals expected by its helpers
+            bot_core.bot_uid = self.bot_uid
+            bot_core.ToKen = self.token
+            bot_core.region = self.region
+
+            key = result["key"]
+            iv = result["iv"]
+            timestamp = int(result["timestamp"])
+
+            chat_auth = bot_core.create_auth_token_chat(int(self.bot_uid), self.token, timestamp, key, iv)
+            online_auth, _ = bot_core.build_ob56_online_auth(int(self.bot_uid), self.token, timestamp, key, iv)
+
+            ready_event = asyncio.Event()
+            self._chat_task = asyncio.create_task(
+                bot_core.TcPChaT(
+                    cip,
+                    cport,
+                    chat_auth,
+                    key,
+                    iv,
+                    ready_event,
+                    self.region,
+                    clan_id=result.get("clan_id"),
+                    clan_data=result.get("clan_data"),
+                ),
+                name="ff_tcp_chat",
+            )
+
+            try:
+                await asyncio.wait_for(ready_event.wait(), timeout=25.0)
+            except asyncio.TimeoutError:
+                logger.warning("FF chat ready_event timed out; continuing to online TCP")
+
+            self._online_task = asyncio.create_task(
+                bot_core.TcPOnLine(oip, oport, key, iv, online_auth),
+                name="ff_tcp_online",
+            )
+
+            self.status = "online"
+            self.last_error = ""
+            logger.info("FF TCP bot online: %s (%s)", self.account_name, self.region)
+            await asyncio.gather(self._chat_task, self._online_task)
+
+        except asyncio.CancelledError:
+            logger.info("FF TCP bot cancelled cleanly")
+            raise
+        except Exception as exc:
+            self.status = "error"
+            self.last_error = str(exc)[:220]
+            logger.exception("FF TCP session error")
+        finally:
+            for t in (self._chat_task, self._online_task):
+                if t and not t.done():
+                    t.cancel()
+                    try:
+                        await t
+                    except (asyncio.CancelledError, Exception):
+                        pass
+            self._chat_task = None
+            self._online_task = None
+            if self.status != "error":
+                self.status = "stopped"
+            self.started_at = None
+
+    async def stop(self) -> tuple[bool, str]:
+        async with self._lock:
+            tasks = [self._chat_task, self._online_task, self._runner_task]
+            active = [t for t in tasks if t and not t.done()]
+            if not active:
+                self.status = "stopped"
+                self.started_at = None
+                return False, "بوت فري فاير متوقف أصلاً."
+
+            for t in active:
+                t.cancel()
+            for t in active:
+                try:
+                    await asyncio.wait_for(t, timeout=5.0)
+                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                    pass
+
+            self._chat_task = None
+            self._online_task = None
+            self._runner_task = None
+            self.status = "stopped"
+            self.started_at = None
+            return True, "تم إيقاف بوت فري فاير بنجاح."
+
+    async def restart(self) -> tuple[bool, str]:
+        await self.stop()
+        await asyncio.sleep(0.5)
+        return await self.start()
+
+    async def send_friend(self, target_uid: str) -> tuple[bool, str]:
+        if not self.token:
+            return False, "شغّل بوت فري فاير أولاً باش يصير عنده توكن نشط."
+        try:
+            _, bot_core = _lazy_import_ff()
+            return await bot_core.send_friend_request(target_uid, self.token, self.region)
+        except Exception as exc:
+            return False, f"خطأ أثناء إرسال طلب الصداقة: {exc}"
+
+    async def remove_friend(self, target_uid: str) -> tuple[bool, str]:
+        if not self.token:
+            return False, "شغّل بوت فري فاير أولاً باش يصير عنده توكن نشط."
+        try:
+            _, bot_core = _lazy_import_ff()
+            return await bot_core.remove_friend(target_uid, self.token, self.region)
+        except Exception as exc:
+            return False, f"خطأ أثناء حذف الصديق: {exc}"
+
+    async def player_info(self, target_uid: str) -> tuple[bool, str]:
+        try:
+            _, bot_core = _lazy_import_ff()
+            ok, data = await bot_core.get_player_info(target_uid)
+            if not ok or not isinstance(data, dict):
+                return False, f"تعذر جلب معلومات اللاعب: {data}"
+            basic = data.get("basicInfo") or {}
+            captain = data.get("captainBasicInfo") or {}
+            clan = data.get("clanBasicInfo") or {}
+            pet = data.get("petInfo") or {}
+            social = data.get("socialInfo") or {}
+            credit = data.get("creditScoreInfo") or {}
+
+            nick = html.escape(str(captain.get("nickname") or basic.get("nickname") or "Unknown"))
+            acc_id = html.escape(str(captain.get("accountId") or basic.get("accountId") or target_uid))
+            likes = html.escape(str(captain.get("liked") or basic.get("liked") or "0"))
+            level = html.escape(str(captain.get("level") or basic.get("level") or "0"))
+            reg = html.escape(str(captain.get("region") or basic.get("region") or "Unknown"))
+            guild = html.escape(str(clan.get("clanName") or "بدون كلان"))
+            members = f"{clan.get('memberNum', 0)}/{clan.get('capacity', 0)}" if clan else "—"
+            pet_name = html.escape(str(pet.get("name") or "—"))
+            c_score = html.escape(str(credit.get("creditScore") or "—"))
+            bio = html.escape(str(social.get("signature") or "—"))[:180]
+
+            text = (
+                f"{_ce('crown')} <b>معلومات لاعب فري فاير</b>\n"
+                f"{_ce('dot_lime')} الاسم: <b>{nick}</b>\n"
+                f"{_ce('dot_lime')} الآيدي: <code>{acc_id}</code>\n"
+                f"{_ce('dot_lime')} الليفل: <b>{level}</b> | اللايكات: <b>{likes}</b>\n"
+                f"{_ce('dot_lime')} السيرفر: <b>{reg}</b>\n"
+                f"{_ce('dot_lime')} الكلان: <b>{guild}</b> ({members})\n"
+                f"{_ce('dot_lime')} البت: <b>{pet_name}</b> | الكريدت: <b>{c_score}</b>\n"
+                f"{_ce('dot_lime')} البايو: <i>{bio}</i>"
+            )
+            return True, text
+        except Exception as exc:
+            return False, f"خطأ أثناء جلب معلومات اللاعب: {exc}"
+
+    async def check_ban(self, target_uid: str) -> tuple[bool, str]:
+        try:
+            _, bot_core = _lazy_import_ff()
+            ok, data = await bot_core.check_banned(target_uid)
+            if not ok:
+                return False, f"تعذر فحص البان: {data}"
+            if isinstance(data, dict):
+                info = data.get("data") or {}
+                is_banned = bool(info.get("is_banned"))
+                period = info.get("period")
+                if is_banned:
+                    p_txt = f" ({period} شهر)" if period else ""
+                    return True, f"{_ce('cross')} الحساب <code>{html.escape(target_uid)}</code> <b>محظور{p_txt}</b>."
+                return True, f"{_ce('check')} الحساب <code>{html.escape(target_uid)}</code> <b>سليم (مش محظور)</b>."
+            return True, f"نتيجة الفحص: <code>{html.escape(str(data)[:200])}</code>"
+        except Exception as exc:
+            return False, f"خطأ أثناء فحص البان: {exc}"
+
+
+ff_ctrl = FFBotController()
+
+
+async def stop_ff_bot() -> None:
+    """Called from spam_title_bot.py shutdown hook."""
+    if ff_ctrl.is_running():
+        await ff_ctrl.stop()
+
+
+def _is_dev(user_id: Optional[int]) -> bool:
+    return bool(user_id and int(user_id) == _DEV_ID)
+
+
+def build_ff_panel_text() -> str:
+    st_map = {
+        "online": (f"{_ce('check')}", "متصل (ONLINE)"),
+        "connecting": (f"{_ce('bolt_blue')}", "جاري الاتصال…"),
+        "error": (f"{_ce('cross')}", "خطأ"),
+        "stopped": (f"{_ce('shield_silver')}", "متوقف (STOPPED)"),
+    }
+    icon, label = st_map.get(ff_ctrl.status, ("•", ff_ctrl.status))
+    env_ok = f"{_ce('check')} جاهز" if ff_ctrl.env_configured() else f"{_ce('cross')} ناقص (أضف FF_UID و FF_PW)"
+    acc = html.escape(ff_ctrl.account_name or "—")
+    uid_disp = html.escape(ff_ctrl.bot_uid or _mask_uid(os.getenv("FF_UID", ""))) if ff_ctrl.bot_uid or os.getenv("FF_UID") else "—"
+    reg = html.escape(ff_ctrl.region or "ME")
+    clan = html.escape(ff_ctrl.clan_id or "—")
+    up = _format_uptime(ff_ctrl.started_at)
+
+    lines = [
+        f"{_ce('crown')} <b>لوحة تحكم فري فاير | BanShield FF</b>",
+        "",
+        f"{icon} الحالة: <b>{label}</b>",
+        f"{_ce('dot_lime')} الحساب: <b>{acc}</b>",
+        f"{_ce('dot_lime')} UID البوت: <code>{uid_disp}</code>",
+        f"{_ce('dot_lime')} السيرفر: <b>{reg}</b> | الكلان: <b>{clan}</b>",
+        f"{_ce('dot_lime')} مدة التشغيل: <b>{up}</b>",
+        f"{_ce('dot_lime')} إعدادات البيئة: {env_ok}",
+    ]
+    if ff_ctrl.online_addr:
+        lines.append(f"{_ce('dot_lime')} Game Server: <code>{html.escape(ff_ctrl.online_addr)}</code>")
+    if ff_ctrl.chat_addr:
+        lines.append(f"{_ce('dot_lime')} Chat Server: <code>{html.escape(ff_ctrl.chat_addr)}</code>")
+    if ff_ctrl.last_error:
+        lines.append(f"\n{_ce('cross')} <i>{html.escape(ff_ctrl.last_error)}</i>")
+
+    lines.append(
+        "\n<b>الأوامر السريعة:</b>\n"
+        f"{_ce('dot_lime')} <code>/ffadd UID</code> — إرسال طلب صداقة\n"
+        f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
+        f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
+        f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان"
+    )
+    return "\n".join(lines)
+
+
+def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
+    rows = [
+        [
+            _mk_btn("تشغيل البوت", style="success", callback_data="ff:start", emoji_key="check"),
+            _mk_btn("إيقاف البوت", style="danger", callback_data="ff:stop", emoji_key="cross"),
+        ],
+        [
+            _mk_btn("إعادة تشغيل", style="primary", callback_data="ff:restart", emoji_key="bolt_blue"),
+            _mk_btn("تحديث الحالة", style="primary", callback_data="ff:status", emoji_key="sparkle"),
+        ],
+        [
+            _mk_btn("إرسال طلب صداقة", style="success", callback_data="ff:ask_add", emoji_key="admin"),
+            _mk_btn("حذف صديق", style="danger", callback_data="ff:ask_del", emoji_key="cross"),
+        ],
+        [
+            _mk_btn("معلومات لاعب", style="primary", callback_data="ff:ask_info", emoji_key="info"),
+            _mk_btn("فحص البان", style="primary", callback_data="ff:ask_ban", emoji_key="shield_silver"),
+        ],
+        [
+            _mk_btn("لوحة الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
+        ],
+        [
+            _mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+@ff_router.message(Command("ff"))
+@ff_router.message(F.text.in_({"فري فاير", "لوحة فري فاير", "تحكم فري فاير"}))
+async def cmd_ff_panel(message: Message) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        await message.answer(f"{_ce('cross')} لوحة تحكم فري فاير خاصة بالمطور فقط.")
+        return
+    await message.answer(build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+
+
+@ff_router.message(Command("ffstart"))
+async def cmd_ff_start(message: Message) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    _, msg = await ff_ctrl.start()
+    await message.answer(f"{msg}\n\n{build_ff_panel_text()}", reply_markup=build_ff_panel_keyboard())
+
+
+@ff_router.message(Command("ffstop"))
+async def cmd_ff_stop(message: Message) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    _, msg = await ff_ctrl.stop()
+    await message.answer(f"{msg}\n\n{build_ff_panel_text()}", reply_markup=build_ff_panel_keyboard())
+
+
+@ff_router.message(Command("ffrestart"))
+async def cmd_ff_restart(message: Message) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    _, msg = await ff_ctrl.restart()
+    await message.answer(f"{msg}\n\n{build_ff_panel_text()}", reply_markup=build_ff_panel_keyboard())
+
+
+@ff_router.message(Command("ffadd"))
+async def cmd_ff_add(message: Message, command: CommandObject) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffadd 123456789</code>")
+        return
+    ok, msg = await ff_ctrl.send_friend(uid)
+    icon = _ce("check") if ok else _ce("cross")
+    await message.answer(f"{icon} {html.escape(msg)}")
+
+
+@ff_router.message(Command("ffdel"))
+async def cmd_ff_del(message: Message, command: CommandObject) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffdel 123456789</code>")
+        return
+    ok, msg = await ff_ctrl.remove_friend(uid)
+    icon = _ce("check") if ok else _ce("cross")
+    await message.answer(f"{icon} {html.escape(msg)}")
+
+
+@ff_router.message(Command("ffinfo"))
+async def cmd_ff_info(message: Message, command: CommandObject) -> None:
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffinfo 123456789</code>")
+        return
+    _, text = await ff_ctrl.player_info(uid)
+    await message.answer(text)
+
+
+@ff_router.message(Command("ffban"))
+async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffban 123456789</code>")
+        return
+    _, text = await ff_ctrl.check_ban(uid)
+    await message.answer(text)
+
+
+# Only intercept bare numeric UID messages when the dev explicitly clicked an action button
+@ff_router.message(F.text.regexp(r"^\d{5,15}$"))
+async def on_pending_ff_uid(message: Message) -> None:
+    user = message.from_user
+    if not user or not _is_dev(user.id):
+        return
+    pending = _pending_actions.get(user.id)
+    if not pending:
+        return
+    action, expires = pending
+    if time.monotonic() > expires:
+        _pending_actions.pop(user.id, None)
+        return
+    _pending_actions.pop(user.id, None)
+    uid = (message.text or "").strip()
+    if action == "add":
+        ok, msg = await ff_ctrl.send_friend(uid)
+        await message.answer(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}", reply_markup=build_ff_panel_keyboard())
+    elif action == "del":
+        ok, msg = await ff_ctrl.remove_friend(uid)
+        await message.answer(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}", reply_markup=build_ff_panel_keyboard())
+    elif action == "info":
+        _, text = await ff_ctrl.player_info(uid)
+        await message.answer(text, reply_markup=build_ff_panel_keyboard())
+    elif action == "ban":
+        _, text = await ff_ctrl.check_ban(uid)
+        await message.answer(text, reply_markup=build_ff_panel_keyboard())
+
+
+# ---------------------------------------------------------------------------
+# Inline Callback Controls
+# ---------------------------------------------------------------------------
+
+@ff_router.callback_query(F.data.startswith("ff:"))
+async def on_ff_callback(cb: CallbackQuery) -> None:
+    if not cb.from_user or not _is_dev(cb.from_user.id):
+        await cb.answer("للمطور فقط.", show_alert=True)
+        return
+    if not cb.message:
+        await cb.answer()
+        return
+
+    data = cb.data or ""
+    if data == "ff:close":
+        await cb.answer("تم الإغلاق")
+        try:
+            await cb.message.delete()
+        except Exception:
+            pass
+        return
+
+    if data in ("ff:panel", "ff:status"):
+        await cb.answer("تم التحديث")
+        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:start":
+        _, msg = await ff_ctrl.start()
+        await cb.answer(msg[:180], show_alert=not ff_ctrl.is_running())
+        await asyncio.sleep(0.3)
+        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:stop":
+        _, msg = await ff_ctrl.stop()
+        await cb.answer(msg[:180])
+        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:restart":
+        await cb.answer("جاري إعادة التشغيل…")
+        await ff_ctrl.restart()
+        await asyncio.sleep(0.3)
+        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:music":
+        await cb.answer()
+        ul = _get_lang_fn(cb.from_user.id)
+        if _music_text_fn is not None:
+            m_text = _music_text_fn(lang=ul)
+        else:
+            m_text = (
+                f"{_ce('sparkle')} <b>أوامر الموسيقى والصوتيات</b>\n\n"
+                f"{_ce('dot_lime')} <code>yt &lt;اسم الأغنية&gt;</code> — تحميل MP3\n"
+                f"{_ce('dot_lime')} <code>تشغيل &lt;اسم أو رابط&gt;</code> — تشغيل في المكالمة\n"
+                f"{_ce('dot_lime')} <code>وقف</code> | <code>كمل</code> | <code>تخطي</code>\n"
+                f"{_ce('dot_lime')} <code>shazam</code> — تعريف أغنية بالرد"
+            )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")],
+            [_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")],
+        ])
+        await _edit_or_send(cb.message, m_text, reply_markup=kb)
+        return
+
+    ask_map = {
+        "ff:ask_add": ("add", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش يبعثله البوت طلب صداقة:"),
+        "ff:ask_del": ("del", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش يحذفه البوت من الأصدقاء:"),
+        "ff:ask_info": ("info", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش نجيبلك معلوماته:"),
+        "ff:ask_ban": ("ban", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش نفحصلك البان:"),
+    }
+    if data in ask_map:
+        action, prompt = ask_map[data]
+        _pending_actions[cb.from_user.id] = (action, time.monotonic() + _PENDING_TTL)
+        await cb.answer("ابعث الآيدي الآن")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_mk_btn("إلغاء / الرجوع للوحة", style="danger", callback_data="ff:panel", emoji_key="cross")],
+        ])
+        await _edit_or_send(cb.message, f"{_ce('info')} {prompt}", reply_markup=kb)
+        return
+
+    await cb.answer()

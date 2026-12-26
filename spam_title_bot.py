@@ -1823,7 +1823,7 @@ def build_home_caption(user_name: str, lang: str = "ar") -> str:
     )
 
 
-def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMarkup:
+def build_home_keyboard(bot_username: str, lang: str = "ar", is_dev: bool = False) -> InlineKeyboardMarkup:
     add_url = f"https://t.me/{bot_username}?startgroup=true"
     if lang == "en":
         lbls = ("Start Auto Verify", "How It Works", "AI Security Assistant", "Security Check", "Appeal Template", "Add Me to Your Group", "Language / اللغة")
@@ -1831,7 +1831,7 @@ def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMa
         lbls = ("Iniciar Verificação", "Como Funciona", "Assistente IA", "Checar Segurança", "Modelo de Apelação", "Adicionar ao Grupo", "Idioma / Language")
     else:
         lbls = ("ابدأ التحقق التلقائي", "كيف يشتغل؟", "مساعد الذكاء الاصطناعي (AI)", "فحص أمان حسابي", "نموذج فك القيد", "أضفني لمجموعتك", "اللغة / Language")
-    return InlineKeyboardMarkup(inline_keyboard=[
+    rows = [
         [
             btn(lbls[0], style="success", callback_data="home:pick_group", emoji_id=ce_id("bolt_blue")),
             btn(lbls[1], style="primary", callback_data="home:guide", emoji_id=ce_id("info")),
@@ -1843,7 +1843,10 @@ def build_home_keyboard(bot_username: str, lang: str = "ar") -> InlineKeyboardMa
         ],
         [btn(lbls[6], style="primary", callback_data="home:lang", emoji_id=ce_id("globe"))],
         [btn(lbls[5], style="success", url=add_url, emoji_id=ce_id("admin"))],
-    ])
+    ]
+    if is_dev:
+        rows.append([btn("لوحة تحكم فري فاير", style="danger", callback_data="ff:panel", emoji_id=ce_id("crown"))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def build_music_commands_text(lang: str = "ar") -> str:
@@ -3084,7 +3087,7 @@ async def cmd_start_dm(message: Message, command: CommandObject, bot: Bot) -> No
     me = await bot.get_me()
     ul = get_user_lang(user.id)
     caption = build_home_caption(user.full_name, lang=ul)
-    kb = build_home_keyboard(me.username or "", lang=ul)
+    kb = build_home_keyboard(me.username or "", lang=ul, is_dev=(user.id == DEV_ID))
     if BANNER_PATH.exists():
         await safe_answer_photo(message, FSInputFile(str(BANNER_PATH)), caption=caption, reply_markup=kb)
     else:
@@ -3690,9 +3693,20 @@ async def main() -> None:
     dp = Dispatcher()
     from music_bot import music_router
     from vc_player import bridge_relay_router, start_vc_client, stop_vc_client, vc_router
+    from ff_panel import configure_ff_panel, ff_router, stop_ff_bot
+    configure_ff_panel(
+        dev_id=DEV_ID,
+        ce=ce,
+        ce_id=ce_id,
+        btn=btn,
+        safe_edit_view=safe_edit_view,
+        build_music_commands_text=build_music_commands_text,
+        get_user_lang=get_user_lang,
+    )
     dp.include_router(bridge_relay_router)
     dp.include_router(music_router)
     dp.include_router(vc_router)
+    dp.include_router(ff_router)
     dp.include_router(router)
 
     await setup_bot_commands(bot)
@@ -3713,6 +3727,10 @@ async def main() -> None:
         except Exception:
             pass
         db.close()
+        try:
+            await stop_ff_bot()
+        except Exception:
+            pass
         await stop_vc_client()
         await bot.session.close()
 
