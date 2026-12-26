@@ -37,11 +37,6 @@ ff_router = Router(name="ff_panel")
 
 # Injected from spam_title_bot.py via configure_ff_panel(...)
 _DEV_ID: int = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
-_FF_EXTRA_DEV_IDS: set[int] = {7928171425}
-for _raw_id in os.getenv("FF_DEV_IDS", "").replace(";", ",").split(","):
-    _raw_id = _raw_id.strip()
-    if _raw_id.isdigit():
-        _FF_EXTRA_DEV_IDS.add(int(_raw_id))
 _ce_fn: Callable[[str], str] = lambda k: "•"
 _ce_id_fn: Callable[[str], Optional[str]] = lambda k: None
 _btn_fn: Optional[Callable[..., Any]] = None
@@ -97,27 +92,17 @@ def _ce_id(key: str) -> Optional[str]:
         return None
 
 
-def _mk_btn(
-    text: str,
-    *,
-    style: str = "primary",
-    callback_data: Optional[str] = None,
-    url: Optional[str] = None,
-    emoji_key: Optional[str] = None,
-):
+def _mk_btn(text: str, *, style: str = "primary", callback_data: str = "", emoji_key: Optional[str] = None):
     if _btn_fn is not None:
         return _btn_fn(
             text,
             style=style,
-            callback_data=None if url is not None else callback_data,
-            url=url,
+            callback_data=callback_data,
             emoji_id=_ce_id(emoji_key) if emoji_key else None,
         )
     from aiogram.types import InlineKeyboardButton
 
-    if url is not None:
-        return InlineKeyboardButton(text=text, url=url)
-    return InlineKeyboardButton(text=text, callback_data=callback_data or "")
+    return InlineKeyboardButton(text=text, callback_data=callback_data)
 
 
 async def _edit_or_send(target: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None) -> None:
@@ -636,11 +621,7 @@ async def stop_ff_bot() -> None:
 
 
 def _is_dev(user_id: Optional[int]) -> bool:
-    return bool(user_id and (int(user_id) == _DEV_ID or int(user_id) in _FF_EXTRA_DEV_IDS))
-
-
-def is_ff_dev(user_id: Optional[int]) -> bool:
-    return _is_dev(user_id)
+    return bool(user_id and int(user_id) == _DEV_ID)
 
 
 def build_ff_panel_text() -> str:
@@ -681,10 +662,7 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
         f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
-        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/vdiag</code> | <code>يوت اسم</code> (1–5)\n\n"
-        f"{_ce('crown')} <b>المطورين والتواصل:</b>\n"
-        f"{_ce('dot_lime')} @h7_08\n"
-        f"{_ce('dot_lime')} @Wael_dokx"
+        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/stop</code> | <code>يوت اسم</code> (1–5)"
     )
     return "\n".join(lines)
 
@@ -710,10 +688,6 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
         [
             _mk_btn("الأصدقاء المؤقتين", style="primary", callback_data="ff:list", emoji_key="crown"),
             _mk_btn("الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
-        ],
-        [
-            _mk_btn("المطور @h7_08", style="primary", url="https://t.me/h7_08", emoji_key="admin"),
-            _mk_btn("المطور @Wael_dokx", style="primary", url="https://t.me/Wael_dokx", emoji_key="admin"),
         ],
         [
             _mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross"),

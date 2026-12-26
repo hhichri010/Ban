@@ -3087,8 +3087,7 @@ async def cmd_start_dm(message: Message, command: CommandObject, bot: Bot) -> No
     me = await bot.get_me()
     ul = get_user_lang(user.id)
     caption = build_home_caption(user.full_name, lang=ul)
-    from ff_panel import is_ff_dev as _is_ff_dev
-    kb = build_home_keyboard(me.username or "", lang=ul, is_dev=(user.id == DEV_ID or _is_ff_dev(user.id)))
+    kb = build_home_keyboard(me.username or "", lang=ul, is_dev=(user.id == DEV_ID))
     if BANNER_PATH.exists():
         await safe_answer_photo(message, FSInputFile(str(BANNER_PATH)), caption=caption, reply_markup=kb)
     else:
