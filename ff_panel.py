@@ -337,9 +337,36 @@ class FFBotController:
         await asyncio.sleep(0.5)
         return await self.start()
 
+    async def ensure_token(self) -> tuple[bool, str]:
+        if self.token:
+            return True, ""
+        uid = os.getenv("FF_UID", "").strip()
+        pw = os.getenv("FF_PW", "").strip()
+        region_pref = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+        if not uid or not pw:
+            return False, "FF_UID أو FF_PW ناقصين في متغيرات البيئة."
+        try:
+            core, bot_core = _lazy_import_ff()
+            result = await core.do_login(uid, pw, region_pref)
+            if not result or not result.get("token"):
+                return False, "فشل تسجيل الدخول لـ Garena (تأكد من FF_UID / FF_PW)."
+            self.bot_uid = str(result.get("bot_uid", ""))
+            self.token = str(result.get("token", ""))
+            self.region = str(result.get("region") or region_pref)
+            self.account_name = str(result.get("account_name") or "Unknown")
+            bot_core.bot_uid = self.bot_uid
+            bot_core.ToKen = self.token
+            bot_core.region = self.region
+            bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
+            bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
+            return True, ""
+        except Exception as exc:
+            return False, f"خطأ أثناء جلب توكن Garena: {exc}"
+
     async def send_friend(self, target_uid: str) -> tuple[bool, str]:
-        if not self.token:
-            return False, "شغّل بوت فري فاير أولاً باش يصير عنده توكن نشط."
+        ok_t, err_t = await self.ensure_token()
+        if not ok_t:
+            return False, err_t
         try:
             _, bot_core = _lazy_import_ff()
             return await bot_core.send_friend_request(target_uid, self.token, self.region)
@@ -347,8 +374,9 @@ class FFBotController:
             return False, f"خطأ أثناء إرسال طلب الصداقة: {exc}"
 
     async def remove_friend(self, target_uid: str) -> tuple[bool, str]:
-        if not self.token:
-            return False, "شغّل بوت فري فاير أولاً باش يصير عنده توكن نشط."
+        ok_t, err_t = await self.ensure_token()
+        if not ok_t:
+            return False, err_t
         try:
             _, bot_core = _lazy_import_ff()
             return await bot_core.remove_friend(target_uid, self.token, self.region)
@@ -356,6 +384,7 @@ class FFBotController:
             return False, f"خطأ أثناء حذف الصديق: {exc}"
 
     async def player_info(self, target_uid: str) -> tuple[bool, str]:
+        await self.ensure_token()
         try:
             _, bot_core = _lazy_import_ff()
             ok, data = await bot_core.get_player_info(target_uid)

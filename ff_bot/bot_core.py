@@ -1479,7 +1479,8 @@ async def get_player_info(player_id):
                                         "creditScoreInfo": {},
                                         "petInfo": {},
                                     }
-                    except Exception:
+                    except Exception as _ge:
+                        print(f"[GPS] {url} err: {_ge}")
                         continue
         except Exception as exc:
             print(f"[GetPlayerPersonalShow] fallback: {exc}")
@@ -2424,6 +2425,8 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [B][C][FF1493]━━━━━━━━━━━━━━"""
 
                     h7 = """[B][C][32CD32]━━━ INFO ━━━
+[C][B][FFFFFF]┣ ⬩➤ /yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
+[C][B][FFFFFF]┣ ⬩➤ يوت <اسم> [00FFFF]» بحث يوتيوب (1-5)
 [C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
 [C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
 [C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
@@ -3548,32 +3551,48 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /add <uid>
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().lower().startswith(("يوت ", "/yt ", "اغنية ")):
-                    q_text = inPuTMsG.strip().split(" ", 1)[1].strip() if " " in inPuTMsG.strip() else ""
+                elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية")):
+                    raw_msg = inPuTMsG.strip()
+                    parts_yt = raw_msg.split(" ", 1)
+                    q_text = parts_yt[1].strip() if len(parts_yt) > 1 else ""
                     if not q_text:
-                        reply = "[B][C][FFFF00]اكتب: يوت + اسم الأغنية"
+                        reply = (
+                            "[B][C][00FFFF]━━━ YOUTUBE ━━━\n"
+                            "[C][B][FFFFFF]┣ ⬩➤ اكتب: [00FFFF]يوت اسم الأغنية\n"
+                            "[C][B][FFFFFF]┣ ⬩➤ أو: [00FFFF]/yt song name\n"
+                            "[B][C][00FFFF]━━━━━━━━━━━━━━"
+                        )
                     else:
                         results = await asyncio.to_thread(_yt_search_sync, q_text, 5)
                         if not results:
-                            reply = "[B][C][FF0000]ما لقيتش نتائج لليوتيوب."
+                            reply = (
+                                "[B][C][FF0000]━━━ YOUTUBE ━━━\n"
+                                "[C][B][FFFFFF]┣ ⬩➤ ما لقيتش نتائج للبحث\n"
+                                "[B][C][FF0000]━━━━━━━━━━━━━━"
+                            )
                         else:
                             _yt_pending[(str(uid), str(chat_id))] = results
-                            lines = ["[B][C][00FFFF]اختر رقم الأغنية (1-5):"]
+                            lines = ["[B][C][00FFFF]━━━ YOUTUBE (1-5) ━━━"]
                             for idx, it in enumerate(results, 1):
-                                lines.append(f"[FFFFFF]{idx}. {it['title']} ({it['duration']})")
+                                lines.append(f"[C][B][FFFFFF]┣ ⬩➤ {idx} [00FFFF]» {it['title'][:36]} ({it['duration']})")
+                            lines.append("[C][B][32CD32]┣ ⬩➤ ابعث رقم من 1 إلى 5")
+                            lines.append("[B][C][00FFFF]━━━━━━━━━━━━━━━━━━")
                             reply = "\n".join(lines)
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
-                elif inPuTMsG.strip() in ("1", "2", "3", "4", "5") and (str(uid), str(chat_id)) in _yt_pending:
-                    pick_idx = int(inPuTMsG.strip()) - 1
+                elif inPuTMsG.strip().translate(str.maketrans("١٢٣٤٥", "12345")) in ("1", "2", "3", "4", "5") and (str(uid), str(chat_id)) in _yt_pending:
+                    pick_str = inPuTMsG.strip().translate(str.maketrans("١٢٣٤٥", "12345"))
+                    pick_idx = int(pick_str) - 1
                     saved = _yt_pending.pop((str(uid), str(chat_id)), [])
                     if 0 <= pick_idx < len(saved):
                         item = saved[pick_idx]
                         reply = (
-                            f"[B][C][00FF00]🎵 {item['title']}\n"
-                            f"[FFFFFF]⏱ {item['duration']} | {item['channel']}\n"
-                            f"[00FFFF]{item['url']}"
+                            "[B][C][32CD32]━━━ NOW SELECTED ━━━\n"
+                            f"[C][B][FFFFFF]┣ ⬩➤ {item['title'][:40]}\n"
+                            f"[C][B][00FFFF]┣ ⬩➤ {item['duration']} | {item['channel'][:22]}\n"
+                            f"[C][B][FFD700]┣ ⬩➤ {item['url']}\n"
+                            "[B][C][32CD32]━━━━━━━━━━━━━━━━━━"
                         )
                         if _on_ff_yt_select is not None:
                             try:
