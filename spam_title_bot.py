@@ -2771,7 +2771,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v131)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v132)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3031,7 +3031,7 @@ async def cmd_id_card(message: Message) -> None:
     await safe_answer(message, "\n".join(lines))
 
 
-@router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^(اوامر|أوامر|اوامر الميوزك|أوامر الميوزك|ميوزك)$"))
+@router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^(اوامر الميوزك|أوامر الميوزك|اوامر ميوزك|أوامر ميوزك|ميوزك)$"))
 async def cmd_music_help_ar(message: Message) -> None:
     lang = get_user_lang(message.from_user.id) if message.chat.type == ChatType.PRIVATE and message.from_user else get_group_lang(message.chat.id)
     await safe_answer(message, build_music_commands_text(lang))
@@ -3993,6 +3993,8 @@ def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
             hdr
             + "• قائمة <b>أوامر المطوّر</b>\n━━━━━━━━━━━━━━\n"
             + "• /nsfwstatus — حالة OpenAI + Sightengine + Render\n"
+            + "• /stats — إحصائيات عامة للمجموعات\n"
+            + "• /clearcache — تفريغ كاش فحص الصور فوراً\n"
             + "• /backup — نسخة احتياطية فورية\n"
             + "• /dev — بطاقة المطوّر"
         )
@@ -4000,7 +4002,7 @@ def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
         return (
             hdr
             + "• قائمة <b>الموسيقى والصوت</b>\n━━━━━━━━━━━━━━\n"
-            + "• تشغيل / بحث + اسم الأغنية\n"
+            + "• اوامر ميوزك — فتح لوحة SURAAKI AUDIO\n• تشغيل / بحث + اسم الأغنية\n"
             + "• ايقاف / تخطي / استئناف\n"
             + "• تحميل رابط (يوتيوب / تيك توك / انستغرام)\n"
             + "• تعرف / Shazam بالرد على صوت أو فيديو"
@@ -4500,6 +4502,37 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         return True
 
     return False
+
+
+@router.message(Command("clearcache"))
+async def cmd_clear_nsfw_cache(message: Message) -> None:
+    if not message.from_user or message.from_user.id != DEV_ID:
+        return
+    n_media = len(_NSFW_MEDIA_CACHE)
+    _NSFW_MEDIA_CACHE.clear()
+    _CHAT_OWNER_CACHE.clear()
+    await safe_answer(message, f"{ce('check')} تم تفريغ كاش الفحص (<code>{n_media}</code> صورة) وكاش الملاك.")
+
+
+@router.message(Command("stats"))
+async def cmd_dev_global_stats(message: Message) -> None:
+    if not message.from_user or message.from_user.id != DEV_ID:
+        return
+    try:
+        groups = get_db().list_groups() if hasattr(get_db(), "list_groups") else []
+        g_cnt = len(groups)
+    except Exception:
+        g_cnt = -1
+    txt = (
+        f"<blockquote>إحصائيات المطوّر (v132)</blockquote>\n"
+        f"⇜ المجموعات المسجّلة ⇜ <code>{g_cnt if g_cnt >= 0 else 'N/A'}</code>\n"
+        f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
+        f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
+        f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
+        f"⇜ Sightengine ⇜ <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'معطّل'}</b>\n"
+        f"⇜ Render ffmpeg ⇜ <b>{'مفعّل' if NSFW_API_URL else 'معطّل'}</b>"
+    )
+    await safe_answer(message, txt)
 
 if __name__ == "__main__":
     asyncio.run(main())
