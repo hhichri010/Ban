@@ -37,6 +37,11 @@ ff_router = Router(name="ff_panel")
 
 # Injected from spam_title_bot.py via configure_ff_panel(...)
 _DEV_ID: int = int(os.getenv("DEV_ID", "8336708598") or "8336708598")
+_FF_EXTRA_DEV_IDS: set[int] = {7928171425}
+for _raw_id in os.getenv("FF_DEV_IDS", "").replace(";", ",").split(","):
+    _raw_id = _raw_id.strip()
+    if _raw_id.isdigit():
+        _FF_EXTRA_DEV_IDS.add(int(_raw_id))
 _ce_fn: Callable[[str], str] = lambda k: "•"
 _ce_id_fn: Callable[[str], Optional[str]] = lambda k: None
 _btn_fn: Optional[Callable[..., Any]] = None
@@ -621,7 +626,11 @@ async def stop_ff_bot() -> None:
 
 
 def _is_dev(user_id: Optional[int]) -> bool:
-    return bool(user_id and int(user_id) == _DEV_ID)
+    return bool(user_id and (int(user_id) == _DEV_ID or int(user_id) in _FF_EXTRA_DEV_IDS))
+
+
+def is_ff_dev(user_id: Optional[int]) -> bool:
+    return _is_dev(user_id)
 
 
 def build_ff_panel_text() -> str:
