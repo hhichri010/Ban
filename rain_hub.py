@@ -1,4 +1,4 @@
-"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v144) for BanShield AI."""
+"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v145) for BanShield AI."""
 from __future__ import annotations
 
 import random
@@ -1600,7 +1600,7 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             await sa(message, f"<blockquote>{_ce('sparkle')} <b>زخرفة الاسم</b></blockquote>\n" + "\n".join(f"{_ce('dot_lime')} <code>{sn(s)}</code>" for s in _styles))
             return True
 
-    if norm.startswith("معنى "):
+    if norm.startswith("معني "):
         _nm = t.split(" ", 1)[1].strip()[:30]
         _meanings = ["النقاء والسمو والوفاء", "القوة والعزيمة والإصرار", "الجمال والرفعة والأمل", "الحكمة والاتزان والذكاء"]
         await sa(message, f"{_ce('info')} معنى <b>{sn(_nm)}</b>: {random.choice(_meanings)}.")
@@ -1645,8 +1645,20 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         await sa(message, f"{_ce('vip')} أهديت <b>{sn(_tu.full_name)}</b>: <b>{random.choice(_gifts)}</b>!")
         return True
 
-    if norm in ("شرايك في افتاري", "افتاره"):
-        await sa(message, f"{_ce('sparkle')} أفتار فخم وذوقه راقي جداً!")
+    if norm in ("شرايك في افتاري", "افتاره", "افتاري"):
+        tu = message.reply_to_message.from_user if (norm == "افتاره" and message.reply_to_message and message.reply_to_message.from_user) else user
+        try:
+            photos = await bot.get_user_profile_photos(tu.id, limit=1)
+            if photos.total_count > 0 and photos.photos:
+                await message.answer_photo(
+                    photos.photos[0][-1].file_id,
+                    caption=f"{_ce('sparkle')} <b>{sn(tu.full_name)}</b> — أفتار فخم وذوقه راقي جداً!",
+                    parse_mode="HTML",
+                )
+                return True
+        except TelegramAPIError:
+            pass
+        await sa(message, f"{_ce('info')} لا توجد صورة بروفايل ظاهرة لـ <b>{sn(tu.full_name)}</b>.")
         return True
 
     if norm.startswith("قوقل "):
@@ -1711,6 +1723,20 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
 
     if norm == "من ضافني":
         await sa(message, f"{_ce('info')} لا يتوفر سجل الإضافة المباشر لهذه الرسالة حالياً.")
+        return True
+
+
+    # Helpful hints when a reply-only command is sent without replying
+    _reply_only_cmds = {
+        "حظر", "الغاء الحظر", "طرد", "كتم", "الغاء الكتم", "تقييد", "فك التقييد",
+        "رفع مشرف", "تنزيل مشرف", "رفع مميز", "تنزيل مميز",
+        "رفع مالك اساسي", "تنزيل مالك اساسي", "رفع مالك", "تنزيل مالك",
+        "رفع منشئ", "تنزيل منشئ", "رفع مدير", "تنزيل مدير", "رفع ادمن", "تنزيل ادمن",
+        "تنزيل الكل", "منع بالرد", "الغاء منع بالرد", "البايو", "زواج", "تتزوجني",
+        "اكتموه", "نسبه الحب", "تحبه", "نسبه الغباء", "نسبه انوثتها", "نسبه رجولته", "اهديه",
+    }
+    if norm in _reply_only_cmds and not message.reply_to_message:
+        await sa(message, f"{_ce('info')} رد على رسالة الشخص أولاً لتنفيذ: <b>{sn(t)}</b>")
         return True
 
     return False
