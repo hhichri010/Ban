@@ -97,17 +97,27 @@ def _ce_id(key: str) -> Optional[str]:
         return None
 
 
-def _mk_btn(text: str, *, style: str = "primary", callback_data: str = "", emoji_key: Optional[str] = None):
+def _mk_btn(
+    text: str,
+    *,
+    style: str = "primary",
+    callback_data: Optional[str] = None,
+    url: Optional[str] = None,
+    emoji_key: Optional[str] = None,
+):
     if _btn_fn is not None:
         return _btn_fn(
             text,
             style=style,
-            callback_data=callback_data,
+            callback_data=None if url is not None else callback_data,
+            url=url,
             emoji_id=_ce_id(emoji_key) if emoji_key else None,
         )
     from aiogram.types import InlineKeyboardButton
 
-    return InlineKeyboardButton(text=text, callback_data=callback_data)
+    if url is not None:
+        return InlineKeyboardButton(text=text, url=url)
+    return InlineKeyboardButton(text=text, callback_data=callback_data or "")
 
 
 async def _edit_or_send(target: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None) -> None:
@@ -164,6 +174,7 @@ class FFBotController:
         self.started_at: Optional[float] = None
         self.account_name: str = ""
         self.bot_uid: str = ""
+        self.active_slot: int = 1
         self.region: str = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
         self.clan_id: Optional[str] = None
         self.chat_addr: str = ""
@@ -174,8 +185,24 @@ class FFBotController:
         self._online_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
 
+    def slot_creds(self, slot: Optional[int] = None) -> tuple[str, str, str]:
+        s = self.active_slot if slot is None else int(slot)
+        if s == 2:
+            uid = os.getenv("FF_UID_2", "").strip()
+            pw = os.getenv("FF_PW_2", "").strip()
+            reg = (os.getenv("FF_REGION_2", "") or os.getenv("FF_REGION", "ME")).strip().upper() or "ME"
+            return uid, pw, reg
+        uid = os.getenv("FF_UID", "").strip()
+        pw = os.getenv("FF_PW", "").strip()
+        reg = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+        return uid, pw, reg
+
+    def slot_configured(self, slot: int) -> bool:
+        uid, pw, _ = self.slot_creds(slot)
+        return bool(uid and pw)
+
     def env_configured(self) -> bool:
-        return bool(os.getenv("FF_UID", "").strip() and os.getenv("FF_PW", "").strip())
+        return self.slot_configured(self.active_slot)
 
     def is_running(self) -> bool:
         return self._runner_task is not None and not self._runner_task.done()
@@ -185,9 +212,7 @@ class FFBotController:
             if self.is_running():
                 return False, "بوت فري فاير يخدم أصلاً."
 
-            uid = os.getenv("FF_UID", "").strip()
-            pw = os.getenv("FF_PW", "").strip()
-            region_pref = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+            uid, pw, region_pref = self.slot_creds(self.active_slot)
             if not uid or not pw:
                 self.status = "error"
                 self.last_error = "FF_UID أو FF_PW ناقصين في متغيرات البيئة (Environment Variables)."
@@ -241,20 +266,16 @@ class FFBotController:
             bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
             bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
             bot_core._stop_requested = False
-            bot_core._on_ff_yt_search = _ff_vk_search
-            bot_core._on_ff_yt_select = _ff_vk_send_selected
+            # music disabled
+            bot_core._on_ff_info_bridge = _ff_datainfo_bridge
             bot_core._on_ff_temp_friend = _ff_temp_friend_hook
             bot_core._on_ff_list_friends = _list_temp_friend_lines
             _ensure_expiry_watcher()
-            try:
-                _rm = getattr(bot_core, "_RAYHAN_MUSIC", None)
-                if _rm is not None:
-                    _rm.on_bot_online(self.bot_uid, self.region)
-            except Exception as _rme:
-                logger.debug("RAYHAN on_bot_online skipped: %s", _rme)
 
             key = result["key"]
             iv = result["iv"]
+            self._key = key
+            self._iv = iv
             timestamp = int(result["timestamp"])
 
             chat_auth = bot_core.create_auth_token_chat(int(self.bot_uid), self.token, timestamp, key, iv)
@@ -365,9 +386,7 @@ class FFBotController:
     async def ensure_token(self) -> tuple[bool, str]:
         if self.token:
             return True, ""
-        uid = os.getenv("FF_UID", "").strip()
-        pw = os.getenv("FF_PW", "").strip()
-        region_pref = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+        uid, pw, region_pref = self.slot_creds(self.active_slot)
         if not uid or not pw:
             return False, "FF_UID أو FF_PW ناقصين في متغيرات البيئة."
         try:
@@ -446,6 +465,46 @@ class FFBotController:
             return True, text
         except Exception as exc:
             return False, f"خطأ أثناء جلب معلومات اللاعب: {exc}"
+
+    async def create_squad_invite(self, target_uid: str, size: int = 5) -> tuple[bool, str]:
+        """Create a 5- or 6-player squad, invite target_uid, then exit so they become captain."""
+        if self.status != "online":
+            return False, "البوت متوقف — شغّله الأول من /ffstart أو زر تشغيل البوت."
+        if size not in (5, 6):
+            size = 5
+        key = getattr(self, "_key", None)
+        iv = getattr(self, "_iv", None)
+        if not key or not iv:
+            return False, "مفاتيح الجلسة غير جاهزة — جرب /ffrestart."
+        try:
+            import bot_core
+            ow = getattr(bot_core, "online_writer", None)
+            ww = getattr(bot_core, "whisper_writer", None)
+            if ow is None:
+                return False, "اتصال السيرفر غير متصل — جرب /ffrestart."
+            reg = self.region or "ME"
+            t_uid = int(target_uid)
+            captain = int(self.bot_uid) if self.bot_uid else t_uid
+
+            pac = await bot_core.OpEnSq_new(key, iv, reg)
+            await bot_core.SEndPacKeT(ww, ow, "OnLine", pac)
+            await asyncio.sleep(1.2)
+
+            c_pkt = await bot_core.cHSq_new(size, captain, key, iv, reg)
+            await bot_core.SEndPacKeT(ww, ow, "OnLine", c_pkt)
+            await asyncio.sleep(1.2)
+
+            for _ in range(3):
+                inv = await bot_core.SEnd_InV_new(size, t_uid, key, iv, reg)
+                await bot_core.SEndPacKeT(ww, ow, "OnLine", inv)
+                await asyncio.sleep(0.9)
+
+            await asyncio.sleep(0.8)
+            ex = await bot_core.ExiT(None, key, iv)
+            await bot_core.SEndPacKeT(ww, ow, "OnLine", ex)
+            return True, f"تم إنشاء سكواد {size} وإرسال الدعوة للآيدي {t_uid} بنجاح."
+        except Exception as e:
+            return False, f"خطأ أثناء إنشاء سكواد {size}: {e}"
 
     async def check_ban(self, target_uid: str) -> tuple[bool, str]:
         try:
@@ -641,9 +700,11 @@ def build_ff_panel_text() -> str:
         "stopped": (f"{_ce('shield_silver')}", "متوقف (STOPPED)"),
     }
     icon, label = st_map.get(ff_ctrl.status, ("•", ff_ctrl.status))
-    env_ok = f"{_ce('check')} جاهز" if ff_ctrl.env_configured() else f"{_ce('cross')} ناقص (أضف FF_UID و FF_PW)"
+    cur_uid, _, _ = ff_ctrl.slot_creds(ff_ctrl.active_slot)
+    s2_ok = f"{_ce('check')} جاهز" if ff_ctrl.slot_configured(2) else f"{_ce('cross')} غير مضاف"
+    env_ok = f"{_ce('check')} جاهز" if ff_ctrl.env_configured() else f"{_ce('cross')} ناقص (أضف متغيرات الحساب #{ff_ctrl.active_slot})"
     acc = html.escape(ff_ctrl.account_name or "—")
-    uid_disp = html.escape(ff_ctrl.bot_uid or _mask_uid(os.getenv("FF_UID", ""))) if ff_ctrl.bot_uid or os.getenv("FF_UID") else "—"
+    uid_disp = html.escape(ff_ctrl.bot_uid or _mask_uid(cur_uid)) if ff_ctrl.bot_uid or cur_uid else "—"
     reg = html.escape(ff_ctrl.region or "ME")
     clan = html.escape(ff_ctrl.clan_id or "—")
     up = _format_uptime(ff_ctrl.started_at)
@@ -656,6 +717,7 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} UID البوت: <code>{uid_disp}</code>",
         f"{_ce('dot_lime')} السيرفر: <b>{reg}</b> | الكلان: <b>{clan}</b>",
         f"{_ce('dot_lime')} مدة التشغيل: <b>{up}</b>",
+        f"{_ce('dot_lime')} الحساب النشط: <b>#{ff_ctrl.active_slot}</b> (الحساب #2: {s2_ok})",
         f"{_ce('dot_lime')} إعدادات البيئة: {env_ok}",
     ]
     if ff_ctrl.online_addr:
@@ -671,7 +733,7 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
         f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
-        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/vdiag</code> | <code>يوت اسم</code> (1–5)\n\n"
+        f"{_ce('dot_lime')} داخل الفريق: <code>/info UID</code> (عبر @FfDataInfo_bot) | <code>دوكس سؤالك</code> (AI) | <code>/spm UID</code> | <code>/dev</code>\n\n"
         f"{_ce('crown')} <b>المطورين والتواصل:</b>\n"
         f"{_ce('dot_lime')} @h7_08\n"
         f"{_ce('dot_lime')} @Wael_dokx"
@@ -699,7 +761,11 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             _mk_btn("الأصدقاء المؤقتين", style="primary", callback_data="ff:list", emoji_key="crown"),
-            _mk_btn("الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
+            _mk_btn("أوامر سكواد 5 و 6", style="primary", callback_data="ff:cmds", emoji_key="bolt_blue"),
+        ],
+        [
+            _mk_btn("تبديل الحساب (1 ↔ 2)", style="primary", callback_data="ff:switch_acc", emoji_key="bolt_blue"),
+            _mk_btn("الميوزك (تيليجرام)", style="primary", callback_data="ff:music", emoji_key="sparkle"),
         ],
         [
             _mk_btn("المطور @h7_08", style="primary", url="https://t.me/h7_08", emoji_key="admin"),
@@ -817,6 +883,32 @@ async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
     await message.answer(text)
 
 
+@ff_router.message(Command("5"))
+async def cmd_ff_squad5(message: Message, command: CommandObject) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الأمر مع الآيدي: <code>/5 123456789</code>")
+        return
+    status_msg = await message.answer(f"{_ce('bolt_blue')} جاري إنشاء <b>سكواد 5</b> وإرسال الدعوة لـ <code>{html.escape(uid)}</code>…")
+    ok, msg = await ff_ctrl.create_squad_invite(uid, size=5)
+    await status_msg.edit_text(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}")
+
+
+@ff_router.message(Command("6"))
+async def cmd_ff_squad6(message: Message, command: CommandObject) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    uid = (command.args or "").strip()
+    if not _UID_RE.match(uid):
+        await message.answer(f"{_ce('info')} اكتب الأمر مع الآيدي: <code>/6 123456789</code>")
+        return
+    status_msg = await message.answer(f"{_ce('bolt_blue')} جاري إنشاء <b>سكواد 6</b> وإرسال الدعوة لـ <code>{html.escape(uid)}</code>…")
+    ok, msg = await ff_ctrl.create_squad_invite(uid, size=6)
+    await status_msg.edit_text(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}")
+
+
 # Only intercept bare numeric UID messages when the dev explicitly clicked an action button
 @ff_router.message(F.text.regexp(r"^\d{5,15}(?:\s+\d+[dhmsDHMS]?)?$"))
 async def on_pending_ff_uid(message: Message) -> None:
@@ -851,6 +943,11 @@ async def on_pending_ff_uid(message: Message) -> None:
     elif action == "ban":
         _, text = await ff_ctrl.check_ban(uid)
         await message.answer(text, reply_markup=build_ff_panel_keyboard())
+    elif action in ("sq5", "sq6"):
+        sz = 5 if action == "sq5" else 6
+        status_msg = await message.answer(f"{_ce('bolt_blue')} جاري إنشاء <b>سكواد {sz}</b> وإرسال الدعوة لـ <code>{html.escape(uid)}</code>…")
+        ok, msg = await ff_ctrl.create_squad_invite(uid, size=sz)
+        await status_msg.edit_text(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}", reply_markup=build_ff_panel_keyboard())
 
 
 # ---------------------------------------------------------------------------
@@ -873,6 +970,25 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
             await cb.message.delete()
         except Exception:
             pass
+        return
+
+    if data == "ff:switch_acc":
+        target_slot = 2 if ff_ctrl.active_slot == 1 else 1
+        if not ff_ctrl.slot_configured(target_slot):
+            await cb.answer(f"الحساب #{target_slot} غير مضاف في Variables", show_alert=True)
+            return
+        await cb.answer(f"جاري التبديل للحساب #{target_slot}…")
+        was_running = ff_ctrl.is_running()
+        if was_running:
+            await ff_ctrl.stop()
+        ff_ctrl.active_slot = target_slot
+        ff_ctrl.token = ""
+        ff_ctrl.bot_uid = ""
+        ff_ctrl.account_name = ""
+        ff_ctrl.last_error = ""
+        if was_running:
+            await ff_ctrl.start()
+        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
         return
 
     if data in ("ff:panel", "ff:status"):
@@ -898,6 +1014,49 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         await ff_ctrl.restart()
         await asyncio.sleep(0.3)
         await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:cmds":
+        await cb.answer()
+        cmds_text = (
+            f"{_ce('crown')} <b>أوامر بوت فري فاير (سكواد 5 و 6)</b>\n\n"
+            f"{_ce('dot_lime')} <code>/5</code> — وضع سكواد 5\n"
+            f"{_ce('dot_lime')} <code>/6</code> — وضع سكواد 6\n"
+            f"{_ce('dot_lime')} <code>/join CODE</code> — دخول سكواد بالكود\n"
+            f"{_ce('dot_lime')} <code>/exit</code> — خروج من السكواد\n"
+            f"{_ce('dot_lime')} <code>/info&lt;UID&gt;</code> — معلومات اللاعب عبر @FfDataInfo_bot\n"
+            f"{_ce('dot_lime')} <code>دوكس سؤالك</code> — الذكاء الاصطناعي DOX AI\n"
+            f"{_ce('dot_lime')} <code>/add UID [1d|1h|1m]</code> — إضافة صداقة مؤقتة\n"
+            f"{_ce('dot_lime')} <code>/remove UID</code> — حذف صديق\n"
+            f"{_ce('dot_lime')} <code>/list</code> — عرض الأصدقاء المؤقتين\n"
+            f"{_ce('dot_lime')} <code>/ping</code> | <code>/id</code> | <code>/stats</code> | <code>/menu</code>\n"
+            f"{_ce('dot_lime')} <code>/dev</code> — تواصل المطورين (@h7_08 | @Wael_dokx)\n"
+            f"{_ce('dot_lime')} <code>/help</code> — عرض كل الأوامر داخل اللعبة"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [
+                _mk_btn("إرسال سكواد 5 (آيدي)", style="success", callback_data="ff:ask_sq5", emoji_key="bolt_blue"),
+                _mk_btn("إرسال سكواد 6 (آيدي)", style="success", callback_data="ff:ask_sq6", emoji_key="bolt_blue"),
+            ],
+            [_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")],
+            [_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")],
+        ])
+        await _edit_or_send(cb.message, cmds_text, reply_markup=kb)
+        return
+
+    if data in ("ff:ask_sq5", "ff:ask_sq6"):
+        sz = 5 if data == "ff:ask_sq5" else 6
+        act = "sq5" if sz == 5 else "sq6"
+        _pending_actions[cb.from_user.id] = (act, time.monotonic() + _PENDING_TTL)
+        await cb.answer("ابعث الآيدي الآن")
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_mk_btn("إلغاء / الرجوع للوحة", style="danger", callback_data="ff:panel", emoji_key="cross")],
+        ])
+        await _edit_or_send(
+            cb.message,
+            f"{_ce('bolt_blue')} ابعثلي <b>UID اللاعب</b> باش نبني <b>سكواد {sz}</b> ونبعثله الدعوة:\n(مثال: <code>18991320627</code> أو اكتب مباشرة <code>/{sz} 18991320627</code>)",
+            reply_markup=kb,
+        )
         return
 
     if data == "ff:list":
@@ -1010,3 +1169,19 @@ async def _ff_vk_send_selected(sender_uid: str, item: dict) -> None:
         await _bot_instance.send_message(_DEV_ID, msg)
     except Exception:
         pass
+
+
+async def _ff_datainfo_bridge(uid: str) -> str:
+    """Fetch player info from @FfDataInfo_bot via the Telegram assistant userbot."""
+    uid_clean = "".join(ch for ch in str(uid or "") if ch.isdigit())
+    if not uid_clean:
+        return ""
+    try:
+        import vc_player
+        text, err = await vc_player.bridge_text_bot("FfDataInfo_bot", f"/info{uid_clean}", timeout=16.0)
+        if text:
+            return text
+        logger.debug("FfDataInfo_bot bridge empty (%s)", err)
+    except Exception as e:
+        logger.debug("FfDataInfo_bot bridge error: %s", e)
+    return ""

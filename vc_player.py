@@ -2728,3 +2728,72 @@ async def assistant_inspect_user_bio(user_id: int) -> str:
     except Exception:
         _asst_cache_set(ckey, "")
         return ""
+
+
+async def bridge_text_bot(
+    bot_username: str,
+    query: str,
+    *,
+    timeout: float = 16.0,
+) -> tuple[str, str]:
+    """Send a text command to a Telegram bot (e.g. @FfDataInfo_bot) via the assistant userbot.
+    Returns (reply_text, err_msg). Cleans up temporary messages in the assistant DM.
+    """
+    q = (query or "").strip()[:120]
+    target = (bot_username or "").strip().lstrip("@")
+    if not q or not target:
+        return "", "bad_args"
+    if not _vc_ready or _pyro_app is None:
+        return "", "assistant_not_ready"
+
+    async with _bridge_lock:
+        to_delete: list[int] = []
+        try:
+            sent = await _pyro_app.send_message(target, q)
+            base_id = int(getattr(sent, "id", 0) or 0)
+            if base_id:
+                to_delete.append(base_id)
+            deadline = time.monotonic() + max(6.0, float(timeout))
+            best_text = ""
+            stable_ticks = 0
+            loading_words = ("loading", "searching", "fetching", "please wait", "جاري", "انتظر")
+            while time.monotonic() < deadline:
+                await asyncio.sleep(1.0)
+                msgs: list[Any] = []
+                async for m in _pyro_app.get_chat_history(target, limit=6):
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid <= base_id:
+                        continue
+                    frm = getattr(m, "from_user", None)
+                    if frm and int(getattr(frm, "id", 0) or 0) == _assistant_id:
+                        continue
+                    msgs.append(m)
+                msgs.reverse()
+                for m in msgs:
+                    mid = int(getattr(m, "id", 0) or 0)
+                    if mid and mid not in to_delete:
+                        to_delete.append(mid)
+                    txt = (getattr(m, "text", None) or getattr(m, "caption", None) or "").strip()
+                    if not txt:
+                        continue
+                    low = txt.lower()
+                    is_loading = len(txt) < 60 and any(w in low for w in loading_words)
+                    if not is_loading:
+                        if txt == best_text:
+                            stable_ticks += 1
+                        else:
+                            best_text = txt
+                            stable_ticks = 0
+                if best_text and stable_ticks >= 1:
+                    return best_text, ""
+            if best_text:
+                return best_text, ""
+            return "", "timeout"
+        except Exception as e:
+            return "", f"{type(e).__name__}: {e}"
+        finally:
+            if to_delete:
+                try:
+                    await _pyro_app.delete_messages(target, list(dict.fromkeys(to_delete)))
+                except Exception:
+                    pass
