@@ -2721,7 +2721,7 @@ async def on_radio_cmd(message: Message) -> None:
 
 @music_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
-    F.text.regexp(r"^\s*[أا]وامر\s+(?:ال)?ميوزك\s*$"),
+    F.text.regexp(r"^\s*مساعدة\s+(?:ال)?ميوزك\s*$"),
 )
 async def on_music_help(message: Message) -> None:
     text = (

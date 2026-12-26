@@ -287,6 +287,10 @@ async def cb_rain_flag_toggle(cb: CallbackQuery, bot: Bot) -> None:
     _ctx['get_db']().update_group_flag(cid, key, new_val)
     await cb.answer("تم التفعيل." if new_val else "تم التعطيل.")
 
+@rain_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
+)
 @rain_router.message(Command("cmds"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
 async def cmd_rain_cmds(message: Message) -> None:
     if not message.from_user:
