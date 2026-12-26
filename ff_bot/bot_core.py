@@ -112,6 +112,29 @@ _on_ff_yt_select = None # optional async callback(sender_uid, item_dict)
 
 
 _on_ff_yt_search = None  # optional async callback(query, limit) -> list[dict]
+_on_ff_temp_friend = None   # optional async callback(target_uid, dur_str) -> str
+_on_ff_list_friends = None  # optional sync callback() -> list[str]
+_ff_sound_level = 100
+_NEON_COLORS = ["00FFFF", "FF1493", "32CD32", "FFD700", "FF69B4", "9370DB", "00FF7F", "FF4500", "1E90FF"]
+_neon_idx = 0
+
+
+def _next_neon() -> str:
+    global _neon_idx
+    c = _NEON_COLORS[_neon_idx % len(_NEON_COLORS)]
+    _neon_idx += 1
+    return c
+
+
+def _neon_box(title: str, lines: list) -> str:
+    c = _next_neon()
+    c2 = _next_neon()
+    out = [f"[B][C][{c}]━━━ {title} ━━━"]
+    for ln in lines:
+        out.append(f"[C][B][FFFFFF]┣ ⬩➤ [{c2}]{ln}")
+    out.append(f"[B][C][{c}]━━━━━━━━━━━━━━━━━━")
+    return "\n".join(out)
+
 
 
 def _ff_api_urls(path: str) -> list:
@@ -2450,6 +2473,10 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
 [C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
 [C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
+[C][B][FFFFFF]┣ ⬩➤ @play <اسم> [00FFFF]» موسيقى (1-5)
+[C][B][FFFFFF]┣ ⬩➤ @sound <0-200> [00FFFF]» الصوت
+[C][B][FFFFFF]┣ ⬩➤ /stats [00FFFF]» إحصائيات
+[C][B][FFFFFF]┣ ⬩➤ /list [00FFFF]» المؤقتين
 [C][B][FFFFFF]┣ ⬩➤ /ping [00FFFF]» فحص البوت
 [C][B][FFFFFF]┣ ⬩➤ /id [00FFFF]» آيدي اللاعب
 [C][B][FFFFFF]┣ ⬩➤ /ai <text> [00FFFF]» ذكاء اصطناعي
@@ -3574,37 +3601,68 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # /add <uid>
                 # ═══════════════════════════════════════════════
                 elif inPuTMsG.strip().lower() == "/ping":
-                    reply = (
-                        "[B][C][32CD32]━━━ BOT PING ━━━\n"
-                        f"[C][B][FFFFFF]┣ ⬩➤ Status [00FFFF]» ONLINE\n"
-                        f"[C][B][FFFFFF]┣ ⬩➤ Region [00FFFF]» {region}\n"
-                        f"[C][B][FFFFFF]┣ ⬩➤ Ver [00FFFF]» {LIVE_RELEASE_VERSION}\n"
-                        "[B][C][32CD32]━━━━━━━━━━━━━━"
-                    )
+                    reply = _neon_box("BOT PING", [
+                        "Status » ONLINE",
+                        f"Region » {region}",
+                        f"Version » {LIVE_RELEASE_VERSION}",
+                        f"Sound » {_ff_sound_level}%",
+                    ])
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 elif inPuTMsG.strip().lower() == "/id":
-                    reply = (
-                        "[B][C][00FFFF]━━━ YOUR ID ━━━\n"
-                        f"[C][B][FFFFFF]┣ ⬩➤ UID [00FFFF]» {uid}\n"
-                        f"[C][B][FFFFFF]┣ ⬩➤ Chat [00FFFF]» {chat_id}\n"
-                        "[B][C][00FFFF]━━━━━━━━━━━━━━"
-                    )
+                    reply = _neon_box("YOUR ID", [
+                        f"UID » {uid}",
+                        f"Chat » {chat_id}",
+                    ])
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
-                elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية")):
+                elif inPuTMsG.strip().lower() in ("/stats", "/info_bot"):
+                    t_cnt = len(_on_ff_list_friends()) if _on_ff_list_friends else 0
+                    reply = _neon_box("BOT STATS", [
+                        f"Region » {region} ({LIVE_RELEASE_VERSION})",
+                        f"Sound » {_ff_sound_level}%",
+                        f"Temp Friends » {t_cnt}",
+                        "Music Bridge » @VKmusicTopbot",
+                    ])
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/list", "/temp") and is_admin_uid(uid):
+                    items = _on_ff_list_friends() if _on_ff_list_friends else []
+                    reply = _neon_box("TEMP FRIENDS", items[:6] if items else ["لا يوجد أصدقاء مؤقتين"])
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith(("/sound ", "@sound ")):
+                    val_s = inPuTMsG.strip().split(" ", 1)[1].strip()
+                    if val_s.isdigit():
+                        _ff_sound_level = max(0, min(200, int(val_s)))
+                        reply = _neon_box("VOLUME", [f"Sound set to {_ff_sound_level}%"])
+                    else:
+                        reply = _neon_box("VOLUME", ["اكتب: @sound 100"])
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/leave", "@leave"):
+                    _yt_pending.pop(str(chat_id), None)
+                    _yt_pending.pop((str(uid), str(chat_id)), None)
+                    _yt_pending.pop("__last__", None)
+                    reply = _neon_box("DONE", ["تم تنظيف قائمة الموسيقى"])
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith(("يوت", "/yt", "اغنية", "@play", "/play")):
                     raw_msg = inPuTMsG.strip()
                     parts_yt = raw_msg.split(" ", 1)
                     q_text = parts_yt[1].strip() if len(parts_yt) > 1 else ""
                     if not q_text:
-                        reply = (
-                            "[B][C][00FFFF]━━━ YOUTUBE ━━━\n"
-                            "[C][B][FFFFFF]┣ ⬩➤ اكتب: [00FFFF]يوت اسم الأغنية\n"
-                            "[C][B][FFFFFF]┣ ⬩➤ أو: [00FFFF]/yt song name\n"
-                            "[B][C][00FFFF]━━━━━━━━━━━━━━"
-                        )
+                        reply = _neon_box("MUSIC", [
+                            "اكتب: يوت اسم الأغنية",
+                            "أو: @play song name",
+                            "أو: /yt song name",
+                        ])
                     else:
                         results = []
                         if _on_ff_yt_search is not None:
@@ -3615,22 +3673,17 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         if not results:
                             results = await asyncio.to_thread(_yt_search_sync, q_text, 5)
                         if not results:
-                            reply = (
-                                "[B][C][FF0000]━━━ YOUTUBE ━━━\n"
-                                "[C][B][FFFFFF]┣ ⬩➤ ما لقيتش نتائج للبحث\n"
-                                "[B][C][FF0000]━━━━━━━━━━━━━━"
-                            )
+                            reply = _neon_box("MUSIC", ["ما لقيتش نتائج للبحث"])
                         else:
                             _yt_pending[str(chat_id)] = results
                             _yt_pending[(str(uid), str(chat_id))] = results
                             _yt_pending["__last__"] = results
-                            lines = ["[B][C][00FFFF]━━━ YOUTUBE (1-5) ━━━"]
+                            lines = []
                             for idx, it in enumerate(results, 1):
                                 d_txt = f" ({it['duration']})" if it.get('duration') else ""
-                                lines.append(f"[C][B][FFFFFF]┣ ⬩➤ {idx} [00FFFF]» {it['title'][:34]}{d_txt}")
-                            lines.append("[C][B][32CD32]┣ ⬩➤ ابعث رقم من 1 إلى 5")
-                            lines.append("[B][C][00FFFF]━━━━━━━━━━━━━━━━━━")
-                            reply = "\n".join(lines)
+                                lines.append(f"{idx} » {it['title'][:32]}{d_txt}")
+                            lines.append("ابعث رقم من 1 إلى 5")
+                            reply = _neon_box("MUSIC (1-5)", lines)
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
@@ -3653,33 +3706,38 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         _yt_pending.pop(str(chat_id), None)
                         _yt_pending.pop("__last__", None)
                         src_lbl = "@VKmusicTopbot" if item.get("source") == "vk" else "YouTube"
-                        reply = (
-                            "[B][C][32CD32]━━━ NOW PLAYING ━━━\n"
-                            f"[C][B][FFFFFF]┣ ⬩➤ {item['title'][:38]}\n"
-                            f"[C][B][00FFFF]┣ ⬩➤ {item.get('duration') or 'MP3'} | {src_lbl}\n"
-                            "[C][B][FFD700]┣ ⬩➤ تم إرسال الأغنية لتلجرام ✅\n"
-                            "[B][C][32CD32]━━━━━━━━━━━━━━━━━━"
-                        )
+                        reply = _neon_box("NOW PLAYING", [
+                            f"{item['title'][:36]}",
+                            f"{item.get('duration') or 'MP3'} | {src_lbl} | Vol:{_ff_sound_level}%",
+                            "تم الإرسال لتلجرام ✅",
+                        ])
                         if _on_ff_yt_select is not None:
                             try:
                                 asyncio.create_task(_on_ff_yt_select(str(uid), item))
                             except Exception:
                                 pass
                     else:
-                        reply = "[B][C][FF0000]رقم غير صالح (1-5)."
+                        reply = _neon_box("ERROR", ["رقم غير صالح (1-5)"])
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 elif inPuTMsG.strip().startswith("/add ") and is_admin_uid(uid):
                     parts = inPuTMsG.strip().split()
                     if len(parts) >= 2 and parts[1].isdigit():
+                        dur_s = parts[2].strip() if len(parts) >= 3 else ""
                         try:
                             ok, msg = await send_friend_request(parts[1], ToKen, region)
-                            reply = f"[B][C]{get_random_color()} {msg}"
+                            extra = ""
+                            if ok and dur_s and _on_ff_temp_friend is not None:
+                                extra = await _on_ff_temp_friend(parts[1], dur_s)
+                            lines_a = [msg]
+                            if extra:
+                                lines_a.append(extra)
+                            reply = _neon_box("ADD FRIEND", lines_a)
                         except Exception as e:
-                            reply = f"[B][C][FF0000]خطأ: {e}"
+                            reply = _neon_box("ERROR", [str(e)[:40]])
                     else:
-                        reply = "[B][C][FF0000]الاستخدام: /add <uid>"
+                        reply = _neon_box("ADD FRIEND", ["/add UID [1d|1h|1m]"])
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 

@@ -238,6 +238,9 @@ class FFBotController:
             bot_core._stop_requested = False
             bot_core._on_ff_yt_search = _ff_vk_search
             bot_core._on_ff_yt_select = _ff_vk_send_selected
+            bot_core._on_ff_temp_friend = _ff_temp_friend_hook
+            bot_core._on_ff_list_friends = _list_temp_friend_lines
+            _ensure_expiry_watcher()
 
             key = result["key"]
             iv = result["iv"]
@@ -452,8 +455,158 @@ class FFBotController:
 ff_ctrl = FFBotController()
 
 
+
+# ---------------------------------------------------------------------------
+# Timed Friends Store (ff_temp_friends.json) — /ffadd <uid> [1d|1h|1m|30s]
+# ---------------------------------------------------------------------------
+import json as _json
+
+_TEMP_FRIENDS_FILE = Path(__file__).resolve().parent / "ff_temp_friends.json"
+_DUR_RE = re.compile(r"^(\d+)\s*([dhms])$", re.I)
+_expiry_task: Optional[asyncio.Task] = None
+
+
+def _parse_duration(spec: str) -> Optional[tuple[int, str]]:
+    """Parse '1d', '2h', '30m', '45s' -> (seconds, Arabic label)."""
+    s = (spec or "").strip().lower()
+    if not s:
+        return None
+    if s.isdigit():
+        mins = int(s)
+        if mins <= 0:
+            return None
+        return mins * 60, f"{mins} دقيقة"
+    m = _DUR_RE.match(s)
+    if not m:
+        return None
+    val = int(m.group(1))
+    unit = m.group(2).lower()
+    if val <= 0:
+        return None
+    mult = {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit]
+    label_map = {"d": "يوم", "h": "ساعة", "m": "دقيقة", "s": "ثانية"}
+    return val * mult, f"{val} {label_map[unit]}"
+
+
+def _fmt_remaining(sec: float) -> str:
+    s = max(0, int(sec))
+    d, rem = divmod(s, 86400)
+    h, rem = divmod(rem, 3600)
+    m, s2 = divmod(rem, 60)
+    parts = []
+    if d:
+        parts.append(f"{d}d")
+    if h:
+        parts.append(f"{h}h")
+    if m:
+        parts.append(f"{m}m")
+    if not parts:
+        parts.append(f"{s2}s")
+    return " ".join(parts)
+
+
+def _load_temp_friends() -> dict[str, dict]:
+    try:
+        if _TEMP_FRIENDS_FILE.exists():
+            data = _json.loads(_TEMP_FRIENDS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _save_temp_friends(data: dict[str, dict]) -> None:
+    try:
+        _TEMP_FRIENDS_FILE.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Failed to save ff_temp_friends.json: %s", exc)
+
+
+def _register_temp_friend(target_uid: str, duration_spec: str) -> Optional[str]:
+    parsed = _parse_duration(duration_spec)
+    if not parsed:
+        return None
+    seconds, label = parsed
+    store = _load_temp_friends()
+    store[str(target_uid)] = {
+        "uid": str(target_uid),
+        "expires_at": time.time() + seconds,
+        "duration": duration_spec.lower(),
+        "label": label,
+    }
+    _save_temp_friends(store)
+    return f"مؤقت لمدة {label} (ينحذف تلقائياً)"
+
+
+def _remove_temp_friend_entry(target_uid: str) -> None:
+    store = _load_temp_friends()
+    if str(target_uid) in store:
+        store.pop(str(target_uid), None)
+        _save_temp_friends(store)
+
+
+def _list_temp_friend_lines() -> list[str]:
+    store = _load_temp_friends()
+    now = time.time()
+    out = []
+    for u, info in sorted(store.items(), key=lambda kv: kv[1].get("expires_at", 0)):
+        rem = info.get("expires_at", 0) - now
+        if rem > 0:
+            out.append(f"{u} » {_fmt_remaining(rem)}")
+    return out
+
+
+async def _ff_temp_friend_hook(target_uid: str, dur_str: str) -> str:
+    msg = _register_temp_friend(target_uid, dur_str)
+    return msg or "مدة غير صالحة (مثال: 1d / 1h / 1m)"
+
+
+async def _ff_expiry_watcher() -> None:
+    """Auto-remove expired timed friends from Garena and notify DEV_ID."""
+    while True:
+        try:
+            await asyncio.sleep(30)
+            store = _load_temp_friends()
+            if not store:
+                continue
+            now = time.time()
+            expired = [u for u, info in store.items() if float(info.get("expires_at", 0)) <= now]
+            for u in expired:
+                ok, msg = await ff_ctrl.remove_friend(u)
+                store.pop(u, None)
+                _save_temp_friends(store)
+                if _bot_instance is not None:
+                    try:
+                        icon = _ce("check") if ok else _ce("cross")
+                        await _bot_instance.send_message(
+                            _DEV_ID,
+                            f"{icon} <b>انتهت مدة الصداقة المؤقتة</b>\n"
+                            f"{_ce('dot_lime')} UID: <code>{html.escape(u)}</code>\n"
+                            f"{_ce('dot_lime')} النتيجة: {html.escape(msg)}",
+                        )
+                    except Exception:
+                        pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("FF expiry watcher error: %s", exc)
+
+
+def _ensure_expiry_watcher() -> None:
+    global _expiry_task
+    try:
+        loop = asyncio.get_running_loop()
+        if _expiry_task is None or _expiry_task.done():
+            _expiry_task = loop.create_task(_ff_expiry_watcher(), name="ff_friend_expiry")
+    except RuntimeError:
+        pass
+
+
 async def stop_ff_bot() -> None:
     """Called from spam_title_bot.py shutdown hook."""
+    if _expiry_task and not _expiry_task.done():
+        _expiry_task.cancel()
     if ff_ctrl.is_running():
         await ff_ctrl.stop()
 
@@ -496,7 +649,7 @@ def build_ff_panel_text() -> str:
 
     lines.append(
         "\n<b>الأوامر السريعة:</b>\n"
-        f"{_ce('dot_lime')} <code>/ffadd UID</code> — إرسال طلب صداقة\n"
+        f"{_ce('dot_lime')} <code>/ffadd UID [1d|1h|1m]</code> — إضافة صداقة (مع وقت)\n"
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
         f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
@@ -524,7 +677,8 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
             _mk_btn("فحص البان", style="primary", callback_data="ff:ask_ban", emoji_key="shield_silver"),
         ],
         [
-            _mk_btn("لوحة الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
+            _mk_btn("الأصدقاء المؤقتين", style="primary", callback_data="ff:list", emoji_key="crown"),
+            _mk_btn("الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
         ],
         [
             _mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross"),
@@ -574,13 +728,34 @@ async def cmd_ff_restart(message: Message) -> None:
 async def cmd_ff_add(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
-    uid = (command.args or "").strip()
-    if not _UID_RE.match(uid):
-        await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffadd 123456789</code>")
+    parts = (command.args or "").strip().split()
+    if not parts or not _UID_RE.match(parts[0]):
+        await message.answer(f"{_ce('info')} اكتب: <code>/ffadd 123456789 [1d|1h|1m]</code>")
         return
+    uid = parts[0]
+    dur = parts[1] if len(parts) >= 2 else ""
     ok, msg = await ff_ctrl.send_friend(uid)
+    extra = ""
+    if ok and dur:
+        _ensure_expiry_watcher()
+        reg_msg = _register_temp_friend(uid, dur)
+        extra = f"\n{_ce('dot_lime')} {reg_msg}" if reg_msg else f"\n{_ce('cross')} مدة غير صالحة (مثال: 1d / 1h / 1m)"
     icon = _ce("check") if ok else _ce("cross")
-    await message.answer(f"{icon} {html.escape(msg)}")
+    await message.answer(f"{icon} {html.escape(msg)}{extra}")
+
+
+@ff_router.message(Command("fflist"))
+async def cmd_ff_list(message: Message) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    lines = _list_temp_friend_lines()
+    if not lines:
+        await message.answer(f"{_ce('info')} لا يوجد أصدقاء مؤقتين حالياً.", reply_markup=build_ff_panel_keyboard())
+        return
+    txt = f"{_ce('crown')} <b>الأصدقاء المؤقتين ({len(lines)})</b>\n\n" + "\n".join(
+        f"{_ce('dot_lime')} <code>{html.escape(l)}</code>" for l in lines
+    )
+    await message.answer(txt, reply_markup=build_ff_panel_keyboard())
 
 
 @ff_router.message(Command("ffdel"))
@@ -592,6 +767,7 @@ async def cmd_ff_del(message: Message, command: CommandObject) -> None:
         await message.answer(f"{_ce('info')} اكتب الآيدي صح: <code>/ffdel 123456789</code>")
         return
     ok, msg = await ff_ctrl.remove_friend(uid)
+    _remove_temp_friend_entry(uid)
     icon = _ce("check") if ok else _ce("cross")
     await message.answer(f"{icon} {html.escape(msg)}")
 
@@ -617,7 +793,7 @@ async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
 
 
 # Only intercept bare numeric UID messages when the dev explicitly clicked an action button
-@ff_router.message(F.text.regexp(r"^\d{5,15}$"))
+@ff_router.message(F.text.regexp(r"^\d{5,15}(?:\s+\d+[dhmsDHMS]?)?$"))
 async def on_pending_ff_uid(message: Message) -> None:
     user = message.from_user
     if not user or not _is_dev(user.id):
@@ -630,10 +806,17 @@ async def on_pending_ff_uid(message: Message) -> None:
         _pending_actions.pop(user.id, None)
         return
     _pending_actions.pop(user.id, None)
-    uid = (message.text or "").strip()
+    parts_p = (message.text or "").strip().split()
+    uid = parts_p[0]
+    dur_p = parts_p[1] if len(parts_p) >= 2 else ""
     if action == "add":
         ok, msg = await ff_ctrl.send_friend(uid)
-        await message.answer(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}", reply_markup=build_ff_panel_keyboard())
+        extra = ""
+        if ok and dur_p:
+            _ensure_expiry_watcher()
+            reg_msg = _register_temp_friend(uid, dur_p)
+            extra = f"\n{_ce('dot_lime')} {reg_msg}" if reg_msg else f"\n{_ce('cross')} مدة غير صالحة (مثال: 1d / 1h / 1m)"
+        await message.answer(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}{extra}", reply_markup=build_ff_panel_keyboard())
     elif action == "del":
         ok, msg = await ff_ctrl.remove_friend(uid)
         await message.answer(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}", reply_markup=build_ff_panel_keyboard())
@@ -692,6 +875,22 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
         return
 
+    if data == "ff:list":
+        await cb.answer()
+        lines = _list_temp_friend_lines()
+        if not lines:
+            l_txt = f"{_ce('info')} لا يوجد أصدقاء مؤقتين حالياً.\n\nمثال إضافة مؤقتة:\n<code>/ffadd 18991320627 1d</code>\n<code>/ffadd 18991320627 1h</code>\n<code>/ffadd 18991320627 30m</code>"
+        else:
+            l_txt = f"{_ce('crown')} <b>الأصدقاء المؤقتين ({len(lines)})</b>\n\n" + "\n".join(
+                f"{_ce('dot_lime')} <code>{html.escape(l)}</code>" for l in lines
+            )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")],
+            [_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")],
+        ])
+        await _edit_or_send(cb.message, l_txt, reply_markup=kb)
+        return
+
     if data == "ff:music":
         await cb.answer()
         ul = _get_lang_fn(cb.from_user.id)
@@ -713,7 +912,7 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         return
 
     ask_map = {
-        "ff:ask_add": ("add", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش يبعثله البوت طلب صداقة:"),
+        "ff:ask_add": ("add", "ابعثلي <b>UID اللاعب</b> مع وقت اختياري (مثال: <code>18991320627 1d</code> أو <code>1h</code> أو <code>1m</code>):"),
         "ff:ask_del": ("del", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش يحذفه البوت من الأصدقاء:"),
         "ff:ask_info": ("info", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش نجيبلك معلوماته:"),
         "ff:ask_ban": ("ban", "ابعثلي الآن <b>UID اللاعب</b> (أرقام فقط) باش نفحصلك البان:"),
