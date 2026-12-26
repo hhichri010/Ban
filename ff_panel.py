@@ -97,17 +97,27 @@ def _ce_id(key: str) -> Optional[str]:
         return None
 
 
-def _mk_btn(text: str, *, style: str = "primary", callback_data: str = "", emoji_key: Optional[str] = None):
+def _mk_btn(
+    text: str,
+    *,
+    style: str = "primary",
+    callback_data: Optional[str] = None,
+    url: Optional[str] = None,
+    emoji_key: Optional[str] = None,
+):
     if _btn_fn is not None:
         return _btn_fn(
             text,
             style=style,
-            callback_data=callback_data,
+            callback_data=None if url is not None else callback_data,
+            url=url,
             emoji_id=_ce_id(emoji_key) if emoji_key else None,
         )
     from aiogram.types import InlineKeyboardButton
 
-    return InlineKeyboardButton(text=text, callback_data=callback_data)
+    if url is not None:
+        return InlineKeyboardButton(text=text, url=url)
+    return InlineKeyboardButton(text=text, callback_data=callback_data or "")
 
 
 async def _edit_or_send(target: Message, text: str, reply_markup: Optional[InlineKeyboardMarkup] = None) -> None:
