@@ -2194,7 +2194,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
     global reject_spam_running, reject_spam_task
     global freeze_running, freeze_task
     global _clan_message_task, _clan_msg_key, _clan_msg_iv
-    global _clan_msg_bot_uid, _clan_msg_clan_id
+    global _clan_msg_bot_uid, _clan_msg_clan_id, _ff_sound_level
 
     print(f"📡 {region} → TCP CHAT connecting...")
 
@@ -3702,9 +3702,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     )
                     if 0 <= pick_idx < len(saved):
                         item = saved[pick_idx]
-                        _yt_pending.pop((str(uid), str(chat_id)), None)
-                        _yt_pending.pop(str(chat_id), None)
-                        _yt_pending.pop("__last__", None)
+                        # cleared after send below
                         src_lbl = "@VKmusicTopbot" if item.get("source") == "vk" else "YouTube"
                         reply = _neon_box("NOW PLAYING", [
                             f"{item['title'][:36]}",
