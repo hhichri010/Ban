@@ -2110,7 +2110,7 @@ async def check_ban_auto(uid):
 # 5bot_core.py — SHAKIB-Tᴄᴩ SUPER BOT (Online TCP Handler)
 # ═══════════════════════════════════════════════════════════════
 
-async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
+async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
     global online_writer, whisper_writer, region
     global pending_ghost_future, ghost_team_id, ghost_squad_code
     global emote_hijack, bot_uid
@@ -2602,7 +2602,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ [00FF00]/dev [FFFFFF]للتواصل
 [B][C][FFD700]━━━━━━━━━━━━━━━"""
 
-                    for m in (h1, h2, h3, h4, h5, h6, h7, h8, h9):
+                    for m in (h1, h3, h4, h5, h6, h7, h8, h9):
                         try:
                             P = await SEndMsG(XX, m, uid, chat_id, key, iv)
                             if P:
