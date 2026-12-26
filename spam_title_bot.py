@@ -2771,7 +2771,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v137)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v138)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3243,6 +3243,9 @@ async def on_private_message(message: Message, bot: Bot) -> None:
         return
     user = message.from_user
     if not user:
+        return
+    track_chat_and_user(message)
+    if message.text and await handle_dev_command(message, bot, message.text):
         return
     session = sessions.get(user.id)
     if not session or session.step != "forward":
@@ -3740,10 +3743,10 @@ async def main() -> None:
     from music_bot import music_router
     from vc_player import bridge_relay_router, start_vc_client, stop_vc_client, vc_router
     dp.include_router(bridge_relay_router)
-    dp.include_router(music_router)
-    dp.include_router(dev_router)
     dp.include_router(rain_router)
+    dp.include_router(music_router)
     dp.include_router(vc_router)
+    dp.include_router(dev_router)
     dp.include_router(router)
 
     await setup_bot_commands(bot)
@@ -3953,7 +3956,7 @@ async def on_edited_group_message(message: Message, bot: Bot) -> None:
 
 
 # ===== v133: Wired to standalone rain_hub.py =====
-from dev_commands import dev_router, configure_dev_commands, handle_dev_passive_checks
+from dev_commands import dev_router, configure_dev_commands, handle_dev_passive_checks, handle_dev_command, track_chat_and_user
 from rain_hub import rain_router, configure_rain_hub, handle_arabic_hub_command
 
 configure_rain_hub(
@@ -3974,7 +3977,7 @@ configure_rain_hub(
     format_daily_report=format_daily_report,
     assistant_inspect_user_bio=assistant_inspect_user_bio,
     _nsfw_status_text=lambda: (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v137)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v138)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render ffmpeg: <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3983,7 +3986,7 @@ configure_rain_hub(
         f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
     ),
     _dev_stats_text=lambda: (
-        f"<blockquote>إحصائيات المطوّر (v137)</blockquote>\n"
+        f"<blockquote>إحصائيات المطوّر (v138)</blockquote>\n"
         f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
         f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
         f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
@@ -4002,7 +4005,7 @@ configure_dev_commands(
     ce=ce,
     ce_id=ce_id,
     _nsfw_status_text=lambda: (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v137)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v138)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render ffmpeg: <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -4011,7 +4014,7 @@ configure_dev_commands(
         f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
     ),
     _dev_stats_text=lambda: (
-        f"<blockquote>إحصائيات المطوّر (v137)</blockquote>\n"
+        f"<blockquote>إحصائيات المطوّر (v138)</blockquote>\n"
         f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
         f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
         f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
@@ -4040,7 +4043,7 @@ async def cmd_dev_global_stats(message: Message) -> None:
     except Exception:
         g_cnt = -1
     txt = (
-        f"<blockquote>إحصائيات المطوّر (v137)</blockquote>\n"
+        f"<blockquote>إحصائيات المطوّر (v138)</blockquote>\n"
         f"⇜ المجموعات المسجّلة ⇜ <code>{g_cnt if g_cnt >= 0 else 'N/A'}</code>\n"
         f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
         f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"

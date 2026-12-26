@@ -1,4 +1,4 @@
-"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v137).
+"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v138).
 
 All commands are slashless Arabic, decorated with verified Telegram custom emojis
 via ce()/ce_id() injected from spam_title_bot.py, and persisted to dev_state.json.
@@ -801,7 +801,7 @@ async def handle_dev_command(message: Message, bot: Bot, raw_text: str) -> bool:
         m = await sa(message, f"{_ce('loading_blue')} جاري الفحص...")
         ms = int((time.perf_counter() - t0) * 1000)
         res = (
-            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v137)</b></blockquote>\n"
+            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v138)</b></blockquote>\n"
             f"{_ce('pulse')} السرعة ⇜ <code>{ms} ms</code>\n"
             f"{_ce('clock_24')} التشغيل ⇜ <code>{_dev_uptime_str()}</code>\n"
             f"{_ce('group_pill')} المجموعات ⇜ <code>{len(STATE['tracked_groups'])}</code>"
@@ -868,8 +868,4 @@ async def handle_dev_command(message: Message, bot: Bot, raw_text: str) -> bool:
     return False
 
 
-@dev_router.message(F.chat.type == ChatType.PRIVATE, F.text)
-async def dm_dev_command_entry(message: Message, bot: Bot) -> None:
-    track_chat_and_user(message)
-    if message.from_user and is_any_dev(message.from_user.id):
-        await handle_dev_command(message, bot, message.text or "")
+# Private dev commands are dispatched from spam_title_bot.on_private_message after /start & commands.

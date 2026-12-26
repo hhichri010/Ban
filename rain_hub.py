@@ -1,4 +1,4 @@
-"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v137) for BanShield AI."""
+"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v138) for BanShield AI."""
 from __future__ import annotations
 
 import random
@@ -323,15 +323,21 @@ def _build_toggles_kb(chat_id: int) -> InlineKeyboardMarkup:
 
 @rain_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
-    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
+    F.text.regexp(r"^\s*(?:ال[اأإآ]وامر|[اأإآ]وامر)\s*$"),
 )
 async def cmd_rain_cmds(message: Message) -> None:
-    if message.from_user:
-        await message.answer(
-            _cmds_home_text(message.from_user.full_name),
-            parse_mode="HTML",
-            reply_markup=_build_cmds_kb(0),
-        )
+    if not message.from_user:
+        return
+    txt = _cmds_home_text(message.from_user.full_name)
+    kb = _build_cmds_kb(0)
+    sa = _ctx.get("safe_answer")
+    if callable(sa):
+        await sa(message, txt, reply_markup=kb)
+    else:
+        try:
+            await message.answer(txt, parse_mode="HTML", reply_markup=kb)
+        except TelegramAPIError:
+            await message.answer(txt, parse_mode="HTML")
 
 
 @rain_router.callback_query(F.data.startswith("rcmd:"))
