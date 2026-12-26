@@ -1,4 +1,4 @@
-"""rain_hub.py — Standalone Arabic Command Hub, Live Locks & Interactive Grids for BanShield AI."""
+"""rain_hub.py — Slash-free Rain / مسلم-style Arabic Command Hub for BanShield AI."""
 from __future__ import annotations
 
 import random
@@ -8,124 +8,23 @@ from typing import Any
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import Command
 from aiogram.types import CallbackQuery, ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 rain_router = Router(name="rain_hub")
 
-# Runtime references wired by spam_title_bot.py via configure_rain_hub()
 _ctx: dict[str, Any] = {}
+_FUN_RANKS: dict[int, dict[int, tuple[str, str]]] = {}   # chat_id -> {user_id: (rank, name)}
+_RULES_TEXT: dict[int, str] = {}
 
 def configure_rain_hub(**kwargs: Any) -> None:
     _ctx.update(kwargs)
 
-def _c(name: str) -> Any:
-    return _ctx[name]
-
-# ===== v130: Rain / مسلم Style Arabic Command Hub, Live Locks & Interactive Grids =====
-
 _NUM_CIRCLES = ("❶", "❷", "❸", "❹", "❺", "❻")
 
-def _cmds_home_text(user_name: str) -> str:
-    return (
-        f"<blockquote><b>{_ctx['safe_name'](_ctx['BOT_NAME'])}</b> • {_ctx['safe_name'](user_name)}</blockquote>\n"
-        f"- أهلاً بك عزيزي في قائمة الأوامر :\n"
-        f"━━━━━━━━━━━━━━\n"
-        f"◄ ❶ : أوامر الأدمنية\n"
-        f"◄ ❷ : أوامر الإعدادات\n"
-        f"◄ ❸ : أوامر القفل - الفتح\n"
-        f"◄ ❹ : أوامر المطوّر\n"
-        f"◄ ❺ : أوامر الموسيقى والصوت\n"
-        f"◄ ❻ : الأوامر الخدمية\n"
-        f"━━━━━━━━━━━━━━"
-    )
-
-def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
-    hdr = f"<blockquote><b>{_ctx['safe_name'](_ctx['BOT_NAME'])}</b> • {_ctx['safe_name'](user_name)}</blockquote>\n"
-    if page == 1:
-        return (
-            hdr
-            + "• أهلاً بك في قائمة <b>أوامر الأدمنية</b>\n━━━━━━━━━━━━━━\n"
-            + "- أوامر الطرد والحظر والتقييد :\n"
-            + "• حظر (بالرد أو بالآيدي)\n• الغاء الحظر\n• طرد\n• كتم\n• الغاء الكتم\n• تقييد\n• فك التقييد / رفع القيود\n"
-            + "━━━━━━━━━━━━━━\n"
-            + "- أوامر المسح :\n"
-            + "• مسح (بالرد على الرسالة)\n• مسح + عدد (مثال: مسح 10)"
-        )
-    if page == 2:
-        return (
-            hdr
-            + "• أهلاً بك في قائمة <b>أوامر الإعدادات</b>\n━━━━━━━━━━━━━━\n"
-            + "• الرابط\n• الادمنية\n• المجموعة\n• الحماية\n• الاعدادات\n• التقرير\n"
-            + "━━━━━━━━━━━━━━\n"
-            + "• /panel — لوحة التحكم الكاملة\n• /lang — تغيير اللغة (AR/EN/PT)"
-        )
-    if page == 3:
-        return (
-            hdr
-            + "• قائمة <b>القفل والفتح / التفعيل والتعطيل</b>\n━━━━━━━━━━━━━━\n"
-            + "• قفل - فتح <b>الصور</b>\n• قفل - فتح <b>الفيديو</b>\n• قفل - فتح <b>المتحركة</b>\n"
-            + "• قفل - فتح <b>الملصقات</b>\n• قفل - فتح <b>الروابط</b>\n• قفل - فتح <b>الاباحي</b>\n"
-            + "• قفل - فتح <b>الليلي</b>\n• قفل - فتح <b>الدردشة</b>\n• قفل - فتح <b>الكل</b>\n"
-            + "━━━━━━━━━━━━━━\n"
-            + "• تفعيل - تعطيل <b>الاباحي</b>\n• تفعيل - تعطيل <b>الترحيب</b>\n"
-            + "• تفعيل - تعطيل <b>التشديد</b>\n• تفعيل - تعطيل <b>قفل الجدد</b>\n"
-            + "• تفعيل - تعطيل <b>الروابط المختصرة</b>"
-        )
-    if page == 4:
-        if not is_dev:
-            return (
-                hdr
-                + "⇜ أوامر ما تستفيد منها تخص المطوّر فقط\n"
-                + "⇜ لا تصير فضولي وقفّلها"
-            )
-        return (
-            hdr
-            + "• قائمة <b>أوامر المطوّر</b>\n━━━━━━━━━━━━━━\n"
-            + "• /nsfwstatus — حالة OpenAI + Sightengine + Render\n"
-            + "• /stats — إحصائيات عامة للمجموعات\n"
-            + "• /clearcache — تفريغ كاش فحص الصور فوراً\n"
-            + "• /backup — نسخة احتياطية فورية\n"
-            + "• /dev — بطاقة المطوّر"
-        )
-    if page == 5:
-        return (
-            hdr
-            + "• قائمة <b>الموسيقى والصوت</b>\n━━━━━━━━━━━━━━\n"
-            + "• اوامر ميوزك — فتح لوحة SURAAKI AUDIO\n• تشغيل / بحث + اسم الأغنية\n"
-            + "• ايقاف / تخطي / استئناف\n"
-            + "• تحميل رابط (يوتيوب / تيك توك / انستغرام)\n"
-            + "• تعرف / Shazam بالرد على صوت أو فيديو"
-        )
-    return (
-        hdr
-        + "• قائمة <b>الأوامر الخدمية</b>\n━━━━━━━━━━━━━━\n"
-        + "• معلوماتي / الايدي / كشف\n• زخرف + اسمك\n• اذكار / اقتباسات / شعر\n• العمر + سنة الميلاد\n• نسبه الحب / تحبه (بالرد)\n• /info — بطاقة العضو المزخرفة\n"
-        + "• حماية من الغارات (Anti-Raid) — تلقائية\n• مراقبة الرسائل المعدّلة — تلقائية"
-    )
-
-def _build_cmds_kb(active: int = 0) -> InlineKeyboardMarkup:
-    def _lbl(n: int) -> str:
-        return f"({_NUM_CIRCLES[n-1]})" if active == n else _NUM_CIRCLES[n-1]
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [
-            _ctx['btn'](_lbl(1), style="primary" if active != 1 else "danger", callback_data="rcmd:1"),
-            _ctx['btn'](_lbl(2), style="primary" if active != 2 else "danger", callback_data="rcmd:2"),
-            _ctx['btn'](_lbl(3), style="primary" if active != 3 else "danger", callback_data="rcmd:3"),
-        ],
-        [
-            _ctx['btn'](_lbl(4), style="primary" if active != 4 else "danger", callback_data="rcmd:4"),
-            _ctx['btn'](_lbl(5), style="primary" if active != 5 else "danger", callback_data="rcmd:5"),
-            _ctx['btn'](_lbl(6), style="primary" if active != 6 else "danger", callback_data="rcmd:6"),
-        ],
-        [
-            _ctx['btn']("القفل والفتح", style="success", callback_data="rcmd:locks"),
-            _ctx['btn']("التفعيل والتعطيل", style="success", callback_data="rcmd:toggles"),
-        ],
-        [
-            _ctx['btn']("إخفاء الأوامر", style="danger", callback_data="rcmd:hide"),
-        ],
-    ])
+_FUN_TITLE_WORDS = {
+    "هطف", "بثر", "حمار", "كلب", "كلبه", "عتوي", "عتويه",
+    "لحجي", "لحجيه", "خروف", "خفيف", "خفيفه", "بقلبي",
+}
 
 _LOCK_PAGES: list[list[tuple[str, str]]] = [
     [
@@ -150,32 +49,147 @@ _LOCK_PAGES: list[list[tuple[str, str]]] = [
     ],
 ]
 
+def _bot_name() -> str:
+    return _ctx.get("BOT_NAME", "BanShield AI | درع التحقق")
+
+def _cmds_home_text(user_name: str) -> str:
+    sn = _ctx["safe_name"]
+    return (
+        f"<blockquote><b>{sn(_bot_name())}</b> • {sn(user_name)}</blockquote>\n"
+        f"- أهلاً بك عزيزي في قائمة الأوامر :\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"◄ ❶ : أوامر الأدمنية\n"
+        f"◄ ❷ : أوامر الإعدادات\n"
+        f"◄ ❸ : أوامر القفل - الفتح\n"
+        f"◄ ❹ : أوامر المطوّر\n"
+        f"◄ ❺ : أوامر التسلية\n"
+        f"◄ ❻ : الأوامر الخدمية\n"
+        f"━━━━━━━━━━━━━━"
+    )
+
+def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
+    sn = _ctx["safe_name"]
+    hdr = f"<blockquote><b>{sn(_bot_name())}</b> • {sn(user_name)}</blockquote>\n"
+    if page == 1:
+        return (
+            hdr
+            + "• أهلاً بك عزيزي — <b>قائمة أوامر الأدمنية</b>\n━━━━━━━━━━━━━━\n"
+            + "- أوامر الرفع والتنزيل :\n"
+            + "• رفع - تنزيل : مشرف\n• رفع - تنزيل : مميز\n"
+            + "━━━━━━━━━━━━━━\n"
+            + "- أوامر المسح :\n"
+            + "• مسح المميزين\n• مسح الترحيب\n• مسح + عدد (مثال: مسح 10)\n• مسح (بالرد)\n"
+            + "━━━━━━━━━━━━━━\n"
+            + "- أوامر الطرد والحظر :\n"
+            + "• حظر / الغاء الحظر\n• طرد / كتم / الغاء الكتم\n• تقييد / فك التقييد / رفع القيود"
+        )
+    if page == 2:
+        return (
+            hdr
+            + "• أهلاً بك في <b>قائمة أوامر الإعدادات</b>\n━━━━━━━━━━━━━━\n"
+            + "- أوامر رؤية الإعدادات :\n"
+            + "• الرابط\n• المالكين\n• الادمنية\n• المميزين\n• القوانين\n• معلوماتي\n• الحماية\n• الاعدادات\n• المجموعة\n• التقرير\n"
+            + "━━━━━━━━━━━━━━\n"
+            + "- أوامر وضع الإعدادات :\n"
+            + "• ضع الترحيب + نص\n• ضع قوانين + نص\n• مسح الترحيب"
+        )
+    if page == 3:
+        return (
+            hdr
+            + "• قائمة <b>القفل والفتح - التفعيل والتعطيل</b>\n━━━━━━━━━━━━━━\n"
+            + "- أوامر القفل والفتح :\n"
+            + "• قفل - فتح : الاباحي\n• قفل - فتح : الليلي\n• قفل - فتح : الصور\n• قفل - فتح : الفيديو\n"
+            + "• قفل - فتح : المتحركة\n• قفل - فتح : الملصقات\n• قفل - فتح : الروابط\n• قفل - فتح : التوجيه\n"
+            + "• قفل - فتح : الصوت\n• قفل - فتح : الملفات\n• قفل - فتح : المعرفات\n• قفل - فتح : الجهات\n"
+            + "• قفل - فتح : الدردشة\n• قفل - فتح : الكل\n"
+            + "━━━━━━━━━━━━━━\n"
+            + "- أوامر التفعيل والتعطيل :\n"
+            + "• تفعيل - تعطيل : الاباحي\n• تفعيل - تعطيل : التشديد\n• تفعيل - تعطيل : الترحيب\n"
+            + "• تفعيل - تعطيل : قفل الجدد\n• تفعيل - تعطيل : الروابط المختصرة"
+        )
+    if page == 4:
+        if not is_dev:
+            return (
+                hdr
+                + "⇜ أوامر ما تستفيد منها تخص المطوّر فقط\n"
+                + "⇜ لا تصير فضولي وقفّلها"
+            )
+        return (
+            hdr
+            + "• قائمة <b>أوامر المطوّر</b>\n━━━━━━━━━━━━━━\n"
+            + "• حاله الحمايه — فحص OpenAI + Sightengine + Render\n"
+            + "• احصائيات — إحصائيات عامة للبوت\n"
+            + "• تفريغ الكاش — مسح كاش الصور فوراً\n"
+            + "• المطور — بطاقة المطوّر"
+        )
+    if page == 5:
+        return (
+            hdr
+            + "• أهلاً بك عزيزي — <b>أوامر التسلية</b>\n━━━━━━━━━━━━━━\n"
+            + "• رفع - تنزيل : هطف / بثر / حمار / كلب / كلبه\n"
+            + "• رفع - تنزيل : عتوي / عتويه / لحجي / لحجيه\n"
+            + "• رفع - تنزيل : خروف / خفيف / خفيفه\n"
+            + "• رفع بقلبي / تنزيل من قلبي\n"
+            + "• رتب التسليه / مسح رتب التسليه\n"
+            + "━━━━━━━━━━━━━━\n"
+            + "• اوامر ميوزك — لوحة SURAAKI AUDIO\n"
+            + "• مساعدة ميوزك — أوامر التحميل والشازام"
+        )
+    return (
+        hdr
+        + "• أهلاً بك عزيزي — <b>الأوامر الخدمية</b>\n━━━━━━━━━━━━━━\n"
+        + "• نسبه الحب (بالرد)\n• تحبه (بالرد)\n• زخرف + اسمك\n• العمر + سنة الميلاد\n"
+        + "• اذكار\n• اقتباسات / شعر\n• معلوماتي / الايدي / كشف\n• البايو (بالرد)"
+    )
+
+def _build_cmds_kb(active: int = 0) -> InlineKeyboardMarkup:
+    btn = _ctx["btn"]
+    def _lbl(n: int) -> str:
+        return f"({_NUM_CIRCLES[n-1]})" if active == n else _NUM_CIRCLES[n-1]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            btn(_lbl(1), style="primary" if active != 1 else "danger", callback_data="rcmd:1"),
+            btn(_lbl(2), style="primary" if active != 2 else "danger", callback_data="rcmd:2"),
+            btn(_lbl(3), style="primary" if active != 3 else "danger", callback_data="rcmd:3"),
+        ],
+        [
+            btn(_lbl(4), style="primary" if active != 4 else "danger", callback_data="rcmd:4"),
+            btn(_lbl(5), style="primary" if active != 5 else "danger", callback_data="rcmd:5"),
+            btn(_lbl(6), style="primary" if active != 6 else "danger", callback_data="rcmd:6"),
+        ],
+        [
+            btn("القفل والفتح", style="success", callback_data="rcmd:locks:0"),
+            btn("التفعيل والتعطيل", style="success", callback_data="rcmd:toggles"),
+        ],
+        [
+            btn("إخفاء الأوامر", style="danger", callback_data="rcmd:hide"),
+        ],
+    ])
+
 def _is_lock_active(chat_id: int, key: str) -> bool:
     if key == "nsfw":
-        return bool(_ctx['get_db']().get_group(chat_id).anti_nsfw)
+        return bool(_ctx["get_db"]().get_group(chat_id).anti_nsfw)
     if key == "night":
-        return chat_id in _ctx['_NIGHT_MODE_CHATS']
-    return key in _ctx['_CHAT_LOCKS'].get(chat_id, set())
+        return chat_id in _ctx["_NIGHT_MODE_CHATS"]
+    return key in _ctx["_CHAT_LOCKS"].get(chat_id, set())
 
 def _build_locks_kb(chat_id: int, page: int = 0) -> InlineKeyboardMarkup:
+    btn = _ctx["btn"]
     page = max(0, min(page, len(_LOCK_PAGES) - 1))
     rows: list[list[InlineKeyboardButton]] = []
     for label, key in _LOCK_PAGES[page]:
         locked = _is_lock_active(chat_id, key)
-        # Rain/مسلم exact style: left = نعم(blue)/لا(red), right = name(green)
         rows.append([
-            _ctx['btn']("نعم" if locked else "لا", style="primary" if locked else "danger", callback_data=f"rlk:{key}:{page}"),
-            _ctx['btn'](f"{label} ⇜", style="success", callback_data=f"rlk:{key}:{page}"),
+            btn("نعم" if locked else "لا", style="primary" if locked else "danger", callback_data=f"rlk:{key}:{page}"),
+            btn(f"{label} ⇜", style="success", callback_data=f"rlk:{key}:{page}"),
         ])
-    if page == 0:
-        rows.append([_ctx['btn']("التالي", style="primary", callback_data="rcmd:locks:1")])
-    else:
-        rows.append([_ctx['btn']("السابق", style="primary", callback_data="rcmd:locks:0")])
-    rows.append([_ctx['btn']("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
-    rows.append([_ctx['btn']("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
+    rows.append([btn("التالي" if page == 0 else "السابق", style="primary", callback_data=f"rcmd:locks:{1 if page == 0 else 0}")])
+    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
+    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 def _build_toggles_kb(chat_id: int) -> InlineKeyboardMarkup:
+    btn = _ctx["btn"]
     items = [
         ("الإباحي", "anti_nsfw"),
         ("التشديد", "nsfw_strict"),
@@ -185,19 +199,27 @@ def _build_toggles_kb(chat_id: int) -> InlineKeyboardMarkup:
     ]
     rows: list[list[InlineKeyboardButton]] = []
     for label, key in items:
-        # Rain/مسلم exact style: left = تعطيل (red), right = تفعيل (blue)
         rows.append([
-            _ctx['btn'](f"تعطيل {label}", style="danger", callback_data=f"rtg:{key}:0"),
-            _ctx['btn'](f"تفعيل {label}", style="primary", callback_data=f"rtg:{key}:1"),
+            btn(f"تعطيل {label}", style="danger", callback_data=f"rtg:{key}:0"),
+            btn(f"تفعيل {label}", style="primary", callback_data=f"rtg:{key}:1"),
         ])
-    rows.append([_ctx['btn']("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
-    rows.append([_ctx['btn']("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
+    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
+    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+@rain_router.message(
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
+)
+async def cmd_rain_cmds(message: Message) -> None:
+    if message.from_user:
+        await message.answer(_cmds_home_text(message.from_user.full_name), parse_mode="HTML", reply_markup=_build_cmds_kb(0))
 
 @rain_router.callback_query(F.data.startswith("rcmd:"))
 async def cb_rain_cmds(cb: CallbackQuery) -> None:
     if not cb.message or not cb.from_user or not cb.data:
         return
+    sn = _ctx["safe_name"]
     act = cb.data.split(":", 1)[1]
     cid = cb.message.chat.id
     if act == "hide":
@@ -213,21 +235,18 @@ async def cb_rain_cmds(cb: CallbackQuery) -> None:
     elif act == "locks" or act.startswith("locks:"):
         pg = int(act.split(":", 1)[1]) if ":" in act else 0
         txt = (
-            f"<blockquote><b>{_ctx['safe_name'](_ctx['BOT_NAME'])}</b> • {_ctx['safe_name'](cb.from_user.full_name)}</blockquote>\n"
+            f"<blockquote><b>{sn(_bot_name())}</b> • الأوامر</blockquote>\n"
             f"⇜ إعدادات المجموعة\n"
             f"⇜ علامة الـ(<b>نعم</b>) تعني مقفول\n"
             f"⇜ علامة الـ(<b>لا</b>) تعني مفتوح"
         )
         kb = _build_locks_kb(cid, pg)
     elif act == "toggles":
-        txt = f"<blockquote>{_ctx['safe_name'](cb.from_user.full_name)} — التفعيل والتعطيل</blockquote>\nاضغط لتفعيل أو تعطيل أي نظام حماية:"
+        txt = f"<blockquote><b>{sn(_bot_name())}</b> • أوامر التفعيل والتعطيل</blockquote>\n⇜ اختر تفعيل أو تعطيل:"
         kb = _build_toggles_kb(cid)
     else:
-        try:
-            pg = int(act)
-        except ValueError:
-            pg = 1
-        txt = _cmds_page_text(pg, cb.from_user.full_name, cb.from_user.id == _ctx['DEV_ID'])
+        pg = int(act) if act.isdigit() else 1
+        txt = _cmds_page_text(pg, cb.from_user.full_name, cb.from_user.id == _ctx["DEV_ID"])
         kb = _build_cmds_kb(pg)
     try:
         await cb.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
@@ -240,22 +259,22 @@ async def cb_rain_lock_toggle(cb: CallbackQuery, bot: Bot) -> None:
     if not cb.message or not cb.from_user or not cb.data:
         return
     cid = cb.message.chat.id
-    if cb.from_user.id != _ctx['DEV_ID'] and not await _ctx['is_group_admin'](bot, cid, cb.from_user.id):
+    if cb.from_user.id != _ctx["DEV_ID"] and not await _ctx["is_group_admin"](bot, cid, cb.from_user.id):
         await cb.answer("للمشرفين فقط.", show_alert=True)
         return
     parts = cb.data.split(":")
     key = parts[1] if len(parts) >= 2 else ""
     pg = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 0
     if key == "nsfw":
-        cfg = _ctx['get_db']().get_group(cid)
-        _ctx['get_db']().update_group_flag(cid, "anti_nsfw", 0 if cfg.anti_nsfw else 1)
+        cfg = _ctx["get_db"]().get_group(cid)
+        _ctx["get_db"]().update_group_flag(cid, "anti_nsfw", 0 if cfg.anti_nsfw else 1)
     elif key == "night":
-        if cid in _ctx['_NIGHT_MODE_CHATS']:
-            _ctx['_NIGHT_MODE_CHATS'].discard(cid)
+        if cid in _ctx["_NIGHT_MODE_CHATS"]:
+            _ctx["_NIGHT_MODE_CHATS"].discard(cid)
         else:
-            _ctx['_NIGHT_MODE_CHATS'].add(cid)
+            _ctx["_NIGHT_MODE_CHATS"].add(cid)
     else:
-        lk = _ctx['_CHAT_LOCKS'].setdefault(cid, set())
+        lk = _ctx["_CHAT_LOCKS"].setdefault(cid, set())
         if key in lk:
             lk.discard(key)
         else:
@@ -271,7 +290,7 @@ async def cb_rain_flag_toggle(cb: CallbackQuery, bot: Bot) -> None:
     if not cb.message or not cb.from_user or not cb.data:
         return
     cid = cb.message.chat.id
-    if cb.from_user.id != _ctx['DEV_ID'] and not await _ctx['is_group_admin'](bot, cid, cb.from_user.id):
+    if cb.from_user.id != _ctx["DEV_ID"] and not await _ctx["is_group_admin"](bot, cid, cb.from_user.id):
         await cb.answer("للمشرفين فقط.", show_alert=True)
         return
     parts = cb.data.split(":")
@@ -282,58 +301,82 @@ async def cb_rain_flag_toggle(cb: CallbackQuery, bot: Bot) -> None:
     if len(parts) >= 3 and parts[2] in ("0", "1"):
         new_val = int(parts[2])
     else:
-        cfg = _ctx['get_db']().get_group(cid)
+        cfg = _ctx["get_db"]().get_group(cid)
         new_val = 0 if getattr(cfg, key, 0) else 1
-    _ctx['get_db']().update_group_flag(cid, key, new_val)
+    _ctx["get_db"]().update_group_flag(cid, key, new_val)
     await cb.answer("تم التفعيل." if new_val else "تم التعطيل.")
 
-@rain_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
-    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
-)
-@rain_router.message(Command("cmds"), F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}))
-async def cmd_rain_cmds(message: Message) -> None:
-    if not message.from_user:
-        return
-    await message.answer(_cmds_home_text(message.from_user.full_name), parse_mode="HTML", reply_markup=_build_cmds_kb(0))
-
 async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -> bool:
-    """Handles Rain/مسلم-style slashless Arabic group commands. Returns True if handled."""
     user = message.from_user
     if not user:
         return False
+    sn = _ctx["safe_name"]
+    sa = _ctx["safe_answer"]
+    sd = _ctx["_schedule_delete"]
+    db = _ctx["get_db"]()
+    dev_id = _ctx["DEV_ID"]
     cid = message.chat.id
     t = " ".join(raw_text.strip().split())
-    norm = t.repla_ctx['ce']("أ", "ا").repla_ctx['ce']("إ", "ا").repla_ctx['ce']("آ", "ا").repla_ctx['ce']("ة", "ه").repla_ctx['ce']("ى", "ي")
+    norm = t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
 
-    # 1. Command Hub (anyone can view, buttons protect admin actions)
-    if norm in ("الاوامر", "اوامر"):
-        await message.answer(_cmds_home_text(user.full_name), parse_mode="HTML", reply_markup=_build_cmds_kb(0))
+    async def _is_adm() -> bool:
+        return user.id == dev_id or await _ctx["is_group_admin"](bot, cid, user.id)
+
+    # Developer slashless commands
+    if norm in ("حاله الحمايه", "حاله الاباحي", "فحص الحمايه"):
+        if user.id != dev_id:
+            return True
+        if "_nsfw_status_text" in _ctx:
+            await sa(message, _ctx["_nsfw_status_text"]())
         return True
 
-    # 2. User self/reply info cards
+    if norm == "احصائيات":
+        if user.id != dev_id:
+            return True
+        if "_dev_stats_text" in _ctx:
+            await sa(message, _ctx["_dev_stats_text"]())
+        return True
+
+    if norm == "تفريغ الكاش":
+        if user.id != dev_id:
+            return True
+        if "_clear_cache_fn" in _ctx:
+            n = _ctx["_clear_cache_fn"]()
+            await sa(message, f"⇜ تم تفريغ كاش الفحص (<code>{n}</code> صورة).")
+        return True
+
+    # Info & Display commands
     if norm in ("معلوماتي", "الايدي", "ايدي", "كشف"):
         target = message.reply_to_message.from_user if (message.reply_to_message and message.reply_to_message.from_user) else user
         uid = target.id
-        role = await _ctx['_get_sender_role'](bot, cid, uid)
+        role = await _ctx["_get_sender_role"](bot, cid, uid)
         role_lbl = {"creator": "مالك المجموعة", "administrator": "مشرف"}.get(role, "عضو")
-        msgs = _ctx['get_db']().get_member_msg_count(cid, uid)
+        msgs = db.get_member_msg_count(cid, uid)
         uname = f"@{target.username}" if target.username else "لا يوجد"
+        fun_r = _FUN_RANKS.get(cid, {}).get(uid)
+        fun_line = f"\n⇜ رتبة التسلية ⇜ <b>{sn(fun_r[0])}</b>" if fun_r else ""
         txt = (
-            f"<blockquote>{_ctx['safe_name'](target.full_name)}</blockquote>\n"
+            f"<blockquote><b>{sn(target.full_name)}</b></blockquote>\n"
             f"⇜ الآيدي ⇜ <code>{uid}</code>\n"
             f"⇜ اليوزر ⇜ {uname}\n"
             f"⇜ الرتبة ⇜ <b>{role_lbl}</b>\n"
-            f"⇜ الرسائل ⇜ <code>{msgs}</code>"
+            f"⇜ الرسائل ⇜ <code>{msgs}</code>{fun_line}"
         )
-        m = await _ctx['safe_answer'](message, txt)
-        _ctx['_schedule_delete'](m, 35.0)
+        m = await sa(message, txt)
+        sd(m, 35.0)
+        return True
+
+    if norm == "البايو" and message.reply_to_message and message.reply_to_message.from_user:
+        tu = message.reply_to_message.from_user
+        bio_fn = _ctx.get("assistant_inspect_user_bio")
+        bio = await bio_fn(tu.id) if bio_fn else ""
+        await sa(message, f"<blockquote>بايو {sn(tu.full_name)}</blockquote>\n⇜ {sn(bio[:300]) if bio else 'لا يوجد بايو متاح.'}")
         return True
 
     if norm == "التقرير":
-        if user.id != _ctx['DEV_ID'] and not await _ctx['is_group_admin'](bot, cid, user.id):
+        if not await _is_adm():
             return True
-        await _ctx['safe_answer'](message, _ctx['format_daily_report'](cid, datetime.now(timezone.utc).strftime("%Y-%m-%d")))
+        await sa(message, _ctx["format_daily_report"](cid, datetime.now(timezone.utc).strftime("%Y-%m-%d")))
         return True
 
     if norm == "المجموعه":
@@ -341,38 +384,66 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             cnt = await bot.get_chat_member_count(cid)
         except TelegramAPIError:
             cnt = 0
-        lk = _ctx['_CHAT_LOCKS'].get(cid, set())
-        cfg = _ctx['get_db']().get_group(cid)
+        lk = _ctx["_CHAT_LOCKS"].get(cid, set())
+        cfg = db.get_group(cid)
         txt = (
             f"<blockquote>معلومات المجموعة</blockquote>\n"
-            f"⇜ الاسم ⇜ <b>{_ctx['safe_name'](message.chat.title or 'المجموعة')}</b>\n"
+            f"⇜ الاسم ⇜ <b>{sn(message.chat.title or 'المجموعة')}</b>\n"
             f"⇜ الآيدي ⇜ <code>{cid}</code>\n"
             f"⇜ الأعضاء ⇜ <code>{cnt}</code>\n"
             f"⇜ مضاد الإباحي ⇜ <b>{'مفعّل' if cfg.anti_nsfw else 'معطّل'}</b>\n"
             f"⇜ الأقفال النشطة ⇜ <code>{len(lk)}</code>"
         )
-        m = await _ctx['safe_answer'](message, txt)
-        _ctx['_schedule_delete'](m, 35.0)
+        m = await sa(message, txt)
+        sd(m, 35.0)
         return True
 
-    if norm in ("الادمنيه", "المشرفين"):
+    if norm in ("الادمنيه", "المشرفين", "المالكين"):
         try:
             adms = await bot.get_chat_administrators(cid)
             lines = []
             for a in adms:
                 if a.user and not a.user.is_bot:
+                    if norm == "المالكين" and a.status != "creator":
+                        continue
                     tag = "مالك" if a.status == "creator" else "مشرف"
-                    lines.append(f"⇜ {_ctx['safe_name'](a.user.full_name)} — <b>{tag}</b>")
-            txt = "<blockquote>قائمة الأدمنية</blockquote>\n" + ("\n".join(lines[:25]) or "لا يوجد")
+                    lines.append(f"⇜ {sn(a.user.full_name)} — <b>{tag}</b>")
+            txt = f"<blockquote>{norm}</blockquote>\n" + ("\n".join(lines[:30]) or "لا يوجد")
         except TelegramAPIError:
-            txt = f"{_ctx['ce']('warn')} تعذّر جلب قائمة الأدمنية."
-        m = await _ctx['safe_answer'](message, txt)
-        _ctx['_schedule_delete'](m, 35.0)
+            txt = "⇜ تعذّر جلب القائمة."
+        m = await sa(message, txt)
+        sd(m, 35.0)
+        return True
+
+    if norm == "القوانين":
+        rules = _RULES_TEXT.get(cid, "")
+        await sa(message, f"<blockquote>قوانين المجموعة</blockquote>\n{sn(rules) if rules else 'لا توجد قوانين مضافة بعد. اكتب: ضع قوانين + النص'}")
+        return True
+
+    if norm.startswith("ضع قوانين "):
+        if not await _is_adm():
+            return True
+        _RULES_TEXT[cid] = t.split(" ", 2)[2].strip()[:1000]
+        await sa(message, "⇜ تم حفظ قوانين المجموعة بنجاح.")
+        return True
+
+    if norm.startswith("ضع الترحيب "):
+        if not await _is_adm():
+            return True
+        db.update_group_flag(cid, "welcome_text", t.split(" ", 2)[2].strip()[:1000])
+        await sa(message, "⇜ تم حفظ رسالة الترحيب الجديدة.")
+        return True
+
+    if norm == "مسح الترحيب":
+        if not await _is_adm():
+            return True
+        db.update_group_flag(cid, "welcome_text", "")
+        await sa(message, "⇜ تم إرجاع الترحيب الافتراضي.")
         return True
 
     if norm in ("الحمايه", "الاعدادات"):
-        cfg = _ctx['get_db']().get_group(cid)
-        lk = _ctx['_CHAT_LOCKS'].get(cid, set())
+        cfg = db.get_group(cid)
+        lk = _ctx["_CHAT_LOCKS"].get(cid, set())
         txt = (
             f"<blockquote>حالة الحماية</blockquote>\n"
             f"⇜ مضاد الإباحي ⇜ <b>{'مفعّل' if cfg.anti_nsfw else 'معطّل'}</b>\n"
@@ -382,84 +453,112 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             f"⇜ الوضع الليلي ⇜ <b>{'مفعّل' if cid in _ctx['_NIGHT_MODE_CHATS'] else 'معطّل'}</b>\n"
             f"⇜ الأقفال ⇜ <code>{', '.join(sorted(lk)) if lk else 'لا يوجد'}</code>"
         )
-        m = await _ctx['safe_answer'](message, txt)
-        _ctx['_schedule_delete'](m, 35.0)
+        m = await sa(message, txt)
+        sd(m, 35.0)
         return True
-
-    # Helper to check admin only for mutating commands
-    async def _is_adm() -> bool:
-        return user.id == _ctx['DEV_ID'] or await _ctx['is_group_admin'](bot, cid, user.id)
 
     if norm == "الرابط":
         if not await _is_adm():
             return True
         try:
             lnk = await bot.export_chat_invite_link(cid)
-            m = await _ctx['safe_answer'](message, f"⇜ رابط المجموعة :\n{lnk}")
-            _ctx['_schedule_delete'](m, 45.0)
+            m = await sa(message, f"⇜ رابط المجموعة :\n{lnk}")
+            sd(m, 45.0)
         except TelegramAPIError:
-            await _ctx['safe_answer'](message, f"{_ctx['ce']('warn')} تأكد أن البوت يملك صلاحية دعوة المستخدمين.")
+            await sa(message, "⇜ تأكد أن البوت يملك صلاحية دعوة المستخدمين.")
         return True
 
-    # 3. Lock / Unlock commands
+    # Promote / Demote (مشرف / مميز)
+    if norm in ("رفع مميز", "تنزيل مميز") and message.reply_to_message and message.reply_to_message.from_user:
+        if not await _is_adm():
+            return True
+        tu = message.reply_to_message.from_user
+        if norm == "رفع مميز":
+            db.add_whitelist(cid, tu.id)
+            await sa(message, f"⇜ تم رفع <b>{sn(tu.full_name)}</b> إلى <b>مميز</b>.")
+        else:
+            db.remove_whitelist(cid, tu.id)
+            await sa(message, f"⇜ تم تنزيل <b>{sn(tu.full_name)}</b> من <b>مميز</b>.")
+        return True
+
+    if norm in ("رفع مشرف", "تنزيل مشرف") and message.reply_to_message and message.reply_to_message.from_user:
+        if not await _is_adm():
+            return True
+        tu = message.reply_to_message.from_user
+        try:
+            is_up = norm == "رفع مشرف"
+            await bot.promote_chat_member(
+                chat_id=cid, user_id=tu.id,
+                can_manage_chat=is_up, can_delete_messages=is_up,
+                can_restrict_members=is_up, can_invite_users=is_up,
+                can_pin_messages=is_up, can_manage_video_chats=is_up,
+            )
+            await sa(message, f"⇜ تم {'رفع' if is_up else 'تنزيل'} <b>{sn(tu.full_name)}</b> {'كمشرف' if is_up else 'من الإشراف'}.")
+        except TelegramAPIError as err:
+            await sa(message, f"⇜ تعذّر التنفيذ: {sn(err.message[:70])}")
+        return True
+
+    # Lock / Unlock commands
     lock_map = {
         "الصور": "photos", "صوره": "photos",
         "الفيديو": "videos", "فيديو": "videos",
         "المتحركه": "gifs", "متحركه": "gifs",
         "الملصقات": "stickers", "ملصقات": "stickers",
         "الروابط": "links", "روابط": "links",
+        "الملفات": "docs", "ملفات": "docs",
+        "الصوت": "voice", "صوت": "voice",
+        "بصمه فيديو": "videonote",
+        "الجهات": "contacts",
+        "التوجيه": "forward",
+        "المعرفات": "usernames",
+        "التعديل": "edits",
+        "البوتات": "bots",
+        "التكرار": "flood",
     }
     if norm.startswith("قفل ") or norm.startswith("فتح "):
         if not await _is_adm():
             return True
         is_lock = norm.startswith("قفل ")
-        target_word = norm.split(" ", 1)[1].strip()
-        if target_word in ("الاباحي", "اباحي"):
-            _ctx['get_db']().update_group_flag(cid, "anti_nsfw", 1 if is_lock else 0)
-            m = await _ctx['safe_answer'](message, f"⇜ تم {'تفعيل منع' if is_lock else 'إيقاف منع'} المحتوى الإباحي.")
-            _ctx['_schedule_delete'](m, 20.0)
+        tw = norm.split(" ", 1)[1].strip()
+        if tw in ("الاباحي", "اباحي"):
+            db.update_group_flag(cid, "anti_nsfw", 1 if is_lock else 0)
+            m = await sa(message, f"⇜ تم {'قفل' if is_lock else 'فتح'} <b>الإباحي</b>.")
+            sd(m, 20.0)
             return True
-        if target_word in ("الليلي", "ليلي"):
-            if is_lock:
-                _ctx['_NIGHT_MODE_CHATS'].add(cid)
-            else:
-                _ctx['_NIGHT_MODE_CHATS'].discard(cid)
-            m = await _ctx['safe_answer'](message, f"⇜ تم {'تفعيل' if is_lock else 'إيقاف'} الوضع الليلي (النص فقط).")
-            _ctx['_schedule_delete'](m, 20.0)
+        if tw in ("الليلي", "ليلي"):
+            (_ctx["_NIGHT_MODE_CHATS"].add if is_lock else _ctx["_NIGHT_MODE_CHATS"].discard)(cid)
+            m = await sa(message, f"⇜ تم {'تفعيل' if is_lock else 'إيقاف'} <b>الوضع الليلي</b>.")
+            sd(m, 20.0)
             return True
-        if target_word in ("الدردشه", "الكتابه"):
+        if tw in ("الدردشه", "الكتابه"):
             try:
                 await bot.set_chat_permissions(
                     chat_id=cid,
                     permissions=ChatPermissions(can_send_messages=not is_lock, can_send_photos=not is_lock, can_send_videos=not is_lock, can_send_other_messages=not is_lock),
                 )
-                m = await _ctx['safe_answer'](message, f"⇜ تم {'قفل' if is_lock else 'فتح'} الدردشة.")
-                _ctx['_schedule_delete'](m, 20.0)
+                m = await sa(message, f"⇜ تم {'قفل' if is_lock else 'فتح'} <b>الدردشة</b>.")
+                sd(m, 20.0)
             except TelegramAPIError:
-                await _ctx['safe_answer'](message, f"{_ctx['ce']('warn')} تعذّر تعديل صلاحيات الدردشة.")
+                await sa(message, "⇜ تعذّر تعديل صلاحيات الدردشة.")
             return True
-        if target_word == "الكل":
+        if tw == "الكل":
             if is_lock:
-                _ctx['_CHAT_LOCKS'][cid] = {"photos", "videos", "gifs", "stickers", "links"}
-                _ctx['get_db']().update_group_flag(cid, "anti_nsfw", 1)
+                _ctx["_CHAT_LOCKS"][cid] = {"photos", "videos", "gifs", "stickers", "links", "docs", "voice", "forward"}
+                db.update_group_flag(cid, "anti_nsfw", 1)
             else:
-                _ctx['_CHAT_LOCKS'][cid] = set()
-                _ctx['_NIGHT_MODE_CHATS'].discard(cid)
-            m = await _ctx['safe_answer'](message, f"⇜ تم {'قفل جميع الوسائط والروابط' if is_lock else 'فتح جميع الوسائط والروابط'}.")
-            _ctx['_schedule_delete'](m, 20.0)
+                _ctx["_CHAT_LOCKS"][cid] = set()
+                _ctx["_NIGHT_MODE_CHATS"].discard(cid)
+            m = await sa(message, f"⇜ تم {'قفل' if is_lock else 'فتح'} <b>الكل</b>.")
+            sd(m, 20.0)
             return True
-        if target_word in lock_map:
-            lk = _ctx['_CHAT_LOCKS'].setdefault(cid, set())
-            k = lock_map[target_word]
-            if is_lock:
-                lk.add(k)
-            else:
-                lk.discard(k)
-            m = await _ctx['safe_answer'](message, f"⇜ تم {'قفل' if is_lock else 'فتح'} <b>{target_word}</b>.")
-            _ctx['_schedule_delete'](m, 20.0)
+        if tw in lock_map:
+            lk = _ctx["_CHAT_LOCKS"].setdefault(cid, set())
+            (lk.add if is_lock else lk.discard)(lock_map[tw])
+            m = await sa(message, f"⇜ تم {'قفل' if is_lock else 'فتح'} <b>{tw}</b>.")
+            sd(m, 20.0)
             return True
 
-    # 4. Enable / Disable commands
+    # Enable / Disable commands
     flag_map = {
         "الاباحي": "anti_nsfw", "اباحي": "anti_nsfw",
         "الترحيب": "welcome_enabled", "ترحيب": "welcome_enabled",
@@ -473,12 +572,12 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         is_on = norm.startswith("تفعيل ")
         tw = norm.split(" ", 1)[1].strip()
         if tw in flag_map:
-            _ctx['get_db']().update_group_flag(cid, flag_map[tw], 1 if is_on else 0)
-            m = await _ctx['safe_answer'](message, f"⇜ تم {'تفعيل' if is_on else 'تعطيل'} <b>{tw}</b>.")
-            _ctx['_schedule_delete'](m, 20.0)
+            db.update_group_flag(cid, flag_map[tw], 1 if is_on else 0)
+            m = await sa(message, f"⇜ تم {'تفعيل' if is_on else 'تعطيل'} <b>{tw}</b>.")
+            sd(m, 20.0)
             return True
 
-    # 5. Quick moderation: مسح / حظر / الغاء الحظر / طرد / كتم / الغاء الكتم
+    # Bulk delete & single reply delete
     if norm == "مسح" and message.reply_to_message:
         if not await _is_adm():
             return True
@@ -489,44 +588,43 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
                 pass
         return True
 
-    if norm.startswith("مسح "):
-        arg = norm.split(" ", 1)[1].strip()
-        if arg.isdigit():
-            if not await _is_adm():
-                return True
-            n = min(max(1, int(arg)), 50)
-            deleted = 0
-            cur_id = message.message_id
-            for mid in range(cur_id, max(0, cur_id - n - 1), -1):
-                try:
-                    await bot.delete_message(cid, mid)
-                    deleted += 1
-                except TelegramAPIError:
-                    pass
-            m = await _ctx['safe_send'](bot, cid, f"⇜ تم مسح <code>{deleted}</code> رسالة.")
-            _ctx['_schedule_delete'](m, 8.0)
+    if norm.startswith("مسح ") and norm.split(" ", 1)[1].strip().isdigit():
+        if not await _is_adm():
             return True
+        n = min(max(1, int(norm.split(" ", 1)[1].strip())), 50)
+        deleted = 0
+        cur_id = message.message_id
+        for mid in range(cur_id, max(0, cur_id - n - 1), -1):
+            try:
+                await bot.delete_message(cid, mid)
+                deleted += 1
+            except TelegramAPIError:
+                pass
+        m = await _ctx["safe_send"](bot, cid, f"⇜ تم مسح <code>{deleted}</code> رسالة.")
+        sd(m, 8.0)
+        return True
 
+    # Ban / Unban / Kick / Mute / Unmute by reply
     if norm in ("حظر", "الغاء الحظر", "طرد", "كتم", "الغاء الكتم") and message.reply_to_message and message.reply_to_message.from_user:
         if not await _is_adm():
             return True
         tu = message.reply_to_message.from_user
-        if tu.id == _ctx['DEV_ID']:
+        if tu.id == dev_id:
             return True
         try:
             if norm == "حظر":
                 await bot.ban_chat_member(cid, tu.id)
-                m = await _ctx['safe_answer'](message, f"⇜ تم حظر <b>{_ctx['safe_name'](tu.full_name)}</b>.")
+                m = await sa(message, f"⇜ تم حظر <b>{sn(tu.full_name)}</b>.")
             elif norm == "الغاء الحظر":
                 await bot.unban_chat_member(cid, tu.id, only_if_banned=True)
-                m = await _ctx['safe_answer'](message, f"⇜ تم إلغاء حظر <b>{_ctx['safe_name'](tu.full_name)}</b>.")
+                m = await sa(message, f"⇜ تم إلغاء حظر <b>{sn(tu.full_name)}</b>.")
             elif norm == "طرد":
                 await bot.ban_chat_member(cid, tu.id)
                 await bot.unban_chat_member(cid, tu.id)
-                m = await _ctx['safe_answer'](message, f"⇜ تم طرد <b>{_ctx['safe_name'](tu.full_name)}</b>.")
+                m = await sa(message, f"⇜ تم طرد <b>{sn(tu.full_name)}</b>.")
             elif norm == "كتم":
                 await bot.restrict_chat_member(cid, tu.id, permissions=ChatPermissions(can_send_messages=False))
-                m = await _ctx['safe_answer'](message, f"⇜ تم كتم <b>{_ctx['safe_name'](tu.full_name)}</b>.")
+                m = await sa(message, f"⇜ تم كتم <b>{sn(tu.full_name)}</b>.")
             else:
                 await bot.restrict_chat_member(
                     cid, tu.id,
@@ -537,13 +635,45 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
                         can_add_web_page_previews=True, can_invite_users=True,
                     ),
                 )
-                m = await _ctx['safe_answer'](message, f"⇜ تم إلغاء كتم <b>{_ctx['safe_name'](tu.full_name)}</b>.")
-            _ctx['_schedule_delete'](m, 20.0)
+                m = await sa(message, f"⇜ تم إلغاء كتم <b>{sn(tu.full_name)}</b>.")
+            sd(m, 20.0)
         except TelegramAPIError as err:
-            await _ctx['safe_answer'](message, f"{_ctx['ce']('warn')} تعذّر تنفيذ الأمر: {_ctx['safe_name'](err.message[:80])}")
+            await sa(message, f"⇜ تعذّر تنفيذ الأمر: {sn(err.message[:80])}")
         return True
 
-    # 6. Service & Fun commands (زخرف / اذكار / اقتباسات / العمر / نسبة الحب / تحبه)
+    # Fun ranks (رفع / تنزيل + لقب)
+    if (norm.startswith("رفع ") or norm.startswith("تنزيل ")) and message.reply_to_message and message.reply_to_message.from_user:
+        tu = message.reply_to_message.from_user
+        rank_word = norm.split(" ", 1)[1].strip()
+        if rank_word == "من قلبي":
+            rank_word = "بقلبي"
+        if rank_word in _FUN_TITLE_WORDS:
+            gd = _FUN_RANKS.setdefault(cid, {})
+            if norm.startswith("رفع "):
+                gd[tu.id] = (rank_word, tu.full_name)
+                await sa(message, f"⇜ تم رفع <b>{sn(tu.full_name)}</b> — <b>{rank_word}</b>")
+            else:
+                gd.pop(tu.id, None)
+                await sa(message, f"⇜ تم تنزيل <b>{sn(tu.full_name)}</b> من <b>{rank_word}</b>")
+            return True
+
+    if norm == "رتب التسليه":
+        gd = _FUN_RANKS.get(cid, {})
+        if not gd:
+            await sa(message, "⇜ لا توجد رتب تسلية حالياً.")
+        else:
+            lines = [f"⇜ {sn(nm)} — <b>{sn(rk)}</b>" for rk, nm in list(gd.values())[:25]]
+            await sa(message, "<blockquote>رتب التسلية</blockquote>\n" + "\n".join(lines))
+        return True
+
+    if norm == "مسح رتب التسليه":
+        if not await _is_adm():
+            return True
+        _FUN_RANKS.pop(cid, None)
+        await sa(message, "⇜ تم مسح جميع رتب التسلية.")
+        return True
+
+    # Service & Fun commands
     if norm == "اذكار":
         _azkar = [
             "سبحان الله وبحمده، سبحان الله العظيم.",
@@ -553,7 +683,7 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             "الحمد لله حمداً كثيراً طيباً مباركاً فيه.",
             "حسبي الله لا إله إلا هو عليه توكلت وهو رب العرش العظيم.",
         ]
-        await _ctx['safe_answer'](message, f"<blockquote>أذكار</blockquote>\n⇜ {random.choi_ctx['ce'](_azkar)}")
+        await sa(message, f"<blockquote>أذكار</blockquote>\n⇜ {random.choice(_azkar)}")
         return True
 
     if norm in ("اقتباسات", "اقتباس", "شعر"):
@@ -564,7 +694,7 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             "العقول الراقية تناقش الأفكار لا الأشخاص.",
             "ما ذهب لم يكن لك، وما لك سيصل إليك.",
         ]
-        await _ctx['safe_answer'](message, f"<blockquote>اقتباس</blockquote>\n⇜ {random.choi_ctx['ce'](_quotes)}")
+        await sa(message, f"<blockquote>اقتباس</blockquote>\n⇜ {random.choice(_quotes)}")
         return True
 
     if norm.startswith("زخرف "):
@@ -577,7 +707,7 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
                 f"╰─▸ {_name} ◂─╯",
                 f"✦ {_name} ✦",
             ]
-            await _ctx['safe_answer'](message, "<blockquote>زخرفة الاسم</blockquote>\n" + "\n".join(f"• <code>{_ctx['safe_name'](s)}</code>" for s in _styles))
+            await sa(message, "<blockquote>زخرفة الاسم</blockquote>\n" + "\n".join(f"• <code>{sn(s)}</code>" for s in _styles))
             return True
 
     if norm.startswith("العمر "):
@@ -586,15 +716,12 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             _yr = int(_yr_s)
             _cur_yr = datetime.now(timezone.utc).year
             if 1920 <= _yr <= _cur_yr:
-                await _ctx['safe_answer'](message, f"⇜ عمرك تقريباً: <b>{_cur_yr - _yr} سنة</b>")
+                await sa(message, f"⇜ عمرك تقريباً: <b>{_cur_yr - _yr} سنة</b>")
                 return True
 
     if norm in ("نسبه الحب", "تحبه") and message.reply_to_message and message.reply_to_message.from_user:
         _tu = message.reply_to_message.from_user
-        _pct = random.randint(10, 100)
-        await _ctx['safe_answer'](message, f"⇜ نسبة التوافق مع <b>{_ctx['safe_name'](_tu.full_name)}</b>: <b>{_pct}%</b>")
+        await sa(message, f"⇜ نسبة التوافق مع <b>{sn(_tu.full_name)}</b>: <b>{random.randint(10, 100)}%</b>")
         return True
 
     return False
-
-

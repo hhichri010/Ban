@@ -2771,7 +2771,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v134)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v135)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3739,6 +3739,10 @@ async def main() -> None:
     logger.info("Starting %s v111 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
+        try:
+            await bot.delete_my_commands()
+        except TelegramAPIError:
+            pass
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         watcher.cancel()
@@ -3951,6 +3955,25 @@ configure_rain_hub(
     _get_sender_role=_get_sender_role,
     _schedule_delete=_schedule_delete,
     format_daily_report=format_daily_report,
+    assistant_inspect_user_bio=assistant_inspect_user_bio,
+    _nsfw_status_text=lambda: (
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v135)</b>\n\n"
+        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render ffmpeg: <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
+        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
+        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | parallel=<code>{'ON' if NSFW_PARALLEL_SE else 'OFF'}</code>\n"
+        f"{ce('doc')} OpenAI: <code>{safe_name(_NSFW_LAST_STATUS[:140])}</code>\n"
+        f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
+    ),
+    _dev_stats_text=lambda: (
+        f"<blockquote>إحصائيات المطوّر (v135)</blockquote>\n"
+        f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
+        f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
+        f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
+        f"⇜ Sightengine ⇜ <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'معطّل'}</b>\n"
+        f"⇜ Render ffmpeg ⇜ <b>{'مفعّل' if NSFW_API_URL else 'معطّل'}</b>"
+    ),
+    _clear_cache_fn=lambda: (_ for _ in ()).throw(StopIteration()) if False else (lambda n: (_NSFW_MEDIA_CACHE.clear(), _CHAT_OWNER_CACHE.clear(), n)[2])(len(_NSFW_MEDIA_CACHE)),
 )
 @router.message(Command("clearcache"))
 async def cmd_clear_nsfw_cache(message: Message) -> None:
@@ -3972,7 +3995,7 @@ async def cmd_dev_global_stats(message: Message) -> None:
     except Exception:
         g_cnt = -1
     txt = (
-        f"<blockquote>إحصائيات المطوّر (v134)</blockquote>\n"
+        f"<blockquote>إحصائيات المطوّر (v135)</blockquote>\n"
         f"⇜ المجموعات المسجّلة ⇜ <code>{g_cnt if g_cnt >= 0 else 'N/A'}</code>\n"
         f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
         f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
