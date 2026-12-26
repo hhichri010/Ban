@@ -32,7 +32,7 @@ try:
 except ImportError:  # /say will tell the user to install it
     edge_tts = None
 
-BOT_NAME = "BanShield"
+BOT_NAME = "DOX"
 WELCOME_FILE = "RAYHAN_welcome.mp3"   # put next to this script; played on the mic after joining a squad
 WELCOME_DELAY = 3.0                 # seconds after joining before the welcome sound plays
 WELCOME_REPEAT_GAP = 60
@@ -58,11 +58,11 @@ UDP_SILENCE = b"\x48"
 
 
 def _log(msg: str):
-    print(f"[RAYHAN MUSIC] {msg}")
+    print(f"[DOX MUSIC] {msg}")
 
 
 def _err(msg: str):
-    print(f"❌ [RAYHAN MUSIC] {msg}")
+    print(f"❌ [DOX MUSIC] {msg}")
 
 
 def _voice_device_id(region: str = "BD") -> str:
@@ -1305,7 +1305,7 @@ class MusicPlayer:
         self.mode, self._reply = "loop", None
         self._save_state()
         self._start_engine()
-        await reply(_m(f"[FF0000]{BOT_NAME} [FFFFFF]Playing RAYHAN audio nonstop. [00FFFF]/stop 2"))
+        await reply(_m(f"[FF0000]{BOT_NAME} [FFFFFF]Playing DOX audio nonstop. [00FFFF]/stop 2"))
 
     # -- youtube ------------------------------------------------------
     async def _remote_search(self, query: str, cfg: Dict) -> List[Dict]:
@@ -1532,7 +1532,7 @@ class MusicPlayer:
         if self.paused:
             return "Paused"
         if self.mode == "loop":
-            return "RAYHAN audio (loop)"
+            return "DOX audio (loop)"
         return f"Playing: {_clean_track_title((self.current or {}).get('title') or 'next song', 22)}"
 
 

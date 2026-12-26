@@ -2527,7 +2527,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     dev_box = _neon_box(
                         "DEVELOPERS",
                         [
-                            "┣ ⬩➤ [FFFFFF]BanShield FF Bot",
+                            "┣ ⬩➤ [FFFFFF]DOX | BanShield FF Bot",
                             "┣ ⬩➤ [FFFFFF]للتواصل مع المطورين:",
                             "┣ ⬩➤ [00FFFF]Telegram: @h7_08",
                             "┣ ⬩➤ [00FFFF]Telegram: @Wael_dokx",
