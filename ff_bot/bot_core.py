@@ -124,15 +124,44 @@ def _ff_api_urls(path: str) -> list:
         bases.append("https://client.ind.freefiremobile.com")
     elif reg in ("US", "NA", "BR", "SAC"):
         bases.append("https://client.us.freefiremobile.com")
-    else:
-        for b in (
-            "https://clientbp.common.ggbluefox.com",
-            "https://clientbp.ggblueshark.com",
-            "https://clientbp.ppmainecoonghj.com",
-        ):
-            if b not in bases:
-                bases.append(b)
+    for b in (
+        "https://clientbp.ppmainecoonghj.com",
+        "https://clientbp.common.ggbluefox.com",
+    ):
+        if b not in bases:
+            bases.append(b)
     return [b + path for b in bases]
+
+
+def _ff_ob56_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+        "Connection": "Keep-Alive",
+        "Accept-Encoding": "gzip",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Expect": "100-continue",
+        "X-Unity-Version": "2018.4.12f1",
+        "X-GA": "v1 1",
+        "X-GA-SV": str(int(time.time())),
+        "ReleaseVersion": str(LIVE_RELEASE_VERSION or "OB56"),
+    }
+
+
+def _ff_aes_candidates(raw_bytes: bytes) -> list:
+    """Return OB56-encrypted payload first, then legacy OB55 fallback."""
+    out = []
+    # OB56 key/iv (from core.py)
+    for kb, ib in (
+        (b"4>!?DMF*4U+:T$.4", b"tru1*eN!tIC.b}j~"),
+        (bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56]),
+         bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])),
+    ):
+        try:
+            out.append(AES.new(kb, AES.MODE_CBC, ib).encrypt(pad(raw_bytes, AES.block_size)))
+        except Exception:
+            pass
+    return out
 
 
 def _yt_search_sync(query: str, limit: int = 5) -> list:
@@ -1348,33 +1377,26 @@ async def freeze_emote_spam(uid, key, iv, region, chat_type, chat_id, sender_uid
 async def send_friend_request(target_uid, token, region):
     try:
         encrypted_id = Encrypt_ID(target_uid)
-        payload = f"08a7c4839f1e10{encrypted_id}1801"
-        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
-        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
-        cipher = AES.new(kb, AES.MODE_CBC, ib)
-        ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size))
-        rel = LIVE_RELEASE_VERSION or "OB56"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "X-Unity-Version": "2018.4.11f1",
-            "X-GA": "v1 1",
-            "ReleaseVersion": rel,
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
-        }
+        raw_bytes = bytes.fromhex(f"08a7c4839f1e10{encrypted_id}1801")
+        headers = _ff_ob56_headers(token)
         errs = []
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for url in _ff_api_urls("/RequestAddingFriend"):
                 host = url.split("/")[2]
-                try:
-                    async with session.post(url, headers=headers, data=ep, ssl=False) as r:
-                        if r.status in (200, 201):
-                            return True, "✅ تم إرسال طلب الصداقة"
-                        errs.append(f"{host}:{r.status}")
-                except Exception as exc:
-                    errs.append(f"{host}:ERR")
-        return False, "❌ تعذر الإرسال (" + " | ".join(errs[:4]) + ")"
+                for ep in _ff_aes_candidates(raw_bytes):
+                    try:
+                        async with session.post(url, headers=headers, data=ep, ssl=False) as r:
+                            if r.status in (200, 201):
+                                return True, "✅ تم إرسال طلب الصداقة بنجاح"
+                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
+                            if "BR_FRIEND_ALREADY" in body_txt:
+                                return True, "✅ اللاعب صديق أصلاً أو الطلب مُرسل مسبقاً"
+                            errs.append(f"{host}:{r.status} {body_txt}".strip())
+                    except Exception:
+                        errs.append(f"{host}:ERR")
+                        break
+        return False, "❌ تعذر الإرسال (" + " | ".join(errs[:3]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1386,32 +1408,24 @@ async def remove_friend(target_uid, token, region):
         author = bot_uid if str(bot_uid).isdigit() else admin_uid
         msg.AuthorUid = int(author)
         msg.TargetUid = int(target_uid)
-        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
-        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
-        cipher = AES.new(kb, AES.MODE_CBC, ib)
-        eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
-        rel = LIVE_RELEASE_VERSION or "OB56"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
-            "Content-Type": "application/x-www-form-urlencoded",
-            "X-Unity-Version": "2018.4.11f1",
-            "X-GA": "v1 1",
-            "ReleaseVersion": rel,
-        }
+        raw_bytes = msg.SerializeToString()
+        headers = _ff_ob56_headers(token)
         errs = []
         timeout = aiohttp.ClientTimeout(total=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for url in _ff_api_urls("/RemoveFriend"):
                 host = url.split("/")[2]
-                try:
-                    async with session.post(url, data=eb, headers=headers, ssl=False) as r:
-                        if r.status in (200, 201):
-                            return True, "✅ تم حذف الصديق"
-                        errs.append(f"{host}:{r.status}")
-                except Exception as exc:
-                    errs.append(f"{host}:ERR")
-        return False, "❌ تعذر الحذف (" + " | ".join(errs[:4]) + ")"
+                for eb in _ff_aes_candidates(raw_bytes):
+                    try:
+                        async with session.post(url, data=eb, headers=headers, ssl=False) as r:
+                            if r.status in (200, 201):
+                                return True, "✅ تم حذف الصديق بنجاح"
+                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
+                            errs.append(f"{host}:{r.status} {body_txt}".strip())
+                    except Exception:
+                        errs.append(f"{host}:ERR")
+                        break
+        return False, "❌ تعذر الحذف (" + " | ".join(errs[:3]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1435,62 +1449,59 @@ async def check_banned(player_id):
 
 
 async def get_player_info(player_id):
-    # 1) Prefer Garena authenticated GetPlayerPersonalShow when bot token is active
+    # 1) Garena authenticated GetPlayerPersonalShow with OB56 AES + headers
     if ToKen:
         try:
             enc_uid = Encrypt_ID(player_id)
             raw = bytes.fromhex(f"08{enc_uid}1007")
-            kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
-            ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
-            eb = AES.new(kb, AES.MODE_CBC, ib).encrypt(pad(raw, AES.block_size))
-            rel = LIVE_RELEASE_VERSION or "OB56"
-            headers = {
-                "Authorization": f"Bearer {ToKen}",
-                "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
-                "Content-Type": "application/x-www-form-urlencoded",
-                "X-Unity-Version": "2018.4.11f1",
-                "X-GA": "v1 1",
-                "ReleaseVersion": rel,
-            }
+            headers = _ff_ob56_headers(ToKen)
+            errs = []
             timeout = aiohttp.ClientTimeout(total=10)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 for url in _ff_api_urls("/GetPlayerPersonalShow"):
-                    try:
-                        async with session.post(url, headers=headers, data=eb, ssl=False) as r:
-                            if r.status in (200, 201):
-                                body = await r.read()
-                                pkt_hex = body.hex()
-                                parsed_s = get_available_room(pkt_hex)
-                                if parsed_s:
-                                    pj = json.loads(parsed_s)
-                                    b1 = (pj.get("1") or {}).get("data") or {}
-                                    c6 = (pj.get("6") or {}).get("data") or {}
-                                    s9 = (pj.get("9") or {}).get("data") or {}
-                                    def _v(d, k, default=""):
-                                        return (d.get(k) or {}).get("data", default)
-                                    return True, {
-                                        "basicInfo": {
-                                            "accountId": _v(b1, "1", str(player_id)),
-                                            "nickname": _v(b1, "3", "Unknown"),
-                                            "region": _v(b1, "5", region or "ME"),
-                                            "level": _v(b1, "6", 0),
-                                            "liked": _v(b1, "21", 0),
-                                        },
-                                        "clanBasicInfo": {
-                                            "clanName": _v(c6, "2", ""),
-                                            "clanId": _v(c6, "1", ""),
-                                            "memberNum": _v(c6, "6", 0),
-                                            "capacity": _v(c6, "5", 0),
-                                        } if c6 else {},
-                                        "socialInfo": {
-                                            "signature": _v(s9, "9", ""),
-                                        },
-                                        "creditScoreInfo": {},
-                                        "petInfo": {},
-                                    }
-                    except Exception as _ge:
-                        print(f"[GPS] {url} err: {_ge}")
-                        continue
+                    host = url.split("/")[2]
+                    for eb in _ff_aes_candidates(raw):
+                        try:
+                            async with session.post(url, headers=headers, data=eb, ssl=False) as r:
+                                if r.status in (200, 201):
+                                    body = await r.read()
+                                    pkt_hex = body.hex()
+                                    parsed_s = get_available_room(pkt_hex)
+                                    if parsed_s:
+                                        pj = json.loads(parsed_s)
+                                        b1 = (pj.get("1") or {}).get("data") or {}
+                                        c6 = (pj.get("6") or {}).get("data") or {}
+                                        s9 = (pj.get("9") or {}).get("data") or {}
+                                        def _v(d, k, default=""):
+                                            return (d.get(k) or {}).get("data", default)
+                                        return True, {
+                                            "basicInfo": {
+                                                "accountId": _v(b1, "1", str(player_id)),
+                                                "nickname": _v(b1, "3", "Unknown"),
+                                                "region": _v(b1, "5", region or "ME"),
+                                                "level": _v(b1, "6", 0),
+                                                "liked": _v(b1, "21", 0),
+                                            },
+                                            "clanBasicInfo": {
+                                                "clanName": _v(c6, "2", ""),
+                                                "clanId": _v(c6, "1", ""),
+                                                "memberNum": _v(c6, "6", 0),
+                                                "capacity": _v(c6, "5", 0),
+                                            } if c6 else {},
+                                            "socialInfo": {
+                                                "signature": _v(s9, "9", ""),
+                                            },
+                                            "creditScoreInfo": {},
+                                            "petInfo": {},
+                                        }
+                                else:
+                                    body_txt = (await r.text(errors="ignore"))[:40].replace("\n", " ").strip()
+                                    errs.append(f"{host}:{r.status} {body_txt}".strip())
+                        except Exception:
+                            errs.append(f"{host}:ERR")
+                            break
+            if errs:
+                print("[GPS_ERRS]", " | ".join(errs))
         except Exception as exc:
             print(f"[GetPlayerPersonalShow] fallback: {exc}")
 
@@ -1502,7 +1513,7 @@ async def get_player_info(player_id):
             async with session.get(url, ssl=False) as r:
                 if r.status == 200:
                     return True, await r.json()
-                return False, f"فشل: {r.status} (شغّل بوت فري فاير أولاً لجلب المعلومات مباشرة من Garena)"
+                return False, f"فشل: {r.status}"
     except Exception as e:
         return False, f"خطأ: {str(e)}"
 
