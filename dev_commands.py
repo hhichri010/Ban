@@ -1,4 +1,4 @@
-"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v139).
+"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v144).
 
 All commands are slashless Arabic, decorated with verified Telegram custom emojis
 via ce()/ce_id() injected from spam_title_bot.py, and persisted to dev_state.json.
@@ -805,7 +805,7 @@ async def handle_dev_command(message: Message, bot: Bot, raw_text: str) -> bool:
         m = await sa(message, f"{_ce('loading_blue')} جاري الفحص...")
         ms = int((time.perf_counter() - t0) * 1000)
         res = (
-            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v139)</b></blockquote>\n"
+            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v144)</b></blockquote>\n"
             f"{_ce('pulse')} السرعة ⇜ <code>{ms} ms</code>\n"
             f"{_ce('clock_24')} التشغيل ⇜ <code>{_dev_uptime_str()}</code>\n"
             f"{_ce('group_pill')} المجموعات ⇜ <code>{len(STATE['tracked_groups'])}</code>"

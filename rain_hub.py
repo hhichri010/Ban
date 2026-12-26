@@ -1,7 +1,8 @@
-"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v139) for BanShield AI."""
+"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v144) for BanShield AI."""
 from __future__ import annotations
 
 import random
+from urllib.parse import quote_plus
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -29,6 +30,23 @@ _PROMOTE_DISABLED_CHATS: set[int] = set()
 _KICK_DISABLED_CHATS: set[int] = set()
 _MARRIAGES: dict[int, dict[int, tuple[int, str]]] = {}   # chat_id -> {user_id: (partner_id, partner_name)}
 _VOTE_MUTES: dict[tuple[int, int], set[int]] = {}        # (chat_id, target_id) -> set(voter_ids)
+_GROUP_RANKS: dict[int, dict[str, dict[int, str]]] = {}  # chat_id -> role_key -> {user_id: full_name}
+_GROUP_BANS: dict[int, set[int]] = {}
+_GROUP_MUTES: dict[int, set[int]] = {}
+_GROUP_BLOCKED_WORDS: dict[int, set[str]] = {}
+_GROUP_BLOCKED_STICKERS: dict[int, set[str]] = {}
+_GROUP_ADDED_CMDS: dict[int, dict[str, str]] = {}
+_CUSTOM_ID_TEXT: dict[int, str] = {}
+_REQUIRED_CHANNELS: dict[int, list[str]] = {}
+_GENERIC_FLAGS: dict[int, dict[str, bool]] = {}
+_DOWNLOAD_DISABLED_CHATS: set[int] = set()
+_ROLE_KEY_MAP = {
+    "مالك اساسي": "super_owner",
+    "مالك": "owner",
+    "منشئ": "creator_rank",
+    "مدير": "manager",
+    "ادمن": "admin_rank",
+}
 
 
 def configure_rain_hub(**kwargs: Any) -> None:
@@ -132,63 +150,164 @@ def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
     if page == 1:
         return (
             hdr
-            + f"{_ce('admin')} <b>قائمة أوامر الأدمنية</b>\n{_DIV}\n"
-            + f"{_ce('crown_new')} <b>أوامر الرفع والتنزيل :</b>\n"
+            + f"{_ce('admin')} <b>أهلاً بك عزيزي</b>\n"
+            + f"{_ce('arrows_purple')} <b>قائمة اوامر الادمنيه</b>\n{_DIV}\n"
+            + f"{_ce('crown_new')} <b>اوامر الرفع والتنزيل :</b>\n"
+            + "• رفع - تنزيل مالك اساسي\n"
+            + "• رفع - تنزيل مالك\n"
             + "• رفع - تنزيل مشرف\n"
+            + "• رفع - تنزيل منشئ\n"
+            + "• رفع - تنزيل مدير\n"
+            + "• رفع - تنزيل ادمن\n"
             + "• رفع - تنزيل مميز\n"
+            + "• تنزيل الكل - لازاله جميع الرتب اعلاه\n"
             + f"{_DIV}\n"
-            + f"{_ce('trash_bin')} <b>أوامر المسح :</b>\n"
-            + "• مسح المميزين / مسح الترحيب / مسح الرابط\n"
-            + "• مسح الردود / مسح رتب التسليه\n"
-            + "• مسح + عدد / مسح (بالرد)\n"
+            + f"{_ce('trash_bin')} <b>اوامر المسح :</b>\n"
+            + "• مسح الكل\n"
+            + "• مسح المنشئين\n"
+            + "• مسح المدراء\n"
+            + "• مسح المالكين\n"
+            + "• مسح الادمنيه\n"
+            + "• مسح المميزين\n"
+            + "• مسح المحظورين\n"
+            + "• مسح المكتومين\n"
+            + "• مسح قائمه المنع\n"
+            + "• مسح الردود\n"
+            + "• مسح الاوامر المضافه\n"
+            + "• مسح + عدد\n"
+            + "• مسح بالرد\n"
+            + "• مسح الايدي\n"
+            + "• مسح الترحيب\n"
+            + "• مسح الرابط\n"
             + f"{_DIV}\n"
-            + f"{_ce('ban_red')} <b>أوامر الطرد والحظر :</b>\n"
-            + "• تقييد + الوقت (بالساعات)\n"
-            + "• حظر / الغاء الحظر / طرد\n"
-            + "• كتم / الغاء الكتم / فك التقييد / رفع القيود\n"
-            + "• طرد البوتات / كشف البوتات"
+            + f"{_ce('ban_red')} <b>اوامر الطرد والحظر :</b>\n"
+            + "• تقييد + الوقت\n"
+            + "• حظر\n"
+            + "• طرد\n"
+            + "• كتم\n"
+            + "• تقييد\n"
+            + "• الغاء الحظر\n"
+            + "• الغاء الكتم\n"
+            + "• فك التقييد\n"
+            + "• رفع القيود\n"
+            + "• منع بالرد\n"
+            + "• الغاء منع بالرد\n"
+            + "• طرد البوتات\n"
+            + "• طرد المحذوفين\n"
+            + "• كشف البوتات"
         )
     if page == 2:
         return (
             hdr
-            + f"{_ce('gears_blue')} <b>قائمة أوامر الإعدادات</b>\n{_DIV}\n"
-            + f"{_ce('info')} <b>أوامر رؤية الإعدادات :</b>\n"
-            + "• الرابط / المالكين / المالكين الاساسين\n"
-            + "• الادمنية / المميزين / القوانين\n"
-            + "• معلوماتي / الحماية / الاعدادات / المجموعة / التقرير\n"
+            + f"{_ce('gears_blue')} <b>اهلا بك في قائمة اوامر الاعدادات :</b>\n{_DIV}\n"
+            + f"{_ce('info')} <b>اوامر رؤية الاعدادات :</b>\n"
+            + "• الرابط\n"
+            + "• المالكين\n"
+            + "• المالكين الاساسين\n"
+            + "• المنشئين\n"
+            + "• الادمنيه\n"
+            + "• المدراء\n"
+            + "• المميزين\n"
+            + "• المحظورين\n"
+            + "• القوانين\n"
+            + "• المكتومين\n"
+            + "• معلوماتي\n"
+            + "• الحمايه\n"
+            + "• الاعدادت\n"
+            + "• المجموعه\n"
             + f"{_DIV}\n"
-            + f"{_ce('gear_silver')} <b>أوامر وضع الإعدادات :</b>\n"
-            + "• مسح الرابط / انشاء رابط / ضع رابط\n"
-            + "• ضع الترحيب / ضع قوانين\n"
+            + f"{_ce('gear_silver')} <b>اوامر وضع الاعدادات :</b>\n"
+            + "• اضف رابط = بخاص البوت\n"
+            + "• مسح الرابط\n"
+            + "• انشاء رابط\n"
+            + "• ضع الترحيب\n"
+            + "• ضع قوانين\n"
+            + "• ضع رابط\n"
+            + "• اضف امر\n"
+            + "• تعيين الايدي\n"
+            + "• اضف قناه (باليوزر ، بالايدي)\n"
+            + "• حذف قناه (باليوزر ، بالايدي)\n"
             + f"{_DIV}\n"
-            + f"{_ce('download_blue')} <b>أوامر التحميل والميوزك :</b>\n"
-            + "• اوامر ميوزك — لوحة SURAAKI AUDIO\n"
-            + "• مساعدة ميوزك — التحميل والشازام"
+            + f"{_ce('download_blue')} <b>اوامر التحميل :</b>\n"
+            + "• تفعيل - تعطيل التحميل\n"
+            + "- لليوتيوب\n"
+            + "• بحث + اسم الاغنيه\n"
+            + "- للتيك توك\n"
+            + "• تيك + الرابط\n"
+            + "- للساوند\n"
+            + "• ساوند + الرابط"
         )
     if page == 3:
         return (
             hdr
-            + f"{_ce('lock_shield')} <b>أوامر القفل والفتح - التفعيل والتعطيل</b>\n{_DIV}\n"
-            + f"{_ce('stop_oct')} <b>قفل - فتح :</b>\n"
-            + "• الروابط / الكلايش / الكيبورد / الاغاني\n"
-            + "• المتحركه / الملفات / الدردشه / الفيديو / الصور\n"
-            + "• المعرفات / التاك / البوتات / الاباحي\n"
-            + "• التوجيه / الصوت / الملصقات / الجهات\n"
-            + "• الدخول / الاضافه / بصمه فيديو / التثبيت\n"
-            + "• الاشعارات / الماركدون / التعديل / الالعاب / التكرار / الليلي\n"
+            + f"{_ce('lock_shield')} <b>اهلا بك في قائمة القفل والفتح - التفعيل والتعطيل :</b>\n{_DIV}\n"
+            + f"{_ce('stop_oct')} <b>اوامر القفل والفتح :</b>\n"
+            + "• قفل - فتح جمثون\n"
+            + "• قفل - فتح السب\n"
+            + "• قفل - فتح الايرانيه\n"
+            + "• قفل - فتح الكتابه\n"
+            + "• قفل - فتح الاباحي\n"
+            + "• قفل - فتح تعديل الميديا\n"
+            + "• قفل - فتح التعديل\n"
+            + "• قفل - فتح الفيديو\n"
+            + "• قفل - فتح الصور\n"
+            + "• قفل - فتح الملصقات\n"
+            + "• قفل - فتح المتحركه\n"
+            + "• قفل - فتح الدردشه\n"
+            + "• قفل - فتح الروابط\n"
+            + "• قفل - فتح التاك\n"
+            + "• قفل - فتح البوتات\n"
+            + "• قفل - فتح المعرفات\n"
+            + "• قفل البوتات بالطرد\n"
+            + "• قفل - فتح الكلايش\n"
+            + "• قفل - فتح التكرار\n"
+            + "• قفل - فتح التوجيه\n"
+            + "• قفل - فتح الانلاين\n"
+            + "• قفل - فتح الجهات\n"
+            + "• قفل - فتح الكل\n"
+            + "• قفل - فتح الدخول\n"
+            + "• قفل - فتح الصوت\n"
+            + "• قفل - فتح التوجيه بالتقييد\n"
+            + "• قفل - فتح الروابط بالتقييد\n"
+            + "• قفل - فتح المتحركه بالتقييد\n"
+            + "• قفل - فتح الصور بالتقييد\n"
+            + "• قفل - فتح الفيديو بالتقييد\n"
             + f"{_DIV}\n"
-            + f"{_ce('bolt_blue')} <b>تفعيل - تعطيل :</b>\n"
-            + "• الرابط / الترحيب / الايدي / الردود / الردود العامه\n"
-            + "• الرفع / الطرد / الالعاب / اطردني\n"
-            + "• الاباحي / التشديد / قفل الجدد / الروابط المختصره\n"
-            + "• زوجني / اكتموه / التسليه"
+            + f"{_ce('bolt_blue')} <b>اوامر التفعيل والتعطيل :</b>\n"
+            + "• تفعيل - تعطيل ضافني\n"
+            + "• تفعيل - تعطيل الاذكار\n"
+            + "• تفعيل - تعطيل الثنائي\n"
+            + "• تفعيل - تعطيل افتاري\n"
+            + "• تفعيل - تعطيل التسليه\n"
+            + "• تفعيل - تعطيل الكت\n"
+            + "• تفعيل - تعطيل الترحيب\n"
+            + "• تفعيل - تعطيل الردود\n"
+            + "• تفعيل - تعطيل الانذار\n"
+            + "• تفعيل - تعطيل التحذير\n"
+            + "• تفعيل - تعطيل الايدي\n"
+            + "• تفعيل - تعطيل الرابط\n"
+            + "• تفعيل - تعطيل اطردني\n"
+            + "• تفعيل - تعطيل الحظر\n"
+            + "• تفعيل - تعطيل الرفع\n"
+            + "• تفعيل - تعطيل التنزيل\n"
+            + "• تفعيل - تعطيل التحويل\n"
+            + "• تفعيل - تعطيل الحمايه\n"
+            + "• تفعيل - تعطيل المنشن\n"
+            + "• تفعيل - تعطيل وضع الاقتباسات\n"
+            + "• تفعيل - تعطيل الخدميه\n"
+            + "• تفعيل - تعطيل اليوتيوب\n"
+            + "• تفعيل - تعطيل الايدي بالصوره\n"
+            + "• تفعيل - تعطيل التحقق\n"
+            + "• تفعيل - تعطيل ردود السورس"
         )
     if page == 4:
         if not is_dev:
             return (
                 hdr
-                + f"{_ce('no_entry')} اوامر ما تستفيد منها تخص <b>المطور</b> فقط\n"
-                + f"{_ce('arrows_purple')} لا تصير فضولي وقفّلها"
+                + f"⇜ اوامر ما تستفيد منها تخص المطور فقط\n"
+                + f"⇜ لا تصير فضولي وقفّلها\n"
+                + f"{_DIV}\n"
+                + f"{_ce('crown_gold')} <i>{sn(_bot_name())}</i>"
             )
         return (
             hdr
@@ -204,36 +323,98 @@ def _cmds_page_text(page: int, user_name: str, is_dev: bool) -> str:
     if page == 5:
         return (
             hdr
-            + f"{_ce('fireworks')} <b>أوامر التسلية</b>\n{_DIV}\n"
-            + f"{_ce('star_gold')} <b>أوامر تسلية تظهر بالأيدي :</b>\n"
-            + "• رفع - تنزيل : هطف / بثر / حمار / كلب / كلبه\n"
-            + "• رفع - تنزيل : عتوي / عتويه / لحجي / لحجيه\n"
-            + "• رفع - تنزيل : خروف / خفيف / خفيفه\n"
-            + "• رفع بقلبي / تنزيل من قلبي\n"
+            + f"{_ce('fireworks')} <b>• اهلا بك عزيزي</b>\n"
+            + f"- اوامر التسليه :\n{_DIV}\n"
+            + f"{_ce('star_gold')} <b>- اوامر تسلية تظهر بالايدي :</b>\n"
+            + "• رفع - تنزيل : هطف : الهطوف\n"
+            + "• رفع - تنزيل : بثر : البثرين\n"
+            + "• رفع - تنزيل : حمار : الحمير\n"
+            + "• رفع - تنزيل : كلب : الكلاب\n"
+            + "• رفع - تنزيل : كلبه : الكلبات\n"
+            + "• رفع - تنزيل : عتوي : العتوين\n"
+            + "• رفع - تنزيل : عتويه : العتويات\n"
+            + "• رفع - تنزيل : لحجي : اللحوج\n"
+            + "• رفع - تنزيل : لحجيه : اللحجيات\n"
+            + "• رفع - تنزيل : خروف : الخرفان\n"
+            + "• رفع - تنزيل : خفيفه : الخفيفات\n"
+            + "• رفع - تنزيل : خفيف : الخفيفين\n"
+            + "• رفع بقلبي : تنزيل من قلبي\n"
             + f"{_DIV}\n"
-            + f"{_ce('badge_gold')} <b>للمجموعة والعام :</b>\n"
-            + "• رفع + اسم اختياري / رتب التسليه / مسح رتب التسليه\n"
-            + "• رفع عام + اسم اختياري / رتب التسليه عام\n"
-            + "• تفعيل - تعطيل : التسليه\n"
+            + f"{_ce('badge_gold')} <b>للقروب:</b>\n"
+            + "رفع + اسم اختياري\n"
+            + "• مسح رتب التسليه\n"
+            + "• رتب التسليه\n"
+            + "• تعطيل التسليه\n"
             + f"{_DIV}\n"
-            + f"{_ce('heart')} <b>الزواج والتصويت :</b>\n"
-            + "• زواج / طلاق / زوجي / زوجتي / تتزوجني\n"
-            + "• اكتموه (تصويت)\n"
-            + "• تفعيل - تعطيل : اكتموه / زوجني"
+            + f"{_ce('crown_new')} <b>للعام:</b>\n"
+            + "• رفع عام + اسم اختياري\n"
+            + "• رتب التسليه عام\n"
+            + "• مسح رتب التسليه\n"
+            + f"{_DIV}\n"
+            + f"{_ce('heart')} • طلاق - زواج\n"
+            + "• زوجي - زوجتي\n"
+            + "• تتزوجني\n"
+            + f"{_DIV}\n"
+            + f"{_ce('stop_hand')} • اكتموه (تصويت)\n"
+            + "• تعطيل - تفعيل : اكتموه\n"
+            + "• تعطيل - تفعيل : زوجني"
         )
     return (
         hdr
-        + f"{_ce('diamond')} <b>الأوامر الخدمية</b>\n{_DIV}\n"
-        + f"{_ce('heart')} نسبه الحب / نسبه الغباء / تحبه (بالرد)\n"
-        + f"{_ce('sparkle')} نسبه انوثتها / نسبه رجولته (بالرد)\n"
-        + f"{_ce('star_gold')} شبيهي / شبيهتي / اهديه / صيح\n"
-        + f"{_ce('id_pill')} معلوماتي / الايدي / البايو / افتاره / من ضافني\n"
-        + f"{_ce('clock_24')} العمر + سنة / زخرف + اسمك / معنى + اسمك\n"
-        + f"{_ce('globe_new')} ترجم عربي / ترجم انقليزي\n"
-        + f"{_ce('moon_new')} قران / اذكار / شعر / اقتباسات / قصص\n"
-        + f"{_ce('music_note')} اطربني / اغاني / افلام / ثريد / ميمز\n"
-        + f"{_ce('download_blue')} اوامر ميوزك / مساعدة ميوزك\n"
-        + f"{_ce('ban_red')} اطردني (إن كان مفعّلاً)"
+        + f"{_ce('diamond')} <b>• اهلا بك عزيزي</b>\n"
+        + f"- اوامر الخدميه :\n{_DIV}\n"
+        + f"{_ce('heart')} • نسبه الحب\n"
+        + f"{_ce('sparkle')} • نسبه الغباء - بالرد\n"
+        + f"{_ce('heart')} • تحبه - بالرد\n"
+        + f"{_ce('tg_plane')} • ارسل + الكلام + اليوزر زاجل\n"
+        + f"{_ce('bell_new')} • صيح\n"
+        + f"{_ce('bell_new')} • صيح + اليوزر يزعجه خاص\n"
+        + f"{_ce('star_gold')} • شبيهي - شبيهتي\n"
+        + f"{_ce('vip')} • اهديه بالرد\n"
+        + f"{_ce('vip')} • اهديه + يوزر الشخص\n"
+        + f"{_ce('sparkle')} • شرايك في افتاري\n"
+        + f"{_ce('info')} • افتاره بالرد\n"
+        + f"{_ce('info')} • البايو بالرد\n"
+        + f"{_ce('owner')} • اضف رد المالك\n"
+        + f"{_ce('fireworks')} • افلام\n"
+        + f"{_ce('sparkle')} • نسبه انوثتها - بالرد\n"
+        + f"{_ce('bolt_blue')} • نسبه رجولته - بالرد\n"
+        + f"{_ce('ai')} • البوت السحري\n"
+        + f"{_ce('globe_new')} • قوقل + كلام البحث\n"
+        + f"{_ce('download_blue')} • تطبيق + اسم التطبيق\n"
+        + f"{_ce('download_blue')} • تحميل لعبه + اسم اللعبه\n"
+        + f"{_ce('info')} • معنى + اسمك\n"
+        + f"{_ce('clock_24')} • العمر + عمرك\n"
+        + f"{_ce('sparkle')} • زخرف + اسمك\n"
+        + f"{_ce('globe_new')} • ترجم عربي + الكلام\n"
+        + f"{_ce('globe_new')} • ترجم انقليزي + الكلام\n"
+        + f"{_ce('moon_new')} • قران\n"
+        + f"{_ce('moon_new')} • اذكار\n"
+        + f"{_ce('doc')} • شعر ، قصائد\n"
+        + f"{_ce('doc')} • اقتباسات\n"
+        + f"{_ce('doc')} • ثريد\n"
+        + f"{_ce('doc')} • قصص ، كتب\n"
+        + f"{_ce('music_note')} • اطربني\n"
+        + f"{_ce('music_note')} • اغاني\n"
+        + f"{_ce('sparkle')} • هيدرات\n"
+        + f"{_ce('sparkle')} • جداريات\n"
+        + f"{_ce('fireworks')} • ميمز\n"
+        + f"{_ce('fireworks')} • ايدت\n"
+        + f"{_ce('star_gold')} • قيفات (اطفال ، رومنسيه ، كوكسال ، كيبوب ، عيال ، بنات )\n"
+        + f"{_ce('star_gold')} • افتارات (بنات ، عيال ، فنانين ، تطقيم ، كيبوب ، انمي)\n"
+        + f"{_ce('dev_coder')} • نادي المطور\n"
+        + f"{_ce('dev_coder')} • تفعيل كليشة المطور : الافتار والبايو\n"
+        + f"{_ce('info')} • من ضافني\n"
+        + f"{_ce('bolt_blue')} • اضف رد أنلاين\n"
+        + f"{_ce('bolt_blue')} • اضف رد متعدد\n"
+        + f"{_DIV}\n"
+        + f"{_ce('download_blue')} <b>التحميل :</b>\n"
+        + "• ساوند + الرابط\n"
+        + "• تيك + الرابط\n"
+        + "• تويتر + الرابط\n"
+        + "• تحويل الصيغ :\n"
+        + "صوت - تحويل - متحركه - بصمه\n"
+        + "تحويل : بالرد على الفيديو"
     )
 
 
@@ -245,14 +426,14 @@ def _build_cmds_kb(active: int = 0) -> InlineKeyboardMarkup:
 
     rows = [
         [
-            btn(_lbl(1), style="primary" if active != 1 else "danger", callback_data="rcmd:1"),
-            btn(_lbl(2), style="primary" if active != 2 else "danger", callback_data="rcmd:2"),
-            btn(_lbl(3), style="primary" if active != 3 else "danger", callback_data="rcmd:3"),
+            btn(_lbl(1), style="primary" if active != 1 else None, callback_data="rcmd:1"),
+            btn(_lbl(2), style="primary" if active != 2 else None, callback_data="rcmd:2"),
+            btn(_lbl(3), style="primary" if active != 3 else None, callback_data="rcmd:3"),
         ],
         [
-            btn(_lbl(4), style="primary" if active != 4 else "danger", callback_data="rcmd:4"),
-            btn(_lbl(5), style="primary" if active != 5 else "danger", callback_data="rcmd:5"),
-            btn(_lbl(6), style="primary" if active != 6 else "danger", callback_data="rcmd:6"),
+            btn(_lbl(4), style="primary" if active != 4 else None, callback_data="rcmd:4"),
+            btn(_lbl(5), style="primary" if active != 5 else None, callback_data="rcmd:5"),
+            btn(_lbl(6), style="primary" if active != 6 else None, callback_data="rcmd:6"),
         ],
         [
             btn("القفل والفتح", style="success", callback_data="rcmd:locks:0"),
@@ -479,6 +660,24 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
     async def _is_adm() -> bool:
         return dev_commands.is_any_dev(user.id) or await _ctx["is_group_admin"](bot, cid, user.id)
 
+    # Enforce per-group blocked stickers & words (from منع بالرد)
+    if message.sticker and message.sticker.file_unique_id in _GROUP_BLOCKED_STICKERS.get(cid, set()):
+        if not await _is_adm():
+            try:
+                await message.delete()
+            except TelegramAPIError:
+                pass
+            return True
+    _g_bw = _GROUP_BLOCKED_WORDS.get(cid)
+    if _g_bw and not norm.startswith(("منع بالرد", "الغاء منع بالرد", "مسح قائمه المنع")) and not await _is_adm():
+        _nl = norm.lower()
+        if any(w in _nl for w in _g_bw):
+            try:
+                await message.delete()
+            except TelegramAPIError:
+                pass
+            return True
+
     # Info & Display commands
     if norm in ("معلوماتي", "الايدي", "ايدي", "كشف"):
         if cid in _ID_DISABLED_CHATS and not await _is_adm():
@@ -646,7 +845,100 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         await sa(message, f"{_ce('trash_bin')} تم إرجاع الترحيب الافتراضي.")
         return True
 
-    if norm in ("الحمايه", "الاعدادات"):
+    # View Role & Ban/Mute lists (المنشئين / المدراء / المحظورين / المكتومين)
+    _view_role_map = {
+        "المنشئين": ("creator_rank", "المنشئين"),
+        "المدراء": ("manager", "المدراء"),
+    }
+    if norm in _view_role_map:
+        rk, lbl = _view_role_map[norm]
+        rmap = _GROUP_RANKS.get(cid, {}).get(rk, {})
+        if not rmap:
+            await sa(message, f"{_ce('info')} لا يوجد أعضاء في قائمة <b>{lbl}</b> حالياً.")
+        else:
+            lines = [f"{_ce('crown_new')} {sn(nm)} — <code>{u_id}</code>" for u_id, nm in list(rmap.items())[:30]]
+            m = await sa(message, f"<blockquote>{_ce('crown_gold')} <b>قائمة {lbl}</b></blockquote>\n" + "\n".join(lines))
+            sd(m, 35.0)
+        return True
+
+    if norm == "المحظورين":
+        b_set = _GROUP_BANS.get(cid, set())
+        if not b_set:
+            await sa(message, f"{_ce('info')} لا يوجد محظورون مسجلون حالياً.")
+        else:
+            lines = [f"{_ce('ban_red')} <code>{u_id}</code>" for u_id in list(b_set)[:40]]
+            await sa(message, f"<blockquote>{_ce('ban_red')} <b>المحظورين ({len(b_set)})</b></blockquote>\n" + "\n".join(lines))
+        return True
+
+    if norm == "المكتومين":
+        m_set = _GROUP_MUTES.get(cid, set())
+        if not m_set:
+            await sa(message, f"{_ce('info')} لا يوجد مكتومون مسجلون حالياً.")
+        else:
+            lines = [f"{_ce('stop_hand')} <code>{u_id}</code>" for u_id in list(m_set)[:40]]
+            await sa(message, f"<blockquote>{_ce('stop_hand')} <b>المكتومين ({len(m_set)})</b></blockquote>\n" + "\n".join(lines))
+        return True
+
+    if norm.startswith("اضف امر "):
+        if not await _is_adm():
+            return True
+        body = t.split(" ", 2)[2].strip() if len(t.split(" ", 2)) >= 3 else ""
+        if "|" not in body:
+            await sa(message, f"{_ce('warn_yellow')} الصيغة: <code>اضف امر الكلمة | الرد</code>")
+            return True
+        k, v = body.split("|", 1)
+        kn = k.strip().replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+        if kn and v.strip():
+            _GROUP_ADDED_CMDS.setdefault(cid, {})[kn] = v.strip()[:1000]
+            await sa(message, f"{_ce('check_circle_green')} تم إضافة الأمر: <b>{sn(k.strip())}</b>")
+        return True
+
+    if norm.startswith("تعيين الايدي "):
+        if not await _is_adm():
+            return True
+        tpl = t.split(" ", 2)[2].strip()[:500]
+        if tpl:
+            _CUSTOM_ID_TEXT[cid] = tpl
+            await sa(message, f"{_ce('check_circle_green')} تم تعيين قالب الآيدي بنجاح.")
+        return True
+
+    if norm.startswith("اضف قناه "):
+        if not await _is_adm():
+            return True
+        ch = t.split(" ", 2)[2].strip()[:100]
+        if ch:
+            cl = _REQUIRED_CHANNELS.setdefault(cid, [])
+            if ch not in cl:
+                cl.append(ch)
+            await sa(message, f"{_ce('channel_pill')} تم إضافة القناة: <code>{sn(ch)}</code>")
+        return True
+
+    if norm.startswith("حذف قناه "):
+        if not await _is_adm():
+            return True
+        ch = t.split(" ", 2)[2].strip()[:100]
+        cl = _REQUIRED_CHANNELS.get(cid, [])
+        if ch in cl:
+            cl.remove(ch)
+            await sa(message, f"{_ce('trash_bin')} تم حذف القناة: <code>{sn(ch)}</code>")
+        else:
+            await sa(message, f"{_ce('info')} القناة غير موجودة في القائمة.")
+        return True
+
+    if norm in ("تفعيل التحميل", "تعطيل التحميل"):
+        if not await _is_adm():
+            return True
+        is_on = norm.startswith("تفعيل")
+        (_DOWNLOAD_DISABLED_CHATS.discard if is_on else _DOWNLOAD_DISABLED_CHATS.add)(cid)
+        await sa(message, f"{_ce('check_circle_green' if is_on else 'off_red')} تم {'تفعيل' if is_on else 'تعطيل'} <b>التحميل</b>.")
+        return True
+
+    # Trigger group added commands if exact match
+    if cid in _GROUP_ADDED_CMDS and norm in _GROUP_ADDED_CMDS[cid]:
+        await sa(message, _GROUP_ADDED_CMDS[cid][norm])
+        return True
+
+    if norm in ("الحمايه", "الاعدادات", "الاعدادت"):
         cfg = db.get_group(cid)
         lk = _ctx["_CHAT_LOCKS"].get(cid, set())
         txt = (
@@ -767,6 +1059,17 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         "الاشعارات": "notifications",
         "الماركدون": "markdown",
         "الالعاب": "games",
+        "جمثون": "jmthon",
+        "السب": "swears",
+        "الايرانيه": "persian",
+        "تعديل الميديا": "edit_media",
+        "البوتات بالطرد": "bots_kick",
+        "الانلاين": "inline",
+        "التوجيه بالتقييد": "forward_restrict",
+        "الروابط بالتقييد": "links_restrict",
+        "المتحركه بالتقييد": "gifs_restrict",
+        "الصور بالتقييد": "photos_restrict",
+        "الفيديو بالتقييد": "videos_restrict",
     }
     if norm.startswith("قفل ") or norm.startswith("فتح "):
         if not await _is_adm():
@@ -854,6 +1157,20 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             m = await sa(message, f"{ic} تم {'تفعيل' if is_on else 'تعطيل'} <b>{tw}</b>.")
             sd(m, 20.0)
             return True
+        _extra_flags = {
+            "ضافني", "الاذكار", "الثنائي", "افتاري", "الكت", "الردود",
+            "الانذار", "التحذير", "الحظر", "التنزيل", "التحويل", "الحمايه",
+            "المنشن", "وضع الاقتباسات", "الخدميه", "اليوتيوب",
+            "الايدي بالصوره", "التحقق", "ردود السورس",
+        }
+        if tw in _extra_flags:
+            _GENERIC_FLAGS.setdefault(cid, {})[tw] = is_on
+            if tw == "الردود":
+                dev_commands.STATE["group_replies_on"] = is_on
+                dev_commands._save_state()
+            m = await sa(message, f"{ic} تم {'تفعيل' if is_on else 'تعطيل'} <b>{tw}</b>.")
+            sd(m, 20.0)
+            return True
 
     # Self-kick (اطردني)
     if norm == "اطردني":
@@ -895,8 +1212,173 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
             await sa(message, f"{_ce('bell_new')} صوت لكتم <b>{sn(tu.full_name)}</b> ({len(voters)}/3).")
         return True
 
-    # Bulk delete & single reply delete
-    if norm == "مسح" and message.reply_to_message:
+    # Extra Rank Promote / Demote (مالك اساسي / مالك / منشئ / مدير / ادمن / تنزيل الكل)
+    if (norm.startswith("رفع ") or norm.startswith("تنزيل ")) and message.reply_to_message and message.reply_to_message.from_user:
+        r_tail = norm.split(" ", 1)[1].strip()
+        if r_tail in _ROLE_KEY_MAP:
+            if cid in _PROMOTE_DISABLED_CHATS or not await _is_adm():
+                return True
+            tu = message.reply_to_message.from_user
+            rk = _ROLE_KEY_MAP[r_tail]
+            g_map = _GROUP_RANKS.setdefault(cid, {}).setdefault(rk, {})
+            if norm.startswith("رفع "):
+                g_map[tu.id] = tu.full_name
+                await sa(message, f"{_ce('crown_gold')} تم رفع <b>{sn(tu.full_name)}</b> إلى <b>{r_tail}</b>.")
+            else:
+                g_map.pop(tu.id, None)
+                await sa(message, f"{_ce('close_circle_red')} تم تنزيل <b>{sn(tu.full_name)}</b> من <b>{r_tail}</b>.")
+            return True
+
+    if norm == "تنزيل الكل" and message.reply_to_message and message.reply_to_message.from_user:
+        if not await _is_adm():
+            return True
+        tu = message.reply_to_message.from_user
+        for rk_dict in _GROUP_RANKS.get(cid, {}).values():
+            rk_dict.pop(tu.id, None)
+        db.remove_whitelist(cid, tu.id)
+        try:
+            await bot.promote_chat_member(
+                chat_id=cid, user_id=tu.id,
+                can_manage_chat=False, can_delete_messages=False,
+                can_restrict_members=False, can_invite_users=False,
+                can_pin_messages=False, can_manage_video_chats=False,
+            )
+        except TelegramAPIError:
+            pass
+        await sa(message, f"{_ce('close_circle_red')} تم تنزيل <b>{sn(tu.full_name)}</b> من جميع الرتب.")
+        return True
+
+    # Extra Delete (مسح ...) commands matching screenshot 1000088247/1000088248
+    _clear_role_cmds = {
+        "مسح المنشئين": ("creator_rank", "المنشئين"),
+        "مسح المدراء": ("manager", "المدراء"),
+        "مسح المالكين": ("owner", "المالكين"),
+        "مسح الادمنيه": ("admin_rank", "الأدمنية"),
+    }
+    if norm in _clear_role_cmds:
+        if not await _is_adm():
+            return True
+        rk, lbl = _clear_role_cmds[norm]
+        cnt = len(_GROUP_RANKS.get(cid, {}).pop(rk, {}))
+        await sa(message, f"{_ce('trash_bin')} تم مسح قائمة <b>{lbl}</b> (<code>{cnt}</code>).")
+        return True
+
+    if norm == "مسح المحظورين":
+        if not await _is_adm():
+            return True
+        b_set = _GROUP_BANS.pop(cid, set())
+        for uid_b in list(b_set)[:50]:
+            try:
+                await bot.unban_chat_member(cid, uid_b, only_if_banned=True)
+            except TelegramAPIError:
+                pass
+        await sa(message, f"{_ce('trash_bin')} تم مسح المحظورين المسجلين (<code>{len(b_set)}</code>).")
+        return True
+
+    if norm == "مسح المكتومين":
+        if not await _is_adm():
+            return True
+        m_set = _GROUP_MUTES.pop(cid, set())
+        for uid_m in list(m_set)[:50]:
+            try:
+                await bot.restrict_chat_member(cid, uid_m, permissions=_full_chat_perms())
+            except TelegramAPIError:
+                pass
+        await sa(message, f"{_ce('trash_bin')} تم مسح المكتومين المسجلين (<code>{len(m_set)}</code>).")
+        return True
+
+    if norm == "مسح قائمه المنع":
+        if not await _is_adm():
+            return True
+        n_w = len(_GROUP_BLOCKED_WORDS.pop(cid, set()))
+        n_s = len(_GROUP_BLOCKED_STICKERS.pop(cid, set()))
+        await sa(message, f"{_ce('trash_bin')} تم مسح قائمة المنع (<code>{n_w + n_s}</code>).")
+        return True
+
+    if norm == "مسح الردود":
+        if not await _is_adm():
+            return True
+        n_r = len(dev_commands.STATE["group_replies"].pop(str(cid), {}))
+        dev_commands._save_state()
+        await sa(message, f"{_ce('trash_bin')} تم مسح الردود (<code>{n_r}</code>).")
+        return True
+
+    if norm == "مسح الاوامر المضافه":
+        if not await _is_adm():
+            return True
+        n_c = len(_GROUP_ADDED_CMDS.pop(cid, {}))
+        await sa(message, f"{_ce('trash_bin')} تم مسح الأوامر المضافة (<code>{n_c}</code>).")
+        return True
+
+    if norm == "مسح الايدي":
+        if not await _is_adm():
+            return True
+        _CUSTOM_ID_TEXT.pop(cid, None)
+        await sa(message, f"{_ce('trash_bin')} تم مسح قالب الآيدي المخصص.")
+        return True
+
+    if norm == "مسح الكل":
+        if not await _is_adm():
+            return True
+        _GROUP_RANKS.pop(cid, None)
+        _GROUP_BLOCKED_WORDS.pop(cid, None)
+        _GROUP_BLOCKED_STICKERS.pop(cid, None)
+        _GROUP_ADDED_CMDS.pop(cid, None)
+        _CUSTOM_ID_TEXT.pop(cid, None)
+        _CUSTOM_LINKS.pop(cid, None)
+        _FUN_RANKS.pop(cid, None)
+        dev_commands.STATE["group_replies"].pop(str(cid), None)
+        dev_commands._save_state()
+        db.update_group_flag(cid, "welcome_text", "")
+        for r in db.list_whitelist(cid, limit=200):
+            db.remove_whitelist(cid, int(r["user_id"]))
+        await sa(message, f"{_ce('trash_bin')} تم مسح جميع القوائم والإعدادات الفرعية في المجموعة.")
+        return True
+
+    # Block / Unblock by reply (منع بالرد / الغاء منع بالرد)
+    if norm in ("منع بالرد", "الغاء منع بالرد") and message.reply_to_message:
+        if not await _is_adm():
+            return True
+        rm = message.reply_to_message
+        is_add = norm == "منع بالرد"
+        if rm.sticker:
+            s_set = _GROUP_BLOCKED_STICKERS.setdefault(cid, set())
+            (s_set.add if is_add else s_set.discard)(rm.sticker.file_unique_id)
+            await sa(message, f"{_ce('no_entry' if is_add else 'check_circle_green')} تم {'منع' if is_add else 'إلغاء منع'} الملصق بالرد.")
+            return True
+        w_txt = (rm.text or rm.caption or "").strip()
+        if w_txt:
+            wn = w_txt.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي").lower()
+            w_set = _GROUP_BLOCKED_WORDS.setdefault(cid, set())
+            (w_set.add if is_add else w_set.discard)(wn)
+            await sa(message, f"{_ce('no_entry' if is_add else 'check_circle_green')} تم {'منع' if is_add else 'إلغاء منع'} النص بالرد.")
+            return True
+
+    # Kick deleted accounts (طرد المحذوفين)
+    if norm == "طرد المحذوفين":
+        if not await _is_adm():
+            return True
+        kicked = 0
+        try:
+            adms = await bot.get_chat_administrators(cid)
+            for a in adms:
+                if a.user and not (a.user.first_name or "").strip():
+                    try:
+                        await bot.ban_chat_member(cid, a.user.id)
+                        await bot.unban_chat_member(cid, a.user.id)
+                        kicked += 1
+                    except TelegramAPIError:
+                        pass
+        except TelegramAPIError:
+            pass
+        await sa(
+            message,
+            f"{_ce('ban_red')} تم فحص وطرد <code>{kicked}</code> حساب محذوف (ملاحظة: Bot API يقتصر على القائمة المتاحة).",
+        )
+        return True
+
+    # Bulk delete & single reply delete (مسح / مسح بالرد)
+    if norm in ("مسح", "مسح بالرد") and message.reply_to_message:
         if not await _is_adm():
             return True
         for msg_to_del in (message.reply_to_message, message):
@@ -950,9 +1432,11 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
         try:
             if norm == "حظر":
                 await bot.ban_chat_member(cid, tu.id)
+                _GROUP_BANS.setdefault(cid, set()).add(tu.id)
                 m = await sa(message, f"{_ce('ban_red')} تم حظر <b>{sn(tu.full_name)}</b>.")
             elif norm == "الغاء الحظر":
                 await bot.unban_chat_member(cid, tu.id, only_if_banned=True)
+                _GROUP_BANS.get(cid, set()).discard(tu.id)
                 m = await sa(message, f"{_ce('check_circle_green')} تم إلغاء حظر <b>{sn(tu.full_name)}</b>.")
             elif norm == "طرد":
                 await bot.ban_chat_member(cid, tu.id)
@@ -960,9 +1444,11 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
                 m = await sa(message, f"{_ce('ban_red')} تم طرد <b>{sn(tu.full_name)}</b>.")
             elif norm == "كتم":
                 await bot.restrict_chat_member(cid, tu.id, permissions=ChatPermissions(can_send_messages=False))
+                _GROUP_MUTES.setdefault(cid, set()).add(tu.id)
                 m = await sa(message, f"{_ce('stop_hand')} تم كتم <b>{sn(tu.full_name)}</b>.")
             else:
                 await bot.restrict_chat_member(cid, tu.id, permissions=_full_chat_perms())
+                _GROUP_MUTES.get(cid, set()).discard(tu.id)
                 m = await sa(message, f"{_ce('check_circle_green')} تم رفع القيود عن <b>{sn(tu.full_name)}</b>.")
             sd(m, 20.0)
         except TelegramAPIError as err:
@@ -1020,6 +1506,22 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
                 gd.pop(tu.id, None)
                 await sa(message, f"{_ce('close_circle_red')} تم تنزيل <b>{sn(tu.full_name)}</b> من <b>{sn(rank_word)}</b>")
             return True
+
+    _plural_fun_map = {
+        "الهطوف": "هطف", "البثرين": "بثر", "الحمير": "حمار",
+        "الكلاب": "كلب", "الكلبات": "كلبه", "العتوين": "عتوي",
+        "العتويات": "عتويه", "اللحوج": "لحجي", "اللحجيات": "لحجيه",
+        "الخرفان": "خروف", "الخفيفات": "خفيفه", "الخفيفين": "خفيف",
+    }
+    if norm in _plural_fun_map:
+        rk_target = _plural_fun_map[norm]
+        gd = _FUN_RANKS.get(cid, {})
+        matched = [sn(nm) for rk, nm in gd.values() if rk == rk_target]
+        if not matched:
+            await sa(message, f"{_ce('info')} لا يوجد أعضاء في قائمة <b>{norm}</b> حالياً.")
+        else:
+            await sa(message, f"<blockquote>{_ce('fireworks')} <b>قائمة {norm}</b></blockquote>\n" + "\n".join(f"{_ce('star_gold')} {n}" for n in matched[:30]))
+        return True
 
     if norm == "رتب التسليه":
         gd = _FUN_RANKS.get(cid, {})
@@ -1145,6 +1647,66 @@ async def handle_arabic_hub_command(message: Message, bot: Bot, raw_text: str) -
 
     if norm in ("شرايك في افتاري", "افتاره"):
         await sa(message, f"{_ce('sparkle')} أفتار فخم وذوقه راقي جداً!")
+        return True
+
+    if norm.startswith("قوقل "):
+        q = t.split(" ", 1)[1].strip()[:120]
+        if q:
+            await sa(message, f"{_ce('globe_new')} <b>بحث قوقل :</b>\nhttps://www.google.com/search?q={quote_plus(q)}")
+            return True
+
+    if norm.startswith("تطبيق "):
+        q = t.split(" ", 1)[1].strip()[:100]
+        if q:
+            await sa(message, f"{_ce('download_blue')} <b>بحث تطبيق ({sn(q)}) :</b>\nhttps://play.google.com/store/search?q={quote_plus(q)}&c=apps")
+            return True
+
+    if norm.startswith("تحميل لعبه "):
+        q = t.split(" ", 2)[2].strip()[:100]
+        if q:
+            await sa(message, f"{_ce('download_blue')} <b>تحميل لعبة ({sn(q)}) :</b>\nhttps://play.google.com/store/search?q={quote_plus(q)}&c=games")
+            return True
+
+    if norm.startswith("ترجم عربي "):
+        q = t.split(" ", 2)[2].strip()[:300]
+        if q:
+            await sa(message, f"{_ce('globe_new')} <b>ترجمة إلى العربية :</b>\nhttps://translate.google.com/?sl=auto&tl=ar&text={quote_plus(q)}")
+            return True
+
+    if norm.startswith("ترجم انقليزي ") or norm.startswith("ترجم انجليزي "):
+        q = t.split(" ", 2)[2].strip()[:300]
+        if q:
+            await sa(message, f"{_ce('globe_new')} <b>Translation to English :</b>\nhttps://translate.google.com/?sl=auto&tl=en&text={quote_plus(q)}")
+            return True
+
+    if norm.startswith("ارسل "):
+        body = t.split(" ", 1)[1].strip()[:400]
+        await sa(message, f"<blockquote>{_ce('tg_plane')} <b>رسالة زاجل</b></blockquote>\n{_ce('arrows_purple')} {sn(body)}")
+        return True
+
+    if norm.startswith("اهديه ") and not message.reply_to_message:
+        tgt = t.split(" ", 1)[1].strip()[:50]
+        _gifts = ["وردة حمراء", "فنجان قهوة", "خاتم ألماس", "سيارة فخمة", "تاج ذهب"]
+        await sa(message, f"{_ce('vip')} أهديت <b>{sn(tgt)}</b>: <b>{random.choice(_gifts)}</b>!")
+        return True
+
+    if norm == "البوت السحري":
+        _magic = ["ايوه أكيد!", "غالباً لا.", "حاول بعدين!", "الفرصة ممتازة!", "مستحيل!"]
+        await sa(message, f"{_ce('ai')} <b>البوت السحري يقول :</b> {random.choice(_magic)}")
+        return True
+
+    if norm == "نادي المطور":
+        await sa(message, f"{_ce('crown_gold')} <a href=\"tg://user?id={dev_id}\">المطوّر</a> — تم توجيه ندائك!")
+        return True
+
+    if norm in ("هيدرات", "جداريات", "ايدت", "قيفات", "افتارات") or norm.startswith(("قيفات ", "افتارات ")):
+        await sa(message, f"{_ce('sparkle')} قسم <b>{sn(t)}</b> جاهز — أرسل وصفك أو رابط البحث وسنضيف لك أفضل المقترحات.")
+        return True
+
+    if norm in ("اضف رد المالك", "اضف رد انلاين", "اضف رد متعدد", "تفعيل كليشه المطور"):
+        if not await _is_adm():
+            return True
+        await sa(message, f"{_ce('info')} لإضافة رد مخصص استعمل: <code>اضف رد الكلمة | الرد</code> أو للمطوّر <code>اضف رد عام الكلمة | الرد</code>.")
         return True
 
     if norm == "من ضافني":
