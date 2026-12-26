@@ -151,7 +151,7 @@ async def push_to_cloud(bot: Bot, db_path: Path, force: bool = False) -> bool:
             sent = await bot.send_document(
                 chat_id=chat_id,
                 document=BufferedInputFile(raw_zip, filename=SNAPSHOT_NAME),
-                caption=f"BanShield AI Cloud Snapshot ({len(raw_zip):,} B)",
+                caption=f"☁️ BanShield AI Cloud Snapshot ({len(raw_zip):,} B)",
                 disable_notification=True,
             )
             try:

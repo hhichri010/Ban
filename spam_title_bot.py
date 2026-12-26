@@ -626,7 +626,6 @@ _ADMIN_NSFW_STRIKES: dict[tuple[int, int], int] = {}
 _RAID_JOIN_TIMES: dict[int, list[float]] = {}
 _RAID_LOCK_ACTIVE: set[int] = set()
 _NIGHT_MODE_CHATS: set[int] = set()
-_CHAT_LOCKS: dict[int, set[str]] = {}
 
 def _schedule_delete(msg: Message | None, delay: float = 20.0) -> None:
     """Deletes a temporary bot reply after `delay` seconds so the chat stays clean."""
@@ -2771,7 +2770,7 @@ async def cmd_nsfw_status(message: Message) -> None:
     if not message.from_user or message.from_user.id != DEV_ID:
         return
     txt = (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v145)</b>\n\n"
+        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v129)</b>\n\n"
         f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI Moderation: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render Frame Extractor (ffmpeg): <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
         f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
@@ -3008,19 +3007,7 @@ async def on_bot_added_inherit_lang(event: ChatMemberUpdated, bot: Bot) -> None:
         adder_id = event.from_user.id if event.from_user else None
         lang = inherit_group_lang_from_user(event.chat.id, adder_id)
         try:
-            try:
-                _adms = await bot.get_chat_administrators(event.chat.id)
-                _adm_cnt = len([a for a in _adms if a.user and not a.user.is_bot])
-            except TelegramAPIError:
-                _adm_cnt = 0
-            _adder_name = safe_name(event.from_user.full_name) if event.from_user else "عضو"
-            _auto_txt = (
-                f"<blockquote>{ce('crown_gold')} <b>{safe_name(BOT_NAME)}</b></blockquote>\n"
-                f"{ce('check_circle_green')} المجموعة تم تفعيلها تلقائياً\n"
-                f"{ce('owner')} بواسطة ⇜ <b>{_adder_name}</b>\n"
-                f"{ce('admin')} عدد الأدمنية ⇜ <code>{_adm_cnt}</code>"
-            )
-            await bot.send_message(event.chat.id, _auto_txt, parse_mode="HTML")
+            await bot.send_message(event.chat.id, f"{ce('crown_gold')} {_t('group_welcome_added', lang, bot=safe_name(BOT_NAME))}")
         except TelegramAPIError:
             pass
 
@@ -3043,7 +3030,7 @@ async def cmd_id_card(message: Message) -> None:
     await safe_answer(message, "\n".join(lines))
 
 
-@router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^/musichelp$"))
+@router.message(F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}), F.text.regexp(r"^(اوامر|أوامر|اوامر الميوزك|أوامر الميوزك|ميوزك)$"))
 async def cmd_music_help_ar(message: Message) -> None:
     lang = get_user_lang(message.from_user.id) if message.chat.type == ChatType.PRIVATE and message.from_user else get_group_lang(message.chat.id)
     await safe_answer(message, build_music_commands_text(lang))
@@ -3244,9 +3231,6 @@ async def on_private_message(message: Message, bot: Bot) -> None:
     user = message.from_user
     if not user:
         return
-    track_chat_and_user(message)
-    if message.text and await handle_dev_command(message, bot, message.text):
-        return
     session = sessions.get(user.id)
     if not session or session.step != "forward":
         if message.text and (user.id in ai_chat_users or is_security_related(message.text)):
@@ -3365,42 +3349,6 @@ async def monitor_promoted_messages(message: Message, bot: Bot) -> None:
         return
     if raw_text and await handle_unrestrict_trigger(message, bot, raw_text):
         return
-    if raw_text and await handle_arabic_hub_command(message, bot, raw_text):
-        return
-    if await handle_dev_passive_checks(message, bot):
-        return
-    _active_locks = _CHAT_LOCKS.get(chat_id)
-    if _active_locks and not get_db().is_whitelisted(chat_id, user.id) and user.id not in (DEV_ID, ASSISTANT_ID):
-        _violated_lock = ""
-        if "photos" in _active_locks and message.photo:
-            _violated_lock = "الصور"
-        elif "videos" in _active_locks and (message.video or message.video_note):
-            _violated_lock = "الفيديو"
-        elif "gifs" in _active_locks and message.animation:
-            _violated_lock = "المتحركة"
-        elif "stickers" in _active_locks and message.sticker:
-            _violated_lock = "الملصقات"
-        elif "docs" in _active_locks and message.document:
-            _violated_lock = "الملفات"
-        elif "voice" in _active_locks and message.voice:
-            _violated_lock = "الصوت"
-        elif "videonote" in _active_locks and message.video_note:
-            _violated_lock = "بصمة فيديو"
-        elif "contacts" in _active_locks and message.contact:
-            _violated_lock = "الجهات"
-        elif "forward" in _active_locks and (message.forward_origin or getattr(message, "forward_from_chat", None)):
-            _violated_lock = "التوجيه"
-        elif "usernames" in _active_locks and raw_text and "@" in raw_text:
-            _violated_lock = "المعرفات"
-        elif "links" in _active_locks and raw_text and ("http://" in raw_text.lower() or "https://" in raw_text.lower() or "t.me/" in raw_text.lower() or has_short_link(raw_text)):
-            _violated_lock = "الروابط"
-        if _violated_lock and not await is_group_admin(bot, chat_id, user.id):
-            try:
-                await message.delete()
-            except TelegramAPIError:
-                pass
-            get_db().record_daily_event(chat_id, "deleted")
-            return
     is_wl = get_db().is_whitelisted(chat_id, user.id)
     if chat_id in _NIGHT_MODE_CHATS and not is_wl and user.id not in (DEV_ID, ASSISTANT_ID):
         if _extract_scannable_media(message) or (raw_text and ("http://" in raw_text.lower() or "https://" in raw_text.lower() or "t.me/" in raw_text.lower())):
@@ -3743,10 +3691,8 @@ async def main() -> None:
     from music_bot import music_router
     from vc_player import bridge_relay_router, start_vc_client, stop_vc_client, vc_router
     dp.include_router(bridge_relay_router)
-    dp.include_router(rain_router)
     dp.include_router(music_router)
     dp.include_router(vc_router)
-    dp.include_router(dev_router)
     dp.include_router(router)
 
     await setup_bot_commands(bot)
@@ -3757,10 +3703,6 @@ async def main() -> None:
     logger.info("Starting %s v111 (style=%s, icon=%s, custom_emoji=%s)", BOT_NAME, _SUPPORTS_BUTTON_STYLE, _SUPPORTS_BUTTON_ICON, USE_CUSTOM_EMOJI)
     try:
         await start_vc_client()
-        try:
-            await bot.delete_my_commands()
-        except TelegramAPIError:
-            pass
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
         watcher.cancel()
@@ -3952,108 +3894,6 @@ async def on_edited_group_message(message: Message, bot: Bot) -> None:
                 pass
     elif cfg.nsfw_strict:
         await punish_spammer(bot, message, uid, "تعديل رسالة إلى محتوى إباحي")
-
-
-
-# ===== v133: Wired to standalone rain_hub.py =====
-from dev_commands import dev_router, configure_dev_commands, handle_dev_passive_checks, handle_dev_command, track_chat_and_user
-from rain_hub import rain_router, configure_rain_hub, handle_arabic_hub_command
-
-configure_rain_hub(
-    BOT_NAME=BOT_NAME,
-    DEV_ID=DEV_ID,
-    _CHAT_LOCKS=_CHAT_LOCKS,
-    _NIGHT_MODE_CHATS=_NIGHT_MODE_CHATS,
-    safe_name=safe_name,
-    safe_answer=safe_answer,
-    safe_edit_view=safe_edit_view,
-    safe_send=safe_send,
-    btn=btn,
-    ce=ce,
-    ce_id=ce_id,
-    get_db=get_db,
-    is_group_admin=is_group_admin,
-    _get_sender_role=_get_sender_role,
-    _schedule_delete=_schedule_delete,
-    format_daily_report=format_daily_report,
-    assistant_inspect_user_bio=assistant_inspect_user_bio,
-    _nsfw_status_text=lambda: (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v145)</b>\n\n"
-        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render ffmpeg: <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
-        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | parallel=<code>{'ON' if NSFW_PARALLEL_SE else 'OFF'}</code>\n"
-        f"{ce('doc')} OpenAI: <code>{safe_name(_NSFW_LAST_STATUS[:140])}</code>\n"
-        f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
-    ),
-    _dev_stats_text=lambda: (
-        f"<blockquote>إحصائيات المطوّر (v145)</blockquote>\n"
-        f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
-        f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
-        f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
-        f"⇜ Sightengine ⇜ <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'معطّل'}</b>\n"
-        f"⇜ Render ffmpeg ⇜ <b>{'مفعّل' if NSFW_API_URL else 'معطّل'}</b>"
-    ),
-    _clear_cache_fn=lambda: (_ for _ in ()).throw(StopIteration()) if False else (lambda n: (_NSFW_MEDIA_CACHE.clear(), _CHAT_OWNER_CACHE.clear(), n)[2])(len(_NSFW_MEDIA_CACHE)),
-)
-
-configure_dev_commands(
-    BOT_NAME=BOT_NAME,
-    DEV_ID=DEV_ID,
-    safe_name=safe_name,
-    safe_answer=safe_answer,
-    safe_edit_view=safe_edit_view,
-    btn=btn,
-    ce=ce,
-    ce_id=ce_id,
-    _nsfw_status_text=lambda: (
-        f"{ce('shield')} <b>حالة فحص المحتوى الإباحي (v145)</b>\n\n"
-        f"{ce('dot_green' if OPENAI_API_KEY else 'red_badge')} OpenAI: <b>{'مفعّل' if OPENAI_API_KEY else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if NSFW_API_URL else 'red_badge')} Render ffmpeg: <b>{'مفعّل' if NSFW_API_URL else 'غير مضبوط'}</b>\n"
-        f"{ce('dot_green' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'red_badge')} Sightengine: <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'غير مضبوط'}</b>\n"
-        f"{ce('gear')} الحدود: explicit=<code>{NSFW_SCORE_EXPLICIT}</code> | sexy=<code>{NSFW_SCORE_SUGGESTIVE}</code> | parallel=<code>{'ON' if NSFW_PARALLEL_SE else 'OFF'}</code>\n"
-        f"{ce('doc')} OpenAI: <code>{safe_name(_NSFW_LAST_STATUS[:140])}</code>\n"
-        f"{ce('doc')} Sightengine: <code>{safe_name(_NSFW_LAST_SE_STATUS[:140])}</code>"
-    ),
-    _dev_stats_text=lambda: (
-        f"<blockquote>إحصائيات المطوّر (v145)</blockquote>\n"
-        f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
-        f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
-        f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
-        f"⇜ Sightengine ⇜ <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'معطّل'}</b>\n"
-        f"⇜ Render ffmpeg ⇜ <b>{'مفعّل' if NSFW_API_URL else 'معطّل'}</b>"
-    ),
-    _clear_cache_fn=lambda: (lambda n: (_NSFW_MEDIA_CACHE.clear(), _CHAT_OWNER_CACHE.clear(), n)[2])(len(_NSFW_MEDIA_CACHE)),
-)
-@router.message(Command("clearcache"))
-async def cmd_clear_nsfw_cache(message: Message) -> None:
-    if not message.from_user or message.from_user.id != DEV_ID:
-        return
-    n_media = len(_NSFW_MEDIA_CACHE)
-    _NSFW_MEDIA_CACHE.clear()
-    _CHAT_OWNER_CACHE.clear()
-    await safe_answer(message, f"{ce('check')} تم تفريغ كاش الفحص (<code>{n_media}</code> صورة) وكاش الملاك.")
-
-
-@router.message(Command("stats"))
-async def cmd_dev_global_stats(message: Message) -> None:
-    if not message.from_user or message.from_user.id != DEV_ID:
-        return
-    try:
-        groups = get_db().list_groups() if hasattr(get_db(), "list_groups") else []
-        g_cnt = len(groups)
-    except Exception:
-        g_cnt = -1
-    txt = (
-        f"<blockquote>إحصائيات المطوّر (v145)</blockquote>\n"
-        f"⇜ المجموعات المسجّلة ⇜ <code>{g_cnt if g_cnt >= 0 else 'N/A'}</code>\n"
-        f"⇜ كاش الصور المفحوصة ⇜ <code>{len(_NSFW_MEDIA_CACHE)}</code>\n"
-        f"⇜ مجموعات الوضع الليلي ⇜ <code>{len(_NIGHT_MODE_CHATS)}</code>\n"
-        f"⇜ OpenAI ⇜ <b>{'مفعّل' if OPENAI_API_KEY else 'معطّل'}</b>\n"
-        f"⇜ Sightengine ⇜ <b>{'مفعّل' if (SIGHTENGINE_USER and SIGHTENGINE_SECRET) else 'معطّل'}</b>\n"
-        f"⇜ Render ffmpeg ⇜ <b>{'مفعّل' if NSFW_API_URL else 'معطّل'}</b>"
-    )
-    await safe_answer(message, txt)
 
 if __name__ == "__main__":
     asyncio.run(main())
