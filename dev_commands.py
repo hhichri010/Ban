@@ -1,4 +1,4 @@
-"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v138).
+"""dev_commands.py — Standalone 60+ Developer Command Suite for BanShield AI (v139).
 
 All commands are slashless Arabic, decorated with verified Telegram custom emojis
 via ce()/ce_id() injected from spam_title_bot.py, and persisted to dev_state.json.
@@ -205,7 +205,7 @@ def _dev_menu_kb(page: int = 1) -> InlineKeyboardMarkup:
             btn("4" if page != 4 else "(4)", style="primary" if page != 4 else "danger", callback_data="devm:4"),
         ],
         [
-            btn("إغلاق اللوحة", style="danger", callback_data="devm:close", emoji_id=_ce_id("close_circle_red")),
+            btn("إغلاق اللوحة", style="danger", callback_data="devm:close"),
         ],
     ])
 
@@ -224,11 +224,15 @@ async def cb_dev_menu(cb: CallbackQuery) -> None:
         await cb.answer()
         return
     pg = int(act) if act.isdigit() else 1
-    try:
-        await cb.message.edit_text(_dev_menu_text(pg), parse_mode="HTML", reply_markup=_dev_menu_kb(pg))
-    except TelegramAPIError:
-        pass
     await cb.answer()
+    sev = _ctx.get("safe_edit_view")
+    if callable(sev):
+        await sev(cb.message, _dev_menu_text(pg), _dev_menu_kb(pg))
+    else:
+        try:
+            await cb.message.edit_text(_dev_menu_text(pg), parse_mode="HTML", reply_markup=_dev_menu_kb(pg))
+        except TelegramAPIError:
+            pass
 
 
 def _extract_target_id(message: Message, arg: str) -> int | None:
@@ -801,7 +805,7 @@ async def handle_dev_command(message: Message, bot: Bot, raw_text: str) -> bool:
         m = await sa(message, f"{_ce('loading_blue')} جاري الفحص...")
         ms = int((time.perf_counter() - t0) * 1000)
         res = (
-            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v138)</b></blockquote>\n"
+            f"<blockquote>{_ce('bolt_blue')} <b>حالة النظام (v139)</b></blockquote>\n"
             f"{_ce('pulse')} السرعة ⇜ <code>{ms} ms</code>\n"
             f"{_ce('clock_24')} التشغيل ⇜ <code>{_dev_uptime_str()}</code>\n"
             f"{_ce('group_pill')} المجموعات ⇜ <code>{len(STATE['tracked_groups'])}</code>"

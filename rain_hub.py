@@ -1,4 +1,4 @@
-"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v138) for BanShield AI."""
+"""rain_hub.py — Exact Rain / مسلم-style Arabic Command Hub (v139) for BanShield AI."""
 from __future__ import annotations
 
 import random
@@ -255,14 +255,14 @@ def _build_cmds_kb(active: int = 0) -> InlineKeyboardMarkup:
             btn(_lbl(6), style="primary" if active != 6 else "danger", callback_data="rcmd:6"),
         ],
         [
-            btn("القفل والفتح", style="success", callback_data="rcmd:locks:0", emoji_id=_ce_id("lock_shield")),
-            btn("التفعيل والتعطيل", style="success", callback_data="rcmd:toggles", emoji_id=_ce_id("bolt_blue")),
+            btn("القفل والفتح", style="success", callback_data="rcmd:locks:0"),
+            btn("التفعيل والتعطيل", style="success", callback_data="rcmd:toggles"),
         ],
     ]
     ch_url = dev_commands.get_channel_url()
     if ch_url:
-        rows.append([btn("قناة التحديثات", style="primary", url=ch_url, emoji_id=_ce_id("sparkle"))])
-    rows.append([btn("إخفاء الأوامر", style="danger", callback_data="rcmd:hide", emoji_id=_ce_id("close_circle_red"))])
+        rows.append([btn("قناة التحديثات", style="primary", url=ch_url)])
+    rows.append([btn("إخفاء الأوامر", style="danger", callback_data="rcmd:hide")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -285,8 +285,8 @@ def _build_locks_kb(chat_id: int, page: int = 0) -> InlineKeyboardMarkup:
             btn(f"{label} ⇜", style="success", callback_data=f"rlk:{key}:{page}"),
         ])
     rows.append([btn("التالي" if page == 0 else "السابق", style="primary", callback_data=f"rcmd:locks:{1 if page == 0 else 0}")])
-    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home", emoji_id=_ce_id("crest"))])
-    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide", emoji_id=_ce_id("close_circle_red"))])
+    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
+    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -316,8 +316,8 @@ def _build_toggles_kb(chat_id: int) -> InlineKeyboardMarkup:
             btn(f"تعطيل {label}", style="danger", callback_data=f"rtg:{key}:0"),
             btn(f"تفعيل {label}", style="primary", callback_data=f"rtg:{key}:1"),
         ])
-    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home", emoji_id=_ce_id("crest"))])
-    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide", emoji_id=_ce_id("close_circle_red"))])
+    rows.append([btn("القائمة الرئيسية", style="primary", callback_data="rcmd:home")])
+    rows.append([btn("إخفاء الأمر", style="danger", callback_data="rcmd:hide")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -376,11 +376,15 @@ async def cb_rain_cmds(cb: CallbackQuery) -> None:
         pg = int(act) if act.isdigit() else 1
         txt = _cmds_page_text(pg, cb.from_user.full_name, dev_commands.is_any_dev(cb.from_user.id))
         kb = _build_cmds_kb(pg)
-    try:
-        await cb.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
-    except TelegramAPIError:
-        pass
     await cb.answer()
+    sev = _ctx.get("safe_edit_view")
+    if callable(sev):
+        await sev(cb.message, txt, kb)
+    else:
+        try:
+            await cb.message.edit_text(txt, parse_mode="HTML", reply_markup=kb)
+        except TelegramAPIError:
+            pass
 
 
 @rain_router.callback_query(F.data.startswith("rlk:"))
@@ -402,11 +406,11 @@ async def cb_rain_lock_toggle(cb: CallbackQuery, bot: Bot) -> None:
     else:
         lk = _ctx["_CHAT_LOCKS"].setdefault(cid, set())
         (lk.discard if key in lk else lk.add)(key)
+    await cb.answer("تم التحديث.")
     try:
         await cb.message.edit_reply_markup(reply_markup=_build_locks_kb(cid, pg))
     except TelegramAPIError:
         pass
-    await cb.answer("تم التحديث.")
 
 
 @rain_router.callback_query(F.data.startswith("rtg:"))
