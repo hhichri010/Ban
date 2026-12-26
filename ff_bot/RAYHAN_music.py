@@ -32,7 +32,7 @@ try:
 except ImportError:  # /say will tell the user to install it
     edge_tts = None
 
-BOT_NAME = "RAYHAN"
+BOT_NAME = "BanShield"
 WELCOME_FILE = "RAYHAN_welcome.mp3"   # put next to this script; played on the mic after joining a squad
 WELCOME_DELAY = 3.0                 # seconds after joining before the welcome sound plays
 WELCOME_REPEAT_GAP = 60
@@ -276,28 +276,49 @@ def _has_bangla(text: str) -> bool:
     return any("\u0980" <= ch <= "\u09FF" for ch in text)
 
 
+_LAST_TTS_ERR: str = ""
+
+
+def _has_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06ff" or "\u0750" <= ch <= "\u077f" for ch in (text or ""))
+
+
 async def generate_tts_audio(text: str) -> Optional[str]:
-    """Generate a TTS mp3 with edge-tts. Returns the file path or None."""
+    """Generate a TTS mp3 with edge-tts (Arabic, Bangla, English). Returns file path or None."""
+    global _LAST_TTS_ERR
+    _LAST_TTS_ERR = ""
     if edge_tts is None:
+        _LAST_TTS_ERR = "edge-tts not installed"
         _err("[TTS] edge-tts is not installed")
         return None
     text = (text or "").strip()
     if not text:
+        _LAST_TTS_ERR = "empty text"
         return None
-    voice = "bn-BD-NabanitaNeural" if _has_bangla(text) else "en-US-ChristopherNeural"
-    fd, tmp_mp3 = tempfile.mkstemp(suffix=".mp3", prefix="RAYHAN_tts_")
-    os.close(fd)
-    try:
-        communicate = edge_tts.Communicate(text[:TTS_MAX_CHARS], voice, rate="-5%", pitch="+0Hz")
-        await communicate.save(tmp_mp3)
-        if os.path.exists(tmp_mp3) and os.path.getsize(tmp_mp3) > 500:
-            return tmp_mp3
-    except Exception as e:
-        _err(f"[TTS] {e}")
-    try:
-        os.remove(tmp_mp3)
-    except Exception:
-        pass
+    if _has_arabic(text):
+        voices = ["ar-TN-ReemNeural", "ar-SA-HamedNeural"]
+    elif _has_bangla(text):
+        voices = ["bn-BD-NabanitaNeural"]
+    else:
+        voices = ["en-US-ChristopherNeural"]
+
+    for voice in voices:
+        fd, tmp_mp3 = tempfile.mkstemp(suffix=".mp3", prefix="RAYHAN_tts_")
+        os.close(fd)
+        try:
+            communicate = edge_tts.Communicate(text[:TTS_MAX_CHARS], voice, rate="-5%", pitch="+0Hz")
+            await communicate.save(tmp_mp3)
+            if os.path.exists(tmp_mp3) and os.path.getsize(tmp_mp3) > 500:
+                _LAST_TTS_ERR = ""
+                return tmp_mp3
+            _LAST_TTS_ERR = f"{voice}: empty audio"
+        except Exception as e:
+            _LAST_TTS_ERR = str(e)[:60]
+            _err(f"[TTS:{voice}] {e}")
+        try:
+            os.remove(tmp_mp3)
+        except Exception:
+            pass
     return None
 
 
@@ -790,8 +811,10 @@ class MusicPlayer:
             await self.stop_voice()
             res = await send_voice_server(self.room_id, self.region)
             if not res or not isinstance(res.get(1), str) or not isinstance(res.get(2), int):
+                self.last_voice_error = "voice dispatcher failed"
                 _err("Could not get the voice server")
                 return False
+            self.last_voice_error = ""
             self._ready = asyncio.Event()
             self.voice_task = asyncio.create_task(
                 self._run_voice_session(res[1], res[2], self.room_id, self.bot_uid, self._ready)
@@ -924,6 +947,7 @@ class MusicPlayer:
         except asyncio.CancelledError:
             pass
         except Exception as e:
+            self.last_voice_error = str(e)[:60]
             _err(f"Voice session error: {e}")
         finally:
             ready.set()  # never leave ensure_voice() waiting
@@ -1495,7 +1519,8 @@ class MusicPlayer:
             return
         mp3 = await generate_tts_audio(text)
         if not mp3:
-            await reply(_m(f"[FF0000]{BOT_NAME} [FFFFFF]TTS failed!"))
+            reason = _LAST_TTS_ERR or "unknown"
+            await reply(_m(f"[FF0000]{BOT_NAME} [FFFFFF]TTS failed: [FFFF00]{reason}"))
             return
         self.overlay = (mp3, True)
         self._interrupt()
@@ -1563,7 +1588,7 @@ def on_kicked():
 
 def is_music_command(message: str) -> bool:
     low = " ".join((message or "").lower().split())
-    return (low in ("/play2", "/stop2", "/stop 2", "/stop", "/music", "/pause", "/resume", "/vol", "/volume")
+    return (low in ("/play2", "/stop2", "/stop 2", "/stop", "/music", "/vdiag", "/pause", "/resume", "/vol", "/volume")
             or bool(_CMD_RE.match(low)) or bool(_VOL_RE.match(low)))
 
 
@@ -1618,7 +1643,24 @@ async def handle_command(message: str, reply):
                 "[FFFFFF]┣ ⬩➤ +50 or -50 [00FFFF]» volume 50%",
                 f"[FFFFFF]┣ ⬩➤ Volume: [00FF00]{player.volume}%",
                 "[FFFFFF]┣ ⬩➤ /say <text> [00FFFF]» bot speaks",
+                f"[FFFFFF]┣ ⬩➤ /vdiag [00FFFF]» voice check",
                 f"[FF0000]{BOT_NAME} [FFFFFF]Status: [00FF00]{player.status_text()}",
+            )
+        )
+        return
+
+    if low == "/vdiag":
+        ff_ok = "OK" if _ffmpeg_exe() else "MISSING"
+        tts_ok = "OK" if edge_tts is not None else "MISSING"
+        v_ok = "ON" if player.voice_running else "OFF"
+        verr = (getattr(player, "last_voice_error", "") or "-")[:40]
+        await reply(
+            _m(
+                "[00FFFF]━━ VOICE DIAG ━━",
+                f"[FFFFFF]┣ ⬩➤ Region: [FFD700]{player.region} [FFFFFF]| Room: [FFD700]{bool(player.room_id)}",
+                f"[FFFFFF]┣ ⬩➤ Voice: [00FF00]{v_ok} [FFFFFF]| Err: [FF6666]{verr}",
+                f"[FFFFFF]┣ ⬩➤ FFmpeg: [00FF00]{ff_ok} [FFFFFF]| TTS: [00FF00]{tts_ok}",
+                f"[FFFFFF]┣ ⬩➤ Devs: [00FFFF]@h7_08 [FFFFFF]& [00FFFF]@Wael_dokx",
             )
         )
         return

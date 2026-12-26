@@ -671,7 +671,10 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
         f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
-        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/stop</code> | <code>يوت اسم</code> (1–5)"
+        f"{_ce('dot_lime')} داخل الفريق: <code>/play اسم</code> (مايك مباشر) | <code>/say نص</code> | <code>/vdiag</code> | <code>يوت اسم</code> (1–5)\n\n"
+        f"{_ce('crown')} <b>المطورين والتواصل:</b>\n"
+        f"{_ce('dot_lime')} @h7_08\n"
+        f"{_ce('dot_lime')} @Wael_dokx"
     )
     return "\n".join(lines)
 
@@ -697,6 +700,10 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
         [
             _mk_btn("الأصدقاء المؤقتين", style="primary", callback_data="ff:list", emoji_key="crown"),
             _mk_btn("الميوزك والصوتيات", style="primary", callback_data="ff:music", emoji_key="sparkle"),
+        ],
+        [
+            _mk_btn("المطور @h7_08", style="primary", url="https://t.me/h7_08", emoji_key="admin"),
+            _mk_btn("المطور @Wael_dokx", style="primary", url="https://t.me/Wael_dokx", emoji_key="admin"),
         ],
         [
             _mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross"),

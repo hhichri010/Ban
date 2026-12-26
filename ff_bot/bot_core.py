@@ -2507,11 +2507,11 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ /mimic_on /off [00FFFF]» تقليد الرقصات
 [B][C][9370DB]━━━━━━━━━━━━━━━"""
 
-                    h9 = """[B][C][FFD700]════════════════
-[C][B][FFFFFF]★ S A M I  T C P   B O T ★
-[B][C][FFD700]════════════════
-[FF0000][B] LOL
-[B][C][FFD700]════════════════"""
+                    h9 = """[B][C][FFD700]━━ DEVELOPERS ━━
+[C][B][FFFFFF]┣ ⬩➤ TG: [00FFFF]@h7_08
+[C][B][FFFFFF]┣ ⬩➤ TG: [00FFFF]@Wael_dokx
+[C][B][FFFFFF]┣ ⬩➤ [00FF00]/dev [FFFFFF]للتواصل
+[B][C][FFD700]━━━━━━━━━━━━━━━"""
 
                     for m in (h1, h2, h3, h4, h5, h6, h7, h8, h9):
                         try:
@@ -2521,6 +2521,21 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await asyncio.sleep(HELP_DELAY)
                         except Exception:
                             pass
+
+                # /dev - Developers contact info
+                if inPuTMsG.strip().lower() in ("/dev", "/devs", "/developer", "/developers", "المطور", "المطورين"):
+                    dev_box = _neon_box(
+                        "DEVELOPERS",
+                        [
+                            "┣ ⬩➤ [FFFFFF]BanShield FF Bot",
+                            "┣ ⬩➤ [FFFFFF]للتواصل مع المطورين:",
+                            "┣ ⬩➤ [00FFFF]Telegram: @h7_08",
+                            "┣ ⬩➤ [00FFFF]Telegram: @Wael_dokx",
+                        ],
+                    )
+                    P = await SEndMsG(XX, dev_box, uid, chat_id, key, iv)
+                    if P:
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
                 # /admin
