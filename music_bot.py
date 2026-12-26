@@ -1067,7 +1067,7 @@ async def _download_other_video_async(url: str, timeout_s: int = 25) -> tuple[by
 
 
 @music_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.text.regexp(r"^\s*فيديو(?:\s+(.+))?\s*$"),
 )
 async def on_video_trigger(message: Message, bot: Bot) -> None:
@@ -1220,7 +1220,7 @@ async def on_video_trigger(message: Message, bot: Bot) -> None:
 
 
 @music_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.reply_to_message.video,
     F.text.regexp(r"^\s*صوت\s*$"),
 )
@@ -1499,7 +1499,7 @@ async def _search_shazam_fast(query: str, limit: int = 5) -> list[TrackItem]:
 
 
 @music_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.text.regexp(r"^\s*(?:يوت|سبوتيفاي|سبوتي)(?:\s+(.+))?\s*$"),
 )
 async def on_yout_trigger(message: Message) -> None:
@@ -2059,7 +2059,7 @@ async def _fetch_cover_bytes(url: str) -> bytes | None:
 
 
 @music_router.message(
-    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
+    F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE}),
     F.reply_to_message,
     F.text.regexp(r"^\s*(?:ال)?غلاف\s*$"),
 )

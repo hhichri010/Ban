@@ -103,6 +103,65 @@ ADMIN_UIDS = {u: g for u, g in ADMIN_LIST if u}
 
 admin_uid = next(iter(ADMIN_UIDS), "2163638507")   # الأدمن الرئيسي
 
+# ── BanShield runtime hooks (managed by ff_panel.py) ──
+_stop_requested = False
+LIVE_SERVER_URL = ""
+LIVE_RELEASE_VERSION = "OB56"
+_yt_pending = {}        # (uid, chat_id) -> list of {title, duration, url, channel}
+_on_ff_yt_select = None # optional async callback(sender_uid, item_dict)
+
+
+def _ff_api_urls(path: str) -> list:
+    path = "/" + path.lstrip("/")
+    bases = []
+    if LIVE_SERVER_URL:
+        bases.append(LIVE_SERVER_URL.rstrip("/"))
+    for b in (
+        "https://clientbp.common.ggbluefox.com",
+        "https://clientbp.ggblueshark.com",
+        "https://clientbp.ppmainecoonghj.com",
+        "https://client.ind.freefiremobile.com",
+        "https://client.us.freefiremobile.com",
+    ):
+        if b not in bases:
+            bases.append(b)
+    return [b + path for b in bases]
+
+
+def _yt_search_sync(query: str, limit: int = 5) -> list:
+    try:
+        import yt_dlp
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "skip_download": True,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+        entries = (info or {}).get("entries") or []
+        out = []
+        for e in entries[:limit]:
+            if not e:
+                continue
+            vid = e.get("id") or ""
+            url = e.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
+            if url and not url.startswith("http"):
+                url = f"https://www.youtube.com/watch?v={url}"
+            dur = e.get("duration") or 0
+            m, s = divmod(int(dur), 60) if dur else (0, 0)
+            out.append({
+                "title": str(e.get("title") or "Unknown")[:48],
+                "duration": f"{m}:{s:02d}" if dur else "?",
+                "url": url,
+                "channel": str(e.get("uploader") or e.get("channel") or "")[:24],
+            })
+        return out
+    except Exception as exc:
+        print(f"[YT_SEARCH_ERR] {exc}")
+        return []
+
+
 
 def is_admin_uid(check_uid):
     return str(check_uid) in ADMIN_UIDS
@@ -1286,40 +1345,64 @@ async def send_friend_request(target_uid, token, region):
         kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
-        ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size)).hex()
-        url = "https://clientbp.ggpolarbear.com/RequestAddingFriend"
+        ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size))
+        rel = LIVE_RELEASE_VERSION or "OB56"
         headers = {
-            "Authorization": f"Bearer {token}", "X-Unity-Version": "2018.4.11f1",
-            "X-GA": "v1 1", "ReleaseVersion": "OB55",
+            "Authorization": f"Bearer {token}",
+            "X-Unity-Version": "2018.4.11f1",
+            "X-GA": "v1 1",
+            "ReleaseVersion": rel,
             "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)"
+            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
         }
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, headers=headers, data=bytes.fromhex(ep), ssl=False) as r:
-                return (True, "✅ تم إرسال طلب الصداقة") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
+        last_err = ""
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for url in _ff_api_urls("/RequestAddingFriend"):
+                try:
+                    async with session.post(url, headers=headers, data=ep, ssl=False) as r:
+                        if r.status in (200, 201):
+                            return True, "✅ تم إرسال طلب الصداقة"
+                        last_err = f"الحالة: {r.status} ({url.split('/')[2]})"
+                except Exception as exc:
+                    last_err = f"{url.split('/')[2]}: {exc}"
+        return False, f"❌ تعذر الإرسال: {last_err}"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
 
 async def remove_friend(target_uid, token, region):
     try:
-        import  RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
+        import RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
         msg = RemoveFriend_Req_pb2.RemoveFriend()
-        msg.AuthorUid = int(admin_uid)
+        author = bot_uid if str(bot_uid).isdigit() else admin_uid
+        msg.AuthorUid = int(author)
         msg.TargetUid = int(target_uid)
         kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
         eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
-        url = "https://clientbp.ggpolarbear.com/RemoveFriend"
+        rel = LIVE_RELEASE_VERSION or "OB56"
         headers = {
-            'Authorization': f"Bearer {token}", 'User-Agent': "Dalvik/2.1.0 (Linux; Android 9)",
-            'Content-Type': "application/x-www-form-urlencoded", 'X-Unity-Version': "2018.4.11f1",
-            'X-GA': "v1 1", 'ReleaseVersion': "OB55"
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Unity-Version": "2018.4.11f1",
+            "X-GA": "v1 1",
+            "ReleaseVersion": rel,
         }
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=eb, headers=headers, ssl=False) as r:
-                return (True, "✅ تم حذف الصديق") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
+        last_err = ""
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for url in _ff_api_urls("/RemoveFriend"):
+                try:
+                    async with session.post(url, data=eb, headers=headers, ssl=False) as r:
+                        if r.status in (200, 201):
+                            return True, "✅ تم حذف الصديق"
+                        last_err = f"الحالة: {r.status} ({url.split('/')[2]})"
+                except Exception as exc:
+                    last_err = f"{url.split('/')[2]}: {exc}"
+        return False, f"❌ تعذر الحذف: {last_err}"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1332,7 +1415,8 @@ async def check_banned(player_id):
             "referer": "https://ff.garena.com/en/support/",
             "x-requested-with": "B6FksShzIgjfrYImLpTsadjS86sddhFH"
         }
-        async with aiohttp.ClientSession() as session:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, headers=headers, ssl=False) as r:
                 if r.status == 200:
                     return True, await r.json()
@@ -1342,13 +1426,73 @@ async def check_banned(player_id):
 
 
 async def get_player_info(player_id):
+    # 1) Prefer Garena authenticated GetPlayerPersonalShow when bot token is active
+    if ToKen:
+        try:
+            enc_uid = Encrypt_ID(player_id)
+            raw = bytes.fromhex(f"08{enc_uid}1007")
+            kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
+            ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
+            eb = AES.new(kb, AES.MODE_CBC, ib).encrypt(pad(raw, AES.block_size))
+            rel = LIVE_RELEASE_VERSION or "OB56"
+            headers = {
+                "Authorization": f"Bearer {ToKen}",
+                "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)",
+                "Content-Type": "application/x-www-form-urlencoded",
+                "X-Unity-Version": "2018.4.11f1",
+                "X-GA": "v1 1",
+                "ReleaseVersion": rel,
+            }
+            timeout = aiohttp.ClientTimeout(total=10)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                for url in _ff_api_urls("/GetPlayerPersonalShow"):
+                    try:
+                        async with session.post(url, headers=headers, data=eb, ssl=False) as r:
+                            if r.status in (200, 201):
+                                body = await r.read()
+                                pkt_hex = body.hex()
+                                parsed_s = get_available_room(pkt_hex)
+                                if parsed_s:
+                                    pj = json.loads(parsed_s)
+                                    b1 = (pj.get("1") or {}).get("data") or {}
+                                    c6 = (pj.get("6") or {}).get("data") or {}
+                                    s9 = (pj.get("9") or {}).get("data") or {}
+                                    def _v(d, k, default=""):
+                                        return (d.get(k) or {}).get("data", default)
+                                    return True, {
+                                        "basicInfo": {
+                                            "accountId": _v(b1, "1", str(player_id)),
+                                            "nickname": _v(b1, "3", "Unknown"),
+                                            "region": _v(b1, "5", region or "ME"),
+                                            "level": _v(b1, "6", 0),
+                                            "liked": _v(b1, "21", 0),
+                                        },
+                                        "clanBasicInfo": {
+                                            "clanName": _v(c6, "2", ""),
+                                            "clanId": _v(c6, "1", ""),
+                                            "memberNum": _v(c6, "6", 0),
+                                            "capacity": _v(c6, "5", 0),
+                                        } if c6 else {},
+                                        "socialInfo": {
+                                            "signature": _v(s9, "9", ""),
+                                        },
+                                        "creditScoreInfo": {},
+                                        "petInfo": {},
+                                    }
+                    except Exception:
+                        continue
+        except Exception as exc:
+            print(f"[GetPlayerPersonalShow] fallback: {exc}")
+
+    # 2) Fallback public endpoint
     try:
+        timeout = aiohttp.ClientTimeout(total=10)
         url = f"https://nirob-x-info.vercel.app/info?uid={player_id}"
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, ssl=False) as r:
                 if r.status == 200:
                     return True, await r.json()
-                return False, f"فشل: {r.status}"
+                return False, f"فشل: {r.status} (شغّل بوت فري فاير أولاً لجلب المعلومات مباشرة من Garena)"
     except Exception as e:
         return False, f"خطأ: {str(e)}"
 
@@ -1828,7 +1972,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
     global emote_hijack, bot_uid
 
     ka_task = None
-    while True:
+    while not _stop_requested:
         try:
             reader, writer = await asyncio.open_connection(ip, int(port))
             online_writer = writer
@@ -2011,7 +2155,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
     print(f"📡 {region} → TCP CHAT connecting...")
 
     chat_ka_task = None
-    while True:
+    while not _stop_requested:
         try:
             reader, writer = await asyncio.open_connection(ip, int(port))
             whisper_writer = writer
@@ -3404,6 +3548,43 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /add <uid>
                 # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith(("يوت ", "/yt ", "اغنية ")):
+                    q_text = inPuTMsG.strip().split(" ", 1)[1].strip() if " " in inPuTMsG.strip() else ""
+                    if not q_text:
+                        reply = "[B][C][FFFF00]اكتب: يوت + اسم الأغنية"
+                    else:
+                        results = await asyncio.to_thread(_yt_search_sync, q_text, 5)
+                        if not results:
+                            reply = "[B][C][FF0000]ما لقيتش نتائج لليوتيوب."
+                        else:
+                            _yt_pending[(str(uid), str(chat_id))] = results
+                            lines = ["[B][C][00FFFF]اختر رقم الأغنية (1-5):"]
+                            for idx, it in enumerate(results, 1):
+                                lines.append(f"[FFFFFF]{idx}. {it['title']} ({it['duration']})")
+                            reply = "\n".join(lines)
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip() in ("1", "2", "3", "4", "5") and (str(uid), str(chat_id)) in _yt_pending:
+                    pick_idx = int(inPuTMsG.strip()) - 1
+                    saved = _yt_pending.pop((str(uid), str(chat_id)), [])
+                    if 0 <= pick_idx < len(saved):
+                        item = saved[pick_idx]
+                        reply = (
+                            f"[B][C][00FF00]🎵 {item['title']}\n"
+                            f"[FFFFFF]⏱ {item['duration']} | {item['channel']}\n"
+                            f"[00FFFF]{item['url']}"
+                        )
+                        if _on_ff_yt_select is not None:
+                            try:
+                                asyncio.create_task(_on_ff_yt_select(str(uid), item))
+                            except Exception:
+                                pass
+                    else:
+                        reply = "[B][C][FF0000]رقم غير صالح."
+                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
                 elif inPuTMsG.strip().startswith("/add ") and is_admin_uid(uid):
                     parts = inPuTMsG.strip().split()
                     if len(parts) >= 2 and parts[1].isdigit():

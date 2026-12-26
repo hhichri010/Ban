@@ -190,8 +190,15 @@ class FFBotController:
                 logger.exception("FF lazy import failed")
                 return False, self.last_error
 
+            try:
+                _, _bc = _lazy_import_ff()
+                _bc._stop_requested = False
+            except Exception:
+                pass
             self.status = "connecting"
             self.last_error = ""
+            self.online_addr = ""
+            self.chat_addr = ""
             self.region = region_pref
             self.started_at = time.monotonic()
             self._runner_task = asyncio.create_task(self._run_session(uid, pw, region_pref), name="ff_tcp_runner")
@@ -220,6 +227,9 @@ class FFBotController:
             bot_core.bot_uid = self.bot_uid
             bot_core.ToKen = self.token
             bot_core.region = self.region
+            bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
+            bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
+            bot_core._stop_requested = False
 
             key = result["key"]
             iv = result["iv"]
@@ -278,22 +288,34 @@ class FFBotController:
             self._online_task = None
             if self.status != "error":
                 self.status = "stopped"
+                self.online_addr = ""
+                self.chat_addr = ""
             self.started_at = None
 
     async def stop(self) -> tuple[bool, str]:
         async with self._lock:
+            try:
+                _, _bc = _lazy_import_ff()
+                _bc._stop_requested = True
+                for w_name in ("online_writer", "whisper_writer"):
+                    w = getattr(_bc, w_name, None)
+                    if w is not None:
+                        try:
+                            w.close()
+                        except Exception:
+                            pass
+                        setattr(_bc, w_name, None)
+            except Exception:
+                pass
+
             tasks = [self._chat_task, self._online_task, self._runner_task]
             active = [t for t in tasks if t and not t.done()]
-            if not active:
-                self.status = "stopped"
-                self.started_at = None
-                return False, "بوت فري فاير متوقف أصلاً."
 
             for t in active:
                 t.cancel()
             for t in active:
                 try:
-                    await asyncio.wait_for(t, timeout=5.0)
+                    await asyncio.wait_for(t, timeout=3.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                     pass
 
@@ -302,6 +324,12 @@ class FFBotController:
             self._runner_task = None
             self.status = "stopped"
             self.started_at = None
+            self.online_addr = ""
+            self.chat_addr = ""
+            self.token = ""
+            self.last_error = ""
+            if not active:
+                return False, "تم تصفير الحالة (البوت متوقف)."
             return True, "تم إيقاف بوت فري فاير بنجاح."
 
     async def restart(self) -> tuple[bool, str]:
@@ -434,7 +462,8 @@ def build_ff_panel_text() -> str:
         f"{_ce('dot_lime')} <code>/ffadd UID</code> — إرسال طلب صداقة\n"
         f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
         f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
-        f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان"
+        f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
+        f"{_ce('dot_lime')} داخل شات فري فاير: <code>يوت اسم الأغنية</code> ثم اختر 1–5"
     )
     return "\n".join(lines)
 

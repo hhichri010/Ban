@@ -584,4 +584,5 @@ async def do_login(uid, password, region_pref="BD", client_ip=None):
             "clan_id":      None,
             "clan_data":    None,
             "server_url":   base,
+            "release_version": rel,
         }
