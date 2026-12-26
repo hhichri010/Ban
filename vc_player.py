@@ -1098,7 +1098,7 @@ async def _send_vc_card(bot: Bot, chat_id: int, track: VCTrack, pos: int = 0) ->
 )
 @vc_router.message(
     F.chat.type.in_({ChatType.GROUP, ChatType.SUPERGROUP}),
-    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s*$"),
+    F.text.regexp(r"^\s*(?:ال[اأ]وامر|[اأ]وامر)\s+(?:ال)?ميوزك\s*$|^\s*ميوزك\s*$"),
 )
 async def on_vc_commands_menu(message: Message) -> None:
     await _reply_banner(message, _menu_text("main"), _menu_main_kb(message.chat.id), filename="suraaki_menu.jpg")
