@@ -145,9 +145,21 @@ def _save_ff_wl() -> None:
 _load_ff_wl()
 
 
-async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid):
-    """Play Level 100 emote (909042007) automatically after joining a squad."""
+_KNOWN_SQUAD_UIDS: set[int] = set()
+_LVL100_DANCED_SQUADS: dict[str, float] = {}
+
+
+async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None):
+    """Play Level 100 emote (909042007) ONCE only per squad join (with 30m cooldown)."""
     try:
+        sq_key = str(_host_uid or "default")
+        now = time.time()
+        last = _LVL100_DANCED_SQUADS.get(sq_key, 0.0)
+        if now - last < 1800:
+            return
+        _LVL100_DANCED_SQUADS[sq_key] = now
+        if len(_LVL100_DANCED_SQUADS) > 50:
+            _LVL100_DANCED_SQUADS.clear()
         await asyncio.sleep(1.8)
         if not _bot_uid or online_writer is None or online_writer.is_closing():
             return
@@ -256,7 +268,11 @@ def _wrap_neon_reply(title: str, text: str, max_len: int = 36) -> str:
         lines = ["ما قدرتش نجاوبك تو، عاود جرب"]
     return _neon_box(title, lines)
 _ff_sound_level = 100
-_NEON_COLORS = ["00FFFF", "FF1493", "32CD32", "FFD700", "FF69B4", "9370DB", "00FF7F", "FF4500", "1E90FF"]
+_NEON_COLORS = [
+    "00FFFF", "FF1493", "32CD32", "FFD700", "FF69B4",
+    "9370DB", "00FF7F", "FF4500", "1E90FF", "ADFF2F",
+    "FF00FF", "00CED1", "FFA500", "7FFF00", "DC143C",
+]
 _neon_idx = 0
 
 
@@ -270,10 +286,12 @@ def _next_neon() -> str:
 def _neon_box(title: str, lines: list) -> str:
     c = _next_neon()
     c2 = _next_neon()
-    out = [f"[B][C][{c}]━━━ {title} ━━━"]
+    c3 = _next_neon()
+    out = [f"[B][C][{c}]╔══✦ [{c3}]{title}[{c}] ✦══╗"]
     for ln in lines:
-        out.append(f"[C][B][FFFFFF]┣ ⬩➤ [{c2}]{ln}")
-    out.append(f"[B][C][{c}]━━━━━━━━━━━━━━━━━━")
+        lc = _next_neon() if len(lines) <= 6 else c2
+        out.append(f"[C][B][{c}]┣ ⬩➤ [{lc}]{ln}")
+    out.append(f"[B][C][{c}]╚══════════════════╝")
     return "\n".join(out)
 
 
@@ -795,6 +813,26 @@ WELCOME_TEXT = (
 WELCOMED = {}
 
 
+def _build_dox_welcome_banner() -> str:
+    c1 = _next_neon()
+    c2 = _next_neon()
+    c3 = _next_neon()
+    c4 = _next_neon()
+    return (
+        f"[B][C][{c1}]╔════ ★ ═══╗\n"
+        f"[B][C][{c2}]  ✦ D O X   B O T ✦\n"
+        f"[B][C][{c3}]  ⚡ F A S T • N E O N ⚡\n"
+        f"[B][C][{c1}]╚════ ★ ═══╝\n"
+        f"[B][C][{c4}]╭── FEATURES ──╮\n"
+        f"[B][FFFFFF]  ⬩➤ [{c2}]/info<uid> [FFFFFF]» @FfDataInfo_bot\n"
+        f"[B][FFFFFF]  ⬩➤ [{c3}]دوكس <سؤالك> [FFFFFF]» DOX AI\n"
+        f"[B][FFFFFF]  ⬩➤ [{c2}]/5 [FFFFFF]• [{c3}]/luck [FFFFFF]• [{c4}]/roll\n"
+        f"[B][FFFFFF]  ⬩➤ [{c2}]/help [FFFFFF]• [{c3}]/dev\n"
+        f"[B][C][{c4}]╰────────────╯\n"
+        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]| [{c3}]@Wael_dokx"
+    )
+
+
 async def send_welcome(chat_code, key, iv, delay=None):
     now = time.time()
     last = WELCOMED.get(chat_code)
@@ -802,7 +840,7 @@ async def send_welcome(chat_code, key, iv, delay=None):
         return
     WELCOMED[chat_code] = now
     await asyncio.sleep(WELCOME_DELAY if delay is None else delay)
-    await safe_send_message(0, WELCOME_TEXT, None, chat_code, key, iv)
+    await safe_send_message(0, _build_dox_welcome_banner(), None, chat_code, key, iv)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1240,7 +1278,7 @@ async def send_sticker_packet(target_uid, chat_id, key, iv, nickname="SHAKIB-T�
                 8: f'{{"StickerStr" : "{sticker_value}", "type":"Sticker"}}',
                 9: {
                     1: f"[C][B][FF0000]{nickname}", 2: get_random_avatar(), 4: 330, 5: 827001007,
-                    8: "SHAKIB-Tᴄᴩ TEAM", 10: 1, 11: 66, 12: 66, 13: {1: 2},
+                    8: "DOX TEAM", 10: 1, 11: 66, 12: 66, 13: {1: 2},
                     14: {1: 1158053040, 2: 8, 3: b"\x10\x15\x08\x0a\x0b\x15\x0c\x0f\x11\x04\x07\x02\x03\x0d\x0e\x12\x01\x05\x06"}
                 },
                 10: "en", 13: {2: 2, 3: 1}, 14: {}
@@ -1343,7 +1381,7 @@ async def convert_kyro_to_your_system(target_uid, chat_id, key, iv, nickname="SH
                 8: f'{{"TitleID":{title_id},"type":"Title"}}',
                 9: {
                     1: f"[C][B][FF0000]{nickname}", 2: get_random_avatar(), 4: 330, 5: 827001007,
-                    8: "SHAKIB-Tᴄᴩ TEAM", 10: 1, 11: 1, 13: {1: 2},
+                    8: "DOX TEAM", 10: 1, 11: 1, 13: {1: 2},
                     14: {1: 1158053040, 2: 8, 3: b"\x10\x15\x08\x0a\x0b\x15\x0c\x0f\x11\x04\x07\x02\x03\x0d\x0e\x12\x01\x05\x06"}
                 },
                 10: "en", 13: {2: 2, 3: 1}, 14: {}
@@ -2289,7 +2327,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
-                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid))
+                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g))
 
                         try:
                             p1 = await DEVIL1(uid_g, key, iv)
@@ -2679,6 +2717,11 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             pass
 
                 # /dev - Developers contact info
+                if uid and str(uid).isdigit():
+                    if len(_KNOWN_SQUAD_UIDS) > 12:
+                        _KNOWN_SQUAD_UIDS.clear()
+                    _KNOWN_SQUAD_UIDS.add(int(uid))
+
                 if inPuTMsG.strip().lower() in ("/dev", "/devs", "/developer", "/developers", "المطور", "المطورين"):
                     dev_box = _neon_box(
                         "DEVELOPERS",
@@ -2694,25 +2737,22 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # Fun commands & Whitelist (v149)
-                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob"):
-                    _bx1 = _neon_box("YOU NOB", [
-                        "1 Year  » Rookie",
-                        "2 Years » Soldier",
-                        "3 Years » Veteran",
-                        "4 Years » Heroic",
-                        "5 Years » Grandmaster",
-                    ])
-                    _bx2 = _neon_box("FF 6-10 YEARS", [
-                        "6 Years » Old Legend",
-                        "7 Years » Mythic OG",
-                        "8 Years » OG King",
-                        "9 Years » Immortal",
-                        "10 Years » FF Legend (10Y)",
-                    ])
-                    for _bx in (_bx1, _bx2):
-                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-                        await asyncio.sleep(0.4)
+                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب"):
+                    await safe_send_message(XX, "[B][C][FFD700]YOU NOB", uid, chat_id, key, iv)
+                    await asyncio.sleep(0.35)
+                    _year_titles = [
+                        905090075, 904990072, 904990069, 905190079,
+                        904090014, 904090015, 904090024, 904090025,
+                        904090026, 904090027, 904990070, 904990071,
+                    ]
+                    for _tid in _year_titles:
+                        try:
+                            _tp = await convert_kyro_to_your_system(uid, chat_id, key, iv, nickname="DOX", title_id=_tid)
+                            if _tp:
+                                await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
+                            await asyncio.sleep(0.35)
+                        except Exception as _te:
+                            print(f"[DOX NOB TITLE] {_te}")
 
                 elif inPuTMsG.strip().lower() in ("/luck", "حظ"):
                     import random as _rnd
