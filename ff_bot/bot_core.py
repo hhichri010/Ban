@@ -149,10 +149,10 @@ _KNOWN_SQUAD_UIDS: set[int] = set()
 _LVL100_DANCED_SQUADS: dict[str, float] = {}
 
 
-async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None):
-    """Play Level 100 emote (909042007) ONCE only per squad join (with 30m cooldown)."""
+async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, _chat_id=None):
+    """On squad join (once per 30m): send Level 100 emote to bot + squad members & send a Title card."""
     try:
-        sq_key = str(_host_uid or "default")
+        sq_key = str(_host_uid or _chat_id or "default")
         now = time.time()
         last = _LVL100_DANCED_SQUADS.get(sq_key, 0.0)
         if now - last < 1800:
@@ -160,12 +160,48 @@ async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None):
         _LVL100_DANCED_SQUADS[sq_key] = now
         if len(_LVL100_DANCED_SQUADS) > 50:
             _LVL100_DANCED_SQUADS.clear()
+
+        if _bot_uid:
+            try:
+                _KNOWN_SQUAD_UIDS.add(int(_bot_uid))
+            except Exception:
+                pass
+        if _host_uid:
+            try:
+                _KNOWN_SQUAD_UIDS.add(int(_host_uid))
+            except Exception:
+                pass
+
         await asyncio.sleep(1.8)
-        if not _bot_uid or online_writer is None or online_writer.is_closing():
+        if online_writer is None or online_writer.is_closing():
             return
-        _pkt = await Emote_k(int(_bot_uid), 909042007, _key, _iv, _region)
-        if _pkt:
-            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
+
+        # 1) Send Level 100 emote (909042007) once to bot + tracked squad UIDs
+        for _t in list(_KNOWN_SQUAD_UIDS)[:8]:
+            try:
+                _pkt = await Emote_k(int(_t), 909042007, _key, _iv, _region)
+                if _pkt:
+                    await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
+                await asyncio.sleep(0.15)
+            except Exception:
+                pass
+
+        # 2) Send 10-Year Title card on squad join if chat_id is available
+        if _chat_id:
+            await asyncio.sleep(0.6)
+            try:
+                _tp = await convert_kyro_to_your_system(
+                    int(_bot_uid or _host_uid or 0),
+                    int(_chat_id),
+                    _key,
+                    _iv,
+                    nickname="ᴮᴼᵀＤＯＸ",
+                    title_id=905090075,
+                )
+                if _tp:
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
+            except Exception as _te:
+                print(f"[AUTO JOIN TITLE] {_te}")
     except Exception as _ae:
         print(f"[AUTO LVL100 EMOTE] {_ae}")
 
@@ -287,11 +323,11 @@ def _neon_box(title: str, lines: list) -> str:
     c = _next_neon()
     c2 = _next_neon()
     c3 = _next_neon()
-    out = [f"[B][C][{c}]╔══✦ [{c3}]{title}[{c}] ✦══╗"]
+    out = [f"[B][C][{c}]━━━ ✦ [{c3}]{title}[{c}] ✦ ━━━"]
     for ln in lines:
         lc = _next_neon() if len(lines) <= 6 else c2
-        out.append(f"[C][B][{c}]┣ ⬩➤ [{lc}]{ln}")
-    out.append(f"[B][C][{c}]╚══════════════════╝")
+        out.append(f"[C][B][{c}]✦ [{lc}]{ln}")
+    out.append(f"[B][C][{c}]━━━━━━━━━━━━━━━━━━━━")
     return "\n".join(out)
 
 
@@ -518,7 +554,7 @@ def get_menu_page(page=1, per_page=5):
     text += f"[C][FFFFFF]────────────────\n"
 
     for num, name in items[start:end]:
-        text += f"[C][FFFFFF]{num} ⬩➤ [FFFF00]{name}\n"
+        text += f"[C][FFFFFF]{num} ✦ [FFFF00]{name}\n"
 
     text += f"[C][FFFFFF]────────────────\n"
     nav = []
@@ -795,11 +831,11 @@ WELCOME_TEXT = (
     "[B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!\n"
     "\n"
     "[B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮\n"
-    "[B][FFFFFF]  ⬩➤ AI System\n"
-    "[B][FFFFFF]  ⬩➤ Fun Commands\n"
-    "[B][FFFFFF]  ⬩➤ Tools System\n"
-    "[B][FFFFFF]  ⬩➤ Download System\n"
-    "[B][FFFFFF]  ⬩➤ Fast Response\n"
+    "[B][FFFFFF]  ✦ AI System\n"
+    "[B][FFFFFF]  ✦ Fun Commands\n"
+    "[B][FFFFFF]  ✦ Tools System\n"
+    "[B][FFFFFF]  ✦ Download System\n"
+    "[B][FFFFFF]  ✦ Fast Response\n"
     "[B][C][00FFFF]╰───────────────╯\n"
     "\n"
     "[B][C][FFFFFF]Type [ffff00]/help [ffffff]to see all commands\n"
@@ -819,17 +855,15 @@ def _build_dox_welcome_banner() -> str:
     c3 = _next_neon()
     c4 = _next_neon()
     return (
-        f"[B][C][{c1}]╔════ ★ ═══╗\n"
-        f"[B][C][{c2}]  ✦ D O X   B O T ✦\n"
-        f"[B][C][{c3}]  ⚡ F A S T • N E O N ⚡\n"
-        f"[B][C][{c1}]╚════ ★ ═══╝\n"
-        f"[B][C][{c4}]╭── FEATURES ──╮\n"
-        f"[B][FFFFFF]  ⬩➤ [{c2}]/info<uid> [FFFFFF]» @FfDataInfo_bot\n"
-        f"[B][FFFFFF]  ⬩➤ [{c3}]دوكس <سؤالك> [FFFFFF]» DOX AI\n"
-        f"[B][FFFFFF]  ⬩➤ [{c2}]/5 [FFFFFF]• [{c3}]/luck [FFFFFF]• [{c4}]/roll\n"
-        f"[B][FFFFFF]  ⬩➤ [{c2}]/help [FFFFFF]• [{c3}]/dev\n"
-        f"[B][C][{c4}]╰────────────╯\n"
-        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]| [{c3}]@Wael_dokx"
+        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n"
+        f"[B][C][{c2}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n"
+        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n"
+        f"[B][C][{c3}]✦ [{c4}]/info<uid> [FFFFFF]• @FfDataInfo_bot\n"
+        f"[B][C][{c3}]✦ [{c2}]دوكس <سؤالك> [FFFFFF]• DOX AI\n"
+        f"[B][C][{c3}]✦ [{c4}]/5 [FFFFFF]• [{c2}]/luck [FFFFFF]• [{c3}]/roll [FFFFFF]• [{c4}]/coin\n"
+        f"[B][C][{c3}]✦ [{c2}]/help [FFFFFF]• [{c4}]/dev [FFFFFF]• [{c3}]/status\n"
+        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]• [{c3}]@Wael_dokx\n"
+        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━"
     )
 
 
@@ -860,10 +894,10 @@ async def clan_message_loop():
 [B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!
 
 [B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮
-[B][FFFFFF]  ⬩➤ Fun Commands
-[B][FFFFFF]  ⬩➤ Tools System
-[B][FFFFFF]  ⬩➤ Download System
-[B][FFFFFF]  ⬩➤ Fast Response
+[B][FFFFFF]  ✦ Fun Commands
+[B][FFFFFF]  ✦ Tools System
+[B][FFFFFF]  ✦ Download System
+[B][FFFFFF]  ✦ Fast Response
 [B][C][00FFFF]╰───────────────╯
 
 [B][C][FFFFFF]Type [FFFF00]/help [FFFFFF]to see all commands
@@ -887,10 +921,10 @@ async def clan_message_loop():
 [B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!
 
 [B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮
-[B][FFFFFF]  ⬩➤ Fun Commands
-[B][FFFFFF]  ⬩➤ Tools System
-[B][FFFFFF]  ⬩➤ Download System
-[B][FFFFFF]  ⬩➤ Fast Response
+[B][FFFFFF]  ✦ Fun Commands
+[B][FFFFFF]  ✦ Tools System
+[B][FFFFFF]  ✦ Download System
+[B][FFFFFF]  ✦ Fast Response
 [B][C][00FFFF]╰───────────────╯
 
 [B][C][FFFFFF]Type [FFFF00]/help [FFFFFF]to see all commands
@@ -1267,7 +1301,7 @@ async def create_lw5_packet2(key, iv):
     )
 
 
-async def send_sticker_packet(target_uid, chat_id, key, iv, nickname="SHAKIB-Tᴄᴩ"):
+async def send_sticker_packet(target_uid, chat_id, key, iv, nickname="ᴮᴼᵀＤＯＸ"):
     try:
         sticker_value = get_random_sticker()
         fields = {
@@ -1367,7 +1401,7 @@ async def banecipher1(target_uid, key, iv):
     return bytes.fromhex(f + hl + encrypted)
 
 
-async def convert_kyro_to_your_system(target_uid, chat_id, key, iv, nickname="SHAKIB-Tᴄᴩ", title_id=None):
+async def convert_kyro_to_your_system(target_uid, chat_id, key, iv, nickname="ᴮᴼᵀＤＯＸ", title_id=None):
     try:
         if title_id is None:
             available_titles = [905090075, 904990072, 904990069, 905190079, 904090014, 904090015,
@@ -2327,7 +2361,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
-                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g))
+                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code))
 
                         try:
                             p1 = await DEVIL1(uid_g, key, iv)
@@ -2510,7 +2544,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                                         if is_admin_uid(sender_uid):
                                             honorific = admin_honorific(sender_uid)
                                             ADMIN_TITLE_REPLIES = [
-                                                f"[B][C][00FF00]Wᴇʟᴄᴏᴍᴇ {honorific} ⬩➤ {nickname} [FFFF00]Aᴩɴᴀʀ Tɪᴛʟᴇ Tᴀ Sᴜɴᴅᴏʀ Hᴏʏᴇᴄʜᴇ! ⭐",
+                                                f"[B][C][00FF00]Wᴇʟᴄᴏᴍᴇ {honorific} ✦ {nickname} [FFFF00]Aᴩɴᴀʀ Tɪᴛʟᴇ Tᴀ Sᴜɴᴅᴏʀ Hᴏʏᴇᴄʜᴇ! ⭐",
                                                 f"[B][C][00FFFF]{honorific} {nickname}, Tɪᴛʟᴇ Tᴀ Dᴀʀᴜɴ Lᴀɢᴄʜᴇ! 👑",
                                                 f"[B][C][FFD700]{honorific} {nickname}! Aᴩɴᴀʀ Sᴛʏʟᴇ Tᴀ Bᴇꜱᴛ! 🔥",
                                                 f"[B][C][FF69B4]Wᴇʟᴄᴏᴍᴇ {honorific} {nickname}, Aᴀᴊ Oᴋᴇ Sᴜɴᴅᴏʀ Lᴀɢᴄʜᴇ Aᴩɴᴀᴋᴇ! ✨",
@@ -2535,7 +2569,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                                             chat_id=chat_id,
                                             key=key,
                                             iv=iv,
-                                            nickname="SHAKIB-Tᴄᴩ",
+                                            nickname="ᴮᴼᵀＤＯＸ",
                                             title_id=title_id
                                         )
                                         if title_packet and whisper_writer:
@@ -2616,95 +2650,95 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 if inPuTMsG.strip() in ("/help", "dev", "bot help", "/lucky"):
                     h1 = """[B][C][00BFFF]━━━ SQUAD ━━━
-[C][B][FFFFFF]┣ ⬩➤ /join <code> [00FFFF]» دخول سكواد
-[C][B][FFFFFF]┣ ⬩➤ /exit [00FFFF]» خروج
-[C][B][FFFFFF]┣ ⬩➤ /5 [00FFFF]» سكواد 5
-[C][B][FFFFFF]┣ ⬩➤ /spm <uid> [00FFFF]» سبام طلبات
-[C][B][FFFFFF]┣ ⬩➤ /stp <uid> [00FFFF]» إيقاف الطلبات
+[C][B][FFFFFF]✦ /join <code> [00FFFF]» دخول سكواد
+[C][B][FFFFFF]✦ /exit [00FFFF]» خروج
+[C][B][FFFFFF]✦ /5 [00FFFF]» سكواد 5
+[C][B][FFFFFF]✦ /spm <uid> [00FFFF]» سبام طلبات
+[C][B][FFFFFF]✦ /stp <uid> [00FFFF]» إيقاف الطلبات
 [B][C][00BFFF]━━━━━━━━━━━━━━"""
 
                     h2 = """[B][C][1E90FF]━━━ SPAM ━━━
-[C][B][FFFFFF]┣ ⬩➤ /gh <uid> [00FFFF]» دخول Ghost
-[C][B][FFFFFF]┣ ⬩➤ /ban <uid> [00FFFF]» سبام بان
-[C][B][FFFFFF]┣ ⬩➤ /reject <uid> [00FFFF]» سبام رفض
-[C][B][FFFFFF]┣ ⬩➤ /reject_stop [00FFFF]» إيقاف
-[C][B][FFFFFF]┣ ⬩➤ /s1 - /s5 [00FFFF]» 5 أوضاع سبام
+[C][B][FFFFFF]✦ /gh <uid> [00FFFF]» دخول Ghost
+[C][B][FFFFFF]✦ /ban <uid> [00FFFF]» سبام بان
+[C][B][FFFFFF]✦ /reject <uid> [00FFFF]» سبام رفض
+[C][B][FFFFFF]✦ /reject_stop [00FFFF]» إيقاف
+[C][B][FFFFFF]✦ /s1 - /s5 [00FFFF]» 5 أوضاع سبام
 [B][C][1E90FF]━━━━━━━━━━━━"""
 
                     h3 = """[B][C][FF8C00]━━━ EMOTE ━━━
-[C][B][FFFFFF]┣ ⬩➤ /e <uid> <emote> [00FFFF]» إرسال رقصة
-[C][B][FFFFFF]┣ ⬩➤ /e <name> [00FFFF]» رقصة بالاسم
-[C][B][FFFFFF]┣ ⬩➤ /evo <uid> <1-21> [00FFFF]» رقصة إيفو
-[C][B][FFFFFF]┣ ⬩➤ /evos [00FFFF]» تشغيل الإيفو
-[C][B][FFFFFF]┣ ⬩➤ /sevos [00FFFF]» إيقاف الإيفو
-[C][B][FFFFFF]┣ ⬩➤ /sticker [00FFFF]» ملصق
+[C][B][FFFFFF]✦ /e <uid> <emote> [00FFFF]» إرسال رقصة
+[C][B][FFFFFF]✦ /e <name> [00FFFF]» رقصة بالاسم
+[C][B][FFFFFF]✦ /evo <uid> <1-21> [00FFFF]» رقصة إيفو
+[C][B][FFFFFF]✦ /evos [00FFFF]» تشغيل الإيفو
+[C][B][FFFFFF]✦ /sevos [00FFFF]» إيقاف الإيفو
+[C][B][FFFFFF]✦ /sticker [00FFFF]» ملصق
 [B][C][FF8C00]━━━━━━━━━━━━━"""
 
                     h4 = """[B][C][FFA500]━━━ TITLE ━━━
-[C][B][FFFFFF]┣ ⬩➤ /title [00FFFF]» كل الألقاب
-[C][B][FFFFFF]┣ ⬩➤ /animation <1-12> [00FFFF]» أنيميشن
-[C][B][FFFFFF]┣ ⬩➤ /b <1-13> [00FFFF]» باكج
-[C][B][FFFFFF]┣ ⬩➤ /ice <uid> [00FFFF]» رقصة الثلج
-[C][B][FFFFFF]┣ ⬩➤ /room <uid> [00FFFF]» رقصة الروم
-[C][B][FFFFFF]┣ ⬩➤ 1, 2, 3... [00FFFF]» رقصة بالرقم
+[C][B][FFFFFF]✦ /title [00FFFF]» كل الألقاب
+[C][B][FFFFFF]✦ /animation <1-12> [00FFFF]» أنيميشن
+[C][B][FFFFFF]✦ /b <1-13> [00FFFF]» باكج
+[C][B][FFFFFF]✦ /ice <uid> [00FFFF]» رقصة الثلج
+[C][B][FFFFFF]✦ /room <uid> [00FFFF]» رقصة الروم
+[C][B][FFFFFF]✦ 1, 2, 3... [00FFFF]» رقصة بالرقم
 [B][C][FFA500]━━━━━━━━━━━━━"""
 
                     h5 = """[B][C][FF69B4]━━━ CHAT 1 ━━━
-[C][B][FFFFFF]┣ ⬩➤ /love <name> [00FFFF]» كلام حلو
-[C][B][FFFFFF]┣ ⬩➤ /praisa <name> [00FFFF]» مدح
-[C][B][FFFFFF]┣ ⬩➤ /gali <name> [00FFFF]» مزاح
-[C][B][FFFFFF]┣ ⬩➤ /rt <name> [00FFFF]» قصف جبهة
-[C][B][FFFFFF]┣ ⬩➤ /later <name> [00FFFF]» رسالة حب
-[C][B][FFFFFF]┣ ⬩➤ /sadlater <name> [00FFFF]» رسالة حزينة
+[C][B][FFFFFF]✦ /love <name> [00FFFF]» كلام حلو
+[C][B][FFFFFF]✦ /praisa <name> [00FFFF]» مدح
+[C][B][FFFFFF]✦ /gali <name> [00FFFF]» مزاح
+[C][B][FFFFFF]✦ /rt <name> [00FFFF]» قصف جبهة
+[C][B][FFFFFF]✦ /later <name> [00FFFF]» رسالة حب
+[C][B][FFFFFF]✦ /sadlater <name> [00FFFF]» رسالة حزينة
 [B][C][FF69B4]━━━━━━━━━━━━━━"""
 
                     h6 = """[B][C][FF1493]━━━ CHAT 2 ━━━
-[C][B][FFFFFF]┣ ⬩➤ /joke [00FFFF]» نكتة
-[C][B][FFFFFF]┣ ⬩➤ /dare [00FFFF]» تحدي
-[C][B][FFFFFF]┣ ⬩➤ /truth [00FFFF]» صراحة
-[C][B][FFFFFF]┣ ⬩➤ /wyr [00FFFF]» لو خيروك
-[C][B][FFFFFF]┣ ⬩➤ /quiz [00FFFF]» سؤال وجواب
-[C][B][FFFFFF]┣ ⬩➤ /roll [00FFFF]» رمي النرد
-[C][B][FFFFFF]┣ ⬩➤ /zodiac [00FFFF]» حظك اليوم
-[C][B][FFFFFF]┣ ⬩➤ /weather [00FFFF]» الطقس
-[C][B][FFFFFF]┣ ⬩➤ /luck <name> [00FFFF]» الحظ
+[C][B][FFFFFF]✦ /joke [00FFFF]» نكتة
+[C][B][FFFFFF]✦ /dare [00FFFF]» تحدي
+[C][B][FFFFFF]✦ /truth [00FFFF]» صراحة
+[C][B][FFFFFF]✦ /wyr [00FFFF]» لو خيروك
+[C][B][FFFFFF]✦ /quiz [00FFFF]» سؤال وجواب
+[C][B][FFFFFF]✦ /roll [00FFFF]» رمي النرد
+[C][B][FFFFFF]✦ /zodiac [00FFFF]» حظك اليوم
+[C][B][FFFFFF]✦ /weather [00FFFF]» الطقس
+[C][B][FFFFFF]✦ /luck <name> [00FFFF]» الحظ
 [B][C][FF1493]━━━━━━━━━━━━━━"""
 
                     h7 = """[B][C][32CD32]━━━ INFO ━━━
-[C][B][FFFFFF]┣ ⬩➤ /yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
-[C][B][FFFFFF]┣ ⬩➤ يوت <اسم> [00FFFF]» بحث يوتيوب (1-5)
-[C][B][FFFFFF]┣ ⬩➤ /info<uid> [00FFFF]» معلومات (@FfDataInfo_bot)
-[C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
-[C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
-[C][B][FFFFFF]┣ ⬩➤ /play <اسم> [00FFFF]» تشغيل في المايك
-[C][B][FFFFFF]┣ ⬩➤ /pause /resume /stop [00FFFF]» تحكم
-[C][B][FFFFFF]┣ ⬩➤ /say <نص> [00FFFF]» البوت يتكلم
-[C][B][FFFFFF]┣ ⬩➤ /music [00FFFF]» قائمة الميوزك
-[C][B][FFFFFF]┣ ⬩➤ @sound <0-200> [00FFFF]» الصوت
-[C][B][FFFFFF]┣ ⬩➤ /stats [00FFFF]» إحصائيات
-[C][B][FFFFFF]┣ ⬩➤ /list [00FFFF]» المؤقتين
-[C][B][FFFFFF]┣ ⬩➤ /luck /love /roll [00FFFF]» ترفيه
-[C][B][FFFFFF]┣ ⬩➤ /coin /pick /status [00FFFF]» تحديات
-[C][B][FFFFFF]┣ ⬩➤ /ping [00FFFF]» فحص البوت
-[C][B][FFFFFF]┣ ⬩➤ /id [00FFFF]» آيدي اللاعب
-[C][B][FFFFFF]┣ ⬩➤ دوكس <سؤالك> [00FFFF]» ذكاء اصطناعي
-[C][B][FFFFFF]┣ ⬩➤ /menu [00FFFF]» قائمة الرقصات
-[C][B][FFFFFF]┣ ⬩➤ /help [00FFFF]» هذه القائمة
+[C][B][FFFFFF]✦ /yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
+[C][B][FFFFFF]✦ يوت <اسم> [00FFFF]» بحث يوتيوب (1-5)
+[C][B][FFFFFF]✦ /info<uid> [00FFFF]» معلومات (@FfDataInfo_bot)
+[C][B][FFFFFF]✦ /check <uid> [00FFFF]» الحالة
+[C][B][FFFFFF]✦ /status [00FFFF]» حالة البوت
+[C][B][FFFFFF]✦ /play <اسم> [00FFFF]» تشغيل في المايك
+[C][B][FFFFFF]✦ /pause /resume /stop [00FFFF]» تحكم
+[C][B][FFFFFF]✦ /say <نص> [00FFFF]» البوت يتكلم
+[C][B][FFFFFF]✦ /music [00FFFF]» قائمة الميوزك
+[C][B][FFFFFF]✦ @sound <0-200> [00FFFF]» الصوت
+[C][B][FFFFFF]✦ /stats [00FFFF]» إحصائيات
+[C][B][FFFFFF]✦ /list [00FFFF]» المؤقتين
+[C][B][FFFFFF]✦ /luck /love /roll [00FFFF]» ترفيه
+[C][B][FFFFFF]✦ /coin /pick /status [00FFFF]» تحديات
+[C][B][FFFFFF]✦ /ping [00FFFF]» فحص البوت
+[C][B][FFFFFF]✦ /id [00FFFF]» آيدي اللاعب
+[C][B][FFFFFF]✦ دوكس <سؤالك> [00FFFF]» ذكاء اصطناعي
+[C][B][FFFFFF]✦ /menu [00FFFF]» قائمة الرقصات
+[C][B][FFFFFF]✦ /help [00FFFF]» هذه القائمة
 [B][C][32CD32]━━━━━━━━━━━━━"""
 
                     h8 = """[B][C][9370DB]━━ ADMIN ONLY ━━
-[C][B][FFFFFF]┣ ⬩➤ /on [00FFFF]» تشغيل البوت
-[C][B][FFFFFF]┣ ⬩➤ /off [00FFFF]» إيقاف البوت
-[C][B][FFFFFF]┣ ⬩➤ /hi [00FFFF]» معلومات الدخول
-[C][B][FFFFFF]┣ ⬩➤ /add <uid> [00FFFF]» طلب صداقة
-[C][B][FFFFFF]┣ ⬩➤ /remove <uid> [00FFFF]» حذف صديق
-[C][B][FFFFFF]┣ ⬩➤ /mimic_on /off [00FFFF]» تقليد الرقصات
+[C][B][FFFFFF]✦ /on [00FFFF]» تشغيل البوت
+[C][B][FFFFFF]✦ /off [00FFFF]» إيقاف البوت
+[C][B][FFFFFF]✦ /hi [00FFFF]» معلومات الدخول
+[C][B][FFFFFF]✦ /add <uid> [00FFFF]» طلب صداقة
+[C][B][FFFFFF]✦ /remove <uid> [00FFFF]» حذف صديق
+[C][B][FFFFFF]✦ /mimic_on /off [00FFFF]» تقليد الرقصات
 [B][C][9370DB]━━━━━━━━━━━━━━━"""
 
                     h9 = """[B][C][FFD700]━━ DEVELOPERS ━━
-[C][B][FFFFFF]┣ ⬩➤ TG: [00FFFF]@h7_08
-[C][B][FFFFFF]┣ ⬩➤ TG: [00FFFF]@Wael_dokx
-[C][B][FFFFFF]┣ ⬩➤ [00FF00]/dev [FFFFFF]للتواصل
+[C][B][FFFFFF]✦ TG: [00FFFF]@h7_08
+[C][B][FFFFFF]✦ TG: [00FFFF]@Wael_dokx
+[C][B][FFFFFF]✦ [00FF00]/dev [FFFFFF]للتواصل
 [B][C][FFD700]━━━━━━━━━━━━━━━"""
 
                     for m in (h1, h3, h4, h5, h6, h7, h8, h9):
@@ -2726,10 +2760,10 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     dev_box = _neon_box(
                         "DEVELOPERS",
                         [
-                            "┣ ⬩➤ [FFFFFF]DOX | BanShield FF Bot",
-                            "┣ ⬩➤ [FFFFFF]للتواصل مع المطورين:",
-                            "┣ ⬩➤ [00FFFF]Telegram: @h7_08",
-                            "┣ ⬩➤ [00FFFF]Telegram: @Wael_dokx",
+                            "✦ [FFFFFF]DOX | BanShield FF Bot",
+                            "✦ [FFFFFF]للتواصل مع المطورين:",
+                            "✦ [00FFFF]Telegram: @h7_08",
+                            "✦ [00FFFF]Telegram: @Wael_dokx",
                         ],
                     )
                     P = await SEndMsG(XX, dev_box, uid, chat_id, key, iv)
@@ -2738,19 +2772,19 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 
                 # Fun commands & Whitelist (v149)
                 elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب"):
-                    await safe_send_message(XX, "[B][C][FFD700]YOU NOB", uid, chat_id, key, iv)
-                    await asyncio.sleep(0.35)
-                    _year_titles = [
-                        905090075, 904990072, 904990069, 905190079,
-                        904090014, 904090015, 904090024, 904090025,
-                        904090026, 904090027, 904990070, 904990071,
+                    await safe_send_message(XX, "[B][C][FFD700]━━━ ✦ YOU NOB ✦ ━━━", uid, chat_id, key, iv)
+                    await asyncio.sleep(0.4)
+                    # Ordered title cards (10 unique IDs, spaced cleanly)
+                    _ordered_titles = [
+                        904090014, 904090015, 904090024, 904090025, 904090026,
+                        904090027, 904990069, 904990070, 904990071, 905090075,
                     ]
-                    for _tid in _year_titles:
+                    for _tid in _ordered_titles:
                         try:
-                            _tp = await convert_kyro_to_your_system(uid, chat_id, key, iv, nickname="DOX", title_id=_tid)
+                            _tp = await convert_kyro_to_your_system(uid, chat_id, key, iv, nickname="ᴮᴼᵀＤＯＸ", title_id=_tid)
                             if _tp:
                                 await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
-                            await asyncio.sleep(0.35)
+                            await asyncio.sleep(0.45)
                         except Exception as _te:
                             print(f"[DOX NOB TITLE] {_te}")
 
@@ -3382,7 +3416,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         try:
                             pkt = await convert_kyro_to_your_system(
                                 int(uid), chat_id, key, iv,
-                                nickname="SHAKIB-Tᴄᴩ", title_id=tid
+                                nickname="ᴮᴼᵀＤＯＸ", title_id=tid
                             )
                             if pkt and whisper_writer:
                                 whisper_writer.write(pkt)
