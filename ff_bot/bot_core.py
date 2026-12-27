@@ -688,10 +688,21 @@ async def SEndMsG(H, message, Uid, chat_id, key, iv):
 
 
 async def SEndPacKeT(OnLinE, ChaT, TypE, PacKeT):
+    if not PacKeT:
+        return False
     if TypE == 'ChaT' and ChaT:
-        whisper_writer.write(PacKeT); await whisper_writer.drain()
+        if whisper_writer is None or whisper_writer.is_closing():
+            return False
+        whisper_writer.write(PacKeT)
+        await whisper_writer.drain()
+        return True
     elif TypE == 'OnLine':
-        online_writer.write(PacKeT); await online_writer.drain()
+        if online_writer is None or online_writer.is_closing():
+            return False
+        online_writer.write(PacKeT)
+        await online_writer.drain()
+        return True
+    return False
 
 
 async def safe_send_message(chat_type, message, uid, chat_id, key, iv, max_retries=3):
@@ -1345,16 +1356,28 @@ async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
     global evo_cycle_running
     cc = 0
     while evo_cycle_running:
+        if online_writer is None or online_writer.is_closing():
+            print("[EVO] Connection dropped - stopping evo cycle.")
+            evo_cycle_running = False
+            break
         cc += 1
         for emote_id in evo_ids_list:
-            if not evo_cycle_running:
+            if not evo_cycle_running or online_writer is None or online_writer.is_closing():
+                evo_cycle_running = False
                 break
             for uid_str in uids:
+                if not evo_cycle_running or online_writer is None or online_writer.is_closing():
+                    break
                 try:
                     H = await Emote_k(int(uid_str), int(emote_id), key, iv, region)
-                    await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
+                    ok = await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
+                    if not ok:
+                        evo_cycle_running = False
+                        break
                 except Exception as e:
                     print(f"Emote error: {e}")
+                    evo_cycle_running = False
+                    break
             if evo_cycle_running:
                 for i in range(5):
                     if not evo_cycle_running:
