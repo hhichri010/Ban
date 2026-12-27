@@ -563,25 +563,29 @@ class FFBotController:
 
             # 1) Join squad by team code
             join_pkt = await bot_core.GenJoinSquadsPacket(clean_code, key, iv)
-            if join_pkt:
-                await bot_core.SEndPacKeT(ww, ow, "OnLine", join_pkt)
-            await asyncio.sleep(0.35)
+            if join_pkt and not ow.is_closing():
+                ow.write(join_pkt)
+                await ow.drain()
+            await asyncio.sleep(0.85)
 
             # 2) Send one-shot emote to each target UID
             sent = 0
             for t_uid in uids:
                 ep = await bot_core.Emote_k(int(t_uid), int(emote_id), key, iv, reg)
-                if ep:
-                    await bot_core.SEndPacKeT(ww, ow, "OnLine", ep)
+                if ep and not ow.is_closing():
+                    ow.write(ep)
+                    await ow.drain()
                     sent += 1
                 if len(uids) > 1:
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.08)
 
-            # 3) Exit squad quickly (<1s total)
-            await asyncio.sleep(0.25)
+            # 3) Give the server a moment to play the emote, then exit cleanly
+            await asyncio.sleep(0.55)
             ex = await bot_core.ExiT(None, key, iv)
-            if ex:
-                await bot_core.SEndPacKeT(ww, ow, "OnLine", ex)
+            if ex and not ow.is_closing():
+                ow.write(ex)
+                await ow.drain()
+            print(f"[TG DNC] joined={clean_code} sent={sent}/{len(uids)} emote={emote_id} exited=True")
 
             return True, f"تم الدخول للسكواد <code>{clean_code}</code>، إرسال الرقصة <code>{emote_id}</code> لـ <b>{sent}/{len(uids)}</b> لاعب، والخروج فوراً."
         except Exception as e:

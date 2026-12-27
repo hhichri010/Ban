@@ -502,7 +502,7 @@ NAME_TO_EMOTE_ID   = {}
 EMOTE_MENU         = {}
 
 try:
-    with open("emotes.json", "r", encoding="utf-8") as _f:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "emotes.json"), "r", encoding="utf-8") as _f:
         _raw = json.load(_f)
     for _num, _info in _raw.items():
         _id   = int(_info["id"])
