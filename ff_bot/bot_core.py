@@ -117,6 +117,47 @@ _on_ff_list_friends = None  # optional sync callback() -> list[str]
 
 _on_ff_info_bridge = None  # optional async callback(uid) -> str (@FfDataInfo_bot)
 
+_FF_WL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ff_whitelist.json")
+_ff_wl_enabled = False
+_ff_wl_uids: set[str] = set()
+
+
+def _load_ff_wl() -> None:
+    global _ff_wl_enabled, _ff_wl_uids
+    try:
+        if os.path.exists(_FF_WL_FILE):
+            with open(_FF_WL_FILE, "r", encoding="utf-8") as _wf:
+                _d = json.load(_wf)
+            _ff_wl_enabled = bool(_d.get("enabled", False))
+            _ff_wl_uids = {str(x).strip() for x in (_d.get("uids") or []) if str(x).strip().isdigit()}
+    except Exception:
+        pass
+
+
+def _save_ff_wl() -> None:
+    try:
+        with open(_FF_WL_FILE, "w", encoding="utf-8") as _wf:
+            json.dump({"enabled": _ff_wl_enabled, "uids": sorted(_ff_wl_uids)}, _wf, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+_load_ff_wl()
+
+
+async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid):
+    """Play Level 100 emote (909042007) automatically after joining a squad."""
+    try:
+        await asyncio.sleep(1.8)
+        if not _bot_uid or online_writer is None or online_writer.is_closing():
+            return
+        _pkt = await Emote_k(int(_bot_uid), 909042007, _key, _iv, _region)
+        if _pkt:
+            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
+    except Exception as _ae:
+        print(f"[AUTO LVL100 EMOTE] {_ae}")
+
+
 
 def _format_ff_info_boxes(raw_text: str, uid_str: str) -> list[str]:
     """Clean @FfDataInfo_bot Telegram output and wrap into colorful Free Fire neon boxes."""
@@ -2248,6 +2289,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
+                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid))
 
                         try:
                             p1 = await DEVIL1(uid_g, key, iv)
@@ -2603,6 +2645,8 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [C][B][FFFFFF]┣ ⬩➤ @sound <0-200> [00FFFF]» الصوت
 [C][B][FFFFFF]┣ ⬩➤ /stats [00FFFF]» إحصائيات
 [C][B][FFFFFF]┣ ⬩➤ /list [00FFFF]» المؤقتين
+[C][B][FFFFFF]┣ ⬩➤ /luck /love /roll [00FFFF]» ترفيه
+[C][B][FFFFFF]┣ ⬩➤ /coin /pick /status [00FFFF]» تحديات
 [C][B][FFFFFF]┣ ⬩➤ /ping [00FFFF]» فحص البوت
 [C][B][FFFFFF]┣ ⬩➤ /id [00FFFF]» آيدي اللاعب
 [C][B][FFFFFF]┣ ⬩➤ دوكس <سؤالك> [00FFFF]» ذكاء اصطناعي
@@ -2648,6 +2692,110 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     P = await SEndMsG(XX, dev_box, uid, chat_id, key, iv)
                     if P:
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                # Fun commands & Whitelist (v149)
+                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob"):
+                    _bx1 = _neon_box("YOU NOB", [
+                        "1 Year  » Rookie",
+                        "2 Years » Soldier",
+                        "3 Years » Veteran",
+                        "4 Years » Heroic",
+                        "5 Years » Grandmaster",
+                    ])
+                    _bx2 = _neon_box("FF 6-10 YEARS", [
+                        "6 Years » Old Legend",
+                        "7 Years » Mythic OG",
+                        "8 Years » OG King",
+                        "9 Years » Immortal",
+                        "10 Years » FF Legend (10Y)",
+                    ])
+                    for _bx in (_bx1, _bx2):
+                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+                        await asyncio.sleep(0.4)
+
+                elif inPuTMsG.strip().lower() in ("/luck", "حظ"):
+                    import random as _rnd
+                    _pct = _rnd.randint(1, 100)
+                    _lbl = "نارر 🔥" if _pct >= 80 else ("ممتاز" if _pct >= 55 else ("عادي" if _pct >= 30 else "تحتاج شاي 😅"))
+                    _bx = _neon_box("LUCK", [f"نسبة حظك اليوم: {_pct}%", f"التقييم: {_lbl}"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith("/love "):
+                    import random as _rnd
+                    _parts_lv = inPuTMsG.strip()[6:].strip().split(maxsplit=1)
+                    _a = _parts_lv[0][:14] if _parts_lv else "أنت"
+                    _b = _parts_lv[1][:14] if len(_parts_lv) > 1 else "السكواد"
+                    _pct = _rnd.randint(1, 100)
+                    _bx = _neon_box("LOVE METER", [f"{_a} + {_b}", f"التوافق: {_pct}%"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/roll", "/dice", "نرد"):
+                    import random as _rnd
+                    _bx = _neon_box("DICE ROLL", [f"الرقم: {_rnd.randint(1, 6)}"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/coin", "قرعة"):
+                    import random as _rnd
+                    _res = _rnd.choice(["وجه (HEADS)", "ظهر (TAILS)"])
+                    _bx = _neon_box("COIN FLIP", [f"النتيجة: {_res}"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith("/pick "):
+                    import random as _rnd
+                    _opts = [o.strip() for o in inPuTMsG.strip()[6:].replace("،", ",").replace(",", "|").split("|") if o.strip()]
+                    if len(_opts) >= 2:
+                        _bx = _neon_box("PICK", [f"الاختيار: {_rnd.choice(_opts)[:34]}"])
+                    else:
+                        _bx = _neon_box("USAGE", ["/pick خيار1 | خيار2"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/status", "/me"):
+                    _bx = _neon_box("STATUS", [
+                        f"Your UID » {uid}",
+                        f"Bot » DOX | {region} ({LIVE_RELEASE_VERSION})",
+                        f"Whitelist » {'ON' if _ff_wl_enabled else 'OFF'} ({len(_ff_wl_uids)})",
+                        "Auto Emote » Lvl 100 ON",
+                    ])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith("/wladd ") and is_admin_uid(uid):
+                    _t = "".join(c for c in inPuTMsG.strip().split(maxsplit=1)[1] if c.isdigit())
+                    if _t:
+                        _ff_wl_uids.add(_t)
+                        _save_ff_wl()
+                        _bx = _neon_box("WHITELIST", [f"تمت إضافة: {_t}", f"العدد: {len(_ff_wl_uids)}"])
+                    else:
+                        _bx = _neon_box("USAGE", ["/wladd <uid>"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower().startswith("/wlremove ") and is_admin_uid(uid):
+                    _t = "".join(c for c in inPuTMsG.strip().split(maxsplit=1)[1] if c.isdigit())
+                    _ff_wl_uids.discard(_t)
+                    _save_ff_wl()
+                    _bx = _neon_box("WHITELIST", [f"تم حذف: {_t or '-'}", f"العدد: {len(_ff_wl_uids)}"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() == "/wllist" and is_admin_uid(uid):
+                    _items = sorted(_ff_wl_uids)[:5] if _ff_wl_uids else ["القائمة فارغة"]
+                    _bx = _neon_box(f"WHITELIST ({'ON' if _ff_wl_enabled else 'OFF'})", _items)
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                elif inPuTMsG.strip().lower() in ("/wlenable", "/wldisable") and is_admin_uid(uid):
+                    _ff_wl_enabled = inPuTMsG.strip().lower() == "/wlenable"
+                    _save_ff_wl()
+                    _bx = _neon_box("WHITELIST", [f"الحالة: {'مفعلة' if _ff_wl_enabled else 'معطلة'}"])
+                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
                 # /admin
@@ -3732,7 +3880,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /mth <expr>
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().startswith('/mth'):
+                elif inPuTMsG.strip().startswith(('/mth', '/math')):
                     parts = inPuTMsG.strip().split(maxsplit=1)
                     if len(parts) < 2:
                         await safe_send_message(

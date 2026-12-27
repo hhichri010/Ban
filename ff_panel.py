@@ -883,6 +883,26 @@ async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
     await message.answer(text)
 
 
+@ff_router.message(Command("dox", ignore_case=True))
+async def cmd_dox_nob(message: Message, command: CommandObject) -> None:
+    arg = (command.args or "").strip().lower()
+    if arg in ("nob", "noob", ""):
+        txt = (
+            f"{_ce('crown')} <b>YOU NOB</b>\n\n"
+            f"{_ce('dot_lime')} <b>1 Year</b> — Rookie\n"
+            f"{_ce('dot_lime')} <b>2 Years</b> — Soldier\n"
+            f"{_ce('dot_lime')} <b>3 Years</b> — Veteran\n"
+            f"{_ce('dot_lime')} <b>4 Years</b> — Heroic\n"
+            f"{_ce('dot_lime')} <b>5 Years</b> — Grandmaster\n"
+            f"{_ce('dot_lime')} <b>6 Years</b> — Old Legend\n"
+            f"{_ce('dot_lime')} <b>7 Years</b> — Mythic OG\n"
+            f"{_ce('dot_lime')} <b>8 Years</b> — OG King\n"
+            f"{_ce('dot_lime')} <b>9 Years</b> — Immortal\n"
+            f"{_ce('dot_lime')} <b>10 Years</b> — Free Fire Legend (10Y)"
+        )
+        await message.answer(txt)
+
+
 @ff_router.message(Command("5"))
 async def cmd_ff_squad5(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
@@ -1029,7 +1049,9 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
             f"{_ce('dot_lime')} <code>/add UID [1d|1h|1m]</code> — إضافة صداقة مؤقتة\n"
             f"{_ce('dot_lime')} <code>/remove UID</code> — حذف صديق\n"
             f"{_ce('dot_lime')} <code>/list</code> — عرض الأصدقاء المؤقتين\n"
-            f"{_ce('dot_lime')} <code>/ping</code> | <code>/id</code> | <code>/stats</code> | <code>/menu</code>\n"
+            f"{_ce('dot_lime')} <code>/luck</code> | <code>/love</code> | <code>/roll</code> | <code>/coin</code> | <code>/pick</code>\n"
+            f"{_ce('dot_lime')} <code>/wladd</code> | <code>/wlremove</code> | <code>/wllist</code> | <code>/wlenable</code> | <code>/wldisable</code>\n"
+            f"{_ce('dot_lime')} <code>/ping</code> | <code>/id</code> | <code>/status</code> | <code>/stats</code> | <code>/menu</code>\n"
             f"{_ce('dot_lime')} <code>/dev</code> — تواصل المطورين (@h7_08 | @Wael_dokx)\n"
             f"{_ce('dot_lime')} <code>/help</code> — عرض كل الأوامر داخل اللعبة"
         )
