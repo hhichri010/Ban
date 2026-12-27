@@ -144,6 +144,38 @@ def _save_ff_wl() -> None:
 
 _load_ff_wl()
 
+_DNC_CATALOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "emotes.json")
+_DNC_BY_NUM: dict[str, tuple[int, str]] = {}
+_DNC_BY_NAME: dict[str, int] = {}
+try:
+    if os.path.exists(_DNC_CATALOG_FILE):
+        with open(_DNC_CATALOG_FILE, "r", encoding="utf-8") as _ef:
+            _raw_em = json.load(_ef)
+        if isinstance(_raw_em, dict):
+            for _k, _v in _raw_em.items():
+                if isinstance(_v, dict) and str(_v.get("id", "")).isdigit():
+                    _eid = int(_v["id"])
+                    _ename = str(_v.get("name") or f"emote_{_k}")
+                    _DNC_BY_NUM[str(_k)] = (_eid, _ename)
+                    _DNC_BY_NAME[_ename.lower()] = _eid
+except Exception as _dnc_err:
+    print(f"[DNC CATALOG ERR] {_dnc_err}")
+
+
+def _resolve_dnc_emote(token: str) -> tuple[int, str]:
+    t = (token or "").strip().lower()
+    if t in _DNC_BY_NUM:
+        return _DNC_BY_NUM[t]
+    if t.isdigit() and len(t) >= 7:
+        return int(t), t
+    if t in _DNC_BY_NAME:
+        return _DNC_BY_NAME[t], t
+    # partial name match
+    for _nm, _eid in _DNC_BY_NAME.items():
+        if t and t in _nm:
+            return _eid, _nm
+    return 0, ""
+
 
 _KNOWN_SQUAD_UIDS: set[int] = set()
 _LVL100_DANCED_SQUADS: dict[str, float] = {}
@@ -323,10 +355,11 @@ def _neon_box(title: str, lines: list) -> str:
     c = _next_neon()
     c2 = _next_neon()
     c3 = _next_neon()
-    out = [f"[B][C][{c}]━━━ ✦ [{c3}]{title}[{c}] ✦ ━━━"]
+    out = [f"[B][C][{c}]━━━ ✦ [{c3}]{title}[{c}] ✦ ━━━", ""]
     for ln in lines:
         lc = _next_neon() if len(lines) <= 6 else c2
         out.append(f"[C][B][{c}]✦ [{lc}]{ln}")
+        out.append("")
     out.append(f"[B][C][{c}]━━━━━━━━━━━━━━━━━━━━")
     return "\n".join(out)
 
@@ -855,14 +888,14 @@ def _build_dox_welcome_banner() -> str:
     c3 = _next_neon()
     c4 = _next_neon()
     return (
-        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n"
-        f"[B][C][{c2}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n"
-        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n"
-        f"[B][C][{c3}]✦ [{c4}]/info<uid> [FFFFFF]• @FfDataInfo_bot\n"
-        f"[B][C][{c3}]✦ [{c2}]دوكس <سؤالك> [FFFFFF]• DOX AI\n"
-        f"[B][C][{c3}]✦ [{c4}]/5 [FFFFFF]• [{c2}]/luck [FFFFFF]• [{c3}]/roll [FFFFFF]• [{c4}]/coin\n"
-        f"[B][C][{c3}]✦ [{c2}]/help [FFFFFF]• [{c4}]/dev [FFFFFF]• [{c3}]/status\n"
-        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]• [{c3}]@Wael_dokx\n"
+        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"[B][C][{c2}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n\n"
+        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"[B][C][{c3}]✦ [{c4}]/info<uid> [FFFFFF]• @FfDataInfo_bot\n\n"
+        f"[B][C][{c3}]✦ [{c2}]دوكس <سؤالك> [FFFFFF]• DOX AI\n\n"
+        f"[B][C][{c3}]✦ [{c4}]/5 [FFFFFF]• [{c2}]/luck [FFFFFF]• [{c3}]/roll [FFFFFF]• [{c4}]/coin\n\n"
+        f"[B][C][{c3}]✦ [{c2}]/help [FFFFFF]• [{c4}]/dev [FFFFFF]• [{c3}]/status\n\n"
+        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]• [{c3}]@Wael_dokx\n\n"
         f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━"
     )
 
@@ -2247,7 +2280,7 @@ async def check_ban_auto(uid):
 # ═══════════════════════════════════════════════════════════════
 
 async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
-    global online_writer, whisper_writer, region
+    global online_writer, whisper_writer, _ff_wl_enabled, _ff_wl_uids, region
     global pending_ghost_future, ghost_team_id, ghost_squad_code
     global emote_hijack, bot_uid
 
@@ -2771,7 +2804,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # Fun commands & Whitelist (v149)
-                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب"):
+                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب", "dox bot", "/dox bot", "دوكس بوت", "/دوكس بوت"):
                     await safe_send_message(XX, "[B][C][FFD700]━━━ ✦ YOU NOB ✦ ━━━", uid, chat_id, key, iv)
                     await asyncio.sleep(0.4)
                     # Ordered title cards (10 unique IDs, spaced cleanly)
@@ -2787,6 +2820,60 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await asyncio.sleep(0.45)
                         except Exception as _te:
                             print(f"[DOX NOB TITLE] {_te}")
+
+                elif inPuTMsG.strip().lower() == "/dnc" or inPuTMsG.strip().lower().startswith("/dnc "):
+                    _parts_dnc = inPuTMsG.strip().split()
+                    if len(_parts_dnc) == 1 or _parts_dnc[1].lower() in ("list", "rare", "evo", "fun", "all", "page"):
+                        _cat = _parts_dnc[1].lower() if len(_parts_dnc) >= 2 else "evo"
+                        if _cat == "rare":
+                            _bx = _neon_box("DNC RARE", [
+                                "0 » Level 100 (909042007)",
+                                "24 » Dragon Fist",
+                                "21 » Devils Move",
+                                "23 » Pushup",
+                                "مثال: /dnc 0 UID1 UID2",
+                            ])
+                        elif _cat == "fun":
+                            _bx = _neon_box("DNC FUN", [
+                                "20 » Real Tiger",
+                                "19 » Howlers Rage",
+                                "17 » P90 Surfer",
+                                "16 » Cyclone",
+                                "مثال: /dnc 20 UID1 UID2",
+                            ])
+                        else:
+                            _bx = _neon_box("DNC EVO (1-15)", [
+                                "1 » AK | 2 » SCAR | 3 » MP40",
+                                "4 » Chromasonic | 5 » Draco",
+                                "7 » Born Light | 8 » Blood",
+                                "10 » M1887 | 12 » Groza",
+                                "اكتب: /dnc rare أو /dnc fun",
+                            ])
+                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+                    else:
+                        _eid, _ename = _resolve_dnc_emote(_parts_dnc[1])
+                        _uids = ["".join(c for c in x if c.isdigit()) for x in _parts_dnc[2:]]
+                        _uids = [x for x in _uids if len(x) >= 5][:6]
+                        if not _uids:
+                            _uids = [str(uid)] if uid else ([str(bot_uid)] if bot_uid else [])
+                        if not _eid:
+                            _bx = _neon_box("DNC ERROR", [f"رقصة غير موجودة: {_parts_dnc[1][:18]}", "جرب: /dnc 0 UID1 UID2"])
+                        elif online_writer is None or online_writer.is_closing():
+                            _bx = _neon_box("DNC ERROR", ["الاتصال غير جاهز حالياً"])
+                        else:
+                            _sent = 0
+                            for _tu in _uids:
+                                try:
+                                    _ep = await Emote_k(int(_tu), int(_eid), key, iv, region)
+                                    if _ep and await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _ep):
+                                        _sent += 1
+                                    await asyncio.sleep(0.18)
+                                except Exception as _de:
+                                    print(f"[DNC ERR] {_de}")
+                            _bx = _neon_box("DNC SENT", [f"الرقصة: {_ename} ({_eid})", f"الأعضاء: {_sent}/{len(_uids)}"])
+                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 elif inPuTMsG.strip().lower() in ("/luck", "حظ"):
                     import random as _rnd
