@@ -151,51 +151,51 @@ _LVL100_DANCED_SQUADS: dict[str, float] = {}
 
 
 async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, _chat_id=None, _extra_uids=None):
-    """On squad join: send Level 100 emote (909042007) to bot + squad members & send 10-Year Title card."""
+    """On squad join: send Level 100 emote (909042007) cleanly to bot + host & send 904990072 Title card."""
     try:
         sq_key = str(_host_uid or _chat_id or "default")
         now = time.time()
         last = _LVL100_DANCED_SQUADS.get(sq_key, 0.0)
-        if now - last < 25:
+        if now - last < 20:
             return
         _LVL100_DANCED_SQUADS[sq_key] = now
         if len(_LVL100_DANCED_SQUADS) > 50:
             _LVL100_DANCED_SQUADS.clear()
 
+        # Keep strictly real UIDs (bot + host) — no random packet timestamps/IDs
         targets: list[int] = []
-        for _cand in ([_bot_uid] + list(_extra_uids or []) + list(_KNOWN_SQUAD_UIDS)):
+        for _cand in (_bot_uid, _host_uid):
             if not _cand:
                 continue
             try:
                 _ci = int(_cand)
-                if _ci > 0 and _ci not in targets:
+                if _ci >= 10000 and _ci not in targets:
                     targets.append(_ci)
             except Exception:
                 pass
-        for _ci in targets[:12]:
-            _KNOWN_SQUAD_UIDS.add(_ci)
 
-        await asyncio.sleep(0.9)
+        # Wait briefly for game server to register squad entry
+        await asyncio.sleep(1.4)
 
-        # 1) Send Level 100 emote (909042007) once to bot + squad members
+        # 1) Send Level 100 emote (909042007) to bot + squad host
         if online_writer is not None and not online_writer.is_closing():
-            for _t in targets[:8]:
+            for _t in targets:
                 try:
-                    _pkt = await Emote_k(int(_t), 909042007, _key, _iv, _region)
+                    _pkt = await Emote_k(_t, 909042007, _key, _iv, _region)
                     if _pkt:
                         await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
-                    await asyncio.sleep(0.15)
+                    await asyncio.sleep(0.2)
                 except Exception as _ee:
                     print(f"[AUTO LVL100 EMOTE ITEM] {_ee}")
 
-        # 2) Send 10-Year Title card (905090075) using squad chat_id (uid_g is the numeric chat_id)
+        # 2) Send 10-Year anniversary Title card (904990072 — NOT Akatsuki 905090075)
         _cid_val = None
         for _raw_c in (_host_uid, _chat_id):
             if _raw_c is not None and str(_raw_c).strip().isdigit():
                 _cid_val = int(str(_raw_c).strip())
                 break
         if _cid_val:
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.6)
             try:
                 _tp = await convert_kyro_to_your_system(
                     int(_bot_uid or _cid_val),
@@ -203,7 +203,7 @@ async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, 
                     _key,
                     _iv,
                     nickname="ᴮᴼᵀＤＯＸ",
-                    title_id=905090075,
+                    title_id=904990072,
                 )
                 if _tp:
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
@@ -2369,22 +2369,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
-                        _sq_uids = []
-                        try:
-                            def _walk_uids(obj):
-                                if isinstance(obj, dict):
-                                    for _vv in obj.values():
-                                        _walk_uids(_vv)
-                                elif isinstance(obj, list):
-                                    for _vv in obj:
-                                        _walk_uids(_vv)
-                                elif isinstance(obj, int) and 1000000 <= obj <= 99999999999:
-                                    if obj not in _sq_uids:
-                                        _sq_uids.append(obj)
-                            _walk_uids(packet_json)
-                        except Exception:
-                            pass
-                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code, _sq_uids))
+                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code))
 
                         try:
                             p1 = await DEVIL1(uid_g, key, iv)
@@ -2800,7 +2785,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     # Ordered title cards (10 unique IDs, spaced cleanly)
                     _ordered_titles = [
                         904090014, 904090015, 904090024, 904090025, 904090026,
-                        904090027, 904990069, 904990070, 904990071, 905090075,
+                        904090027, 904990069, 904990070, 904990071, 904990072,
                     ]
                     for _tid in _ordered_titles:
                         try:

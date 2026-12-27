@@ -54,6 +54,37 @@ _bot_username: str = ""
 FF_DIR = Path(__file__).resolve().parent / "ff_bot"
 _UID_RE = re.compile(r"^\d{5,15}$")
 
+_TG_EMOTES_FILE = FF_DIR / "emotes.json"
+_TG_EMOTES_BY_NUM: dict[str, tuple[int, str]] = {}
+_TG_EMOTES_BY_NAME: dict[str, int] = {}
+try:
+    if _TG_EMOTES_FILE.is_file():
+        with open(_TG_EMOTES_FILE, "r", encoding="utf-8") as _ef:
+            _raw_em = json.load(_ef)
+        if isinstance(_raw_em, dict):
+            for _k, _v in _raw_em.items():
+                if isinstance(_v, dict) and str(_v.get("id", "")).isdigit():
+                    _eid = int(_v["id"])
+                    _ename = str(_v.get("name") or f"emote_{_k}")
+                    _TG_EMOTES_BY_NUM[str(_k)] = (_eid, _ename)
+                    _TG_EMOTES_BY_NAME[_ename.lower()] = _eid
+except Exception as _em_err:
+    logger.warning("Failed to load emotes.json: %s", _em_err)
+
+
+def _resolve_tg_dnc_emote(token: str) -> tuple[int, str]:
+    t = (token or "").strip().lower()
+    if t in _TG_EMOTES_BY_NUM:
+        return _TG_EMOTES_BY_NUM[t]
+    if t.isdigit() and len(t) >= 7:
+        return int(t), t
+    if t in _TG_EMOTES_BY_NAME:
+        return _TG_EMOTES_BY_NAME[t], t
+    for _nm, _eid in _TG_EMOTES_BY_NAME.items():
+        if t and t in _nm:
+            return _eid, _nm
+    return 0, ""
+
 # user_id -> (action, expires_monotonic)
 _pending_actions: dict[int, tuple[str, float]] = {}
 _PENDING_TTL = 120.0
@@ -506,6 +537,55 @@ class FFBotController:
         except Exception as e:
             return False, f"خطأ أثناء إنشاء سكواد {size}: {e}"
 
+    async def join_dance_leave(self, team_code: str, emote_id: int, target_uids: list[str]) -> tuple[bool, str]:
+        """Join squad by team code, send one-shot emote to target_uids, and exit in ~<1s."""
+        if self.status != "online":
+            return False, "البوت متوقف — شغّله الأول من /ffstart أو زر تشغيل البوت."
+        key = getattr(self, "_key", None)
+        iv = getattr(self, "_iv", None)
+        if not key or not iv:
+            return False, "مفاتيح الجلسة غير جاهزة — جرب /ffrestart."
+        clean_code = "".join(c for c in (team_code or "") if c.isdigit())
+        if not clean_code:
+            return False, "التيم كود لازم يكون أرقام فقط."
+        uids = [int("".join(c for c in u if c.isdigit())) for u in (target_uids or []) if "".join(c for c in u if c.isdigit())]
+        uids = [u for u in uids if u >= 10000][:6]
+        if not uids:
+            return False, "حط آيدي واحد على الأقل بعد رقم الرقصة."
+        try:
+            _, bot_core = _lazy_import_ff()
+            ow = getattr(bot_core, "online_writer", None)
+            ww = getattr(bot_core, "whisper_writer", None)
+            if ow is None or ow.is_closing():
+                return False, "اتصال السيرفر غير متصل — جرب /ffrestart."
+            reg = self.region or "ME"
+
+            # 1) Join squad by team code
+            join_pkt = await bot_core.GenJoinSquadsPacket(clean_code, key, iv)
+            if join_pkt:
+                await bot_core.SEndPacKeT(ww, ow, "OnLine", join_pkt)
+            await asyncio.sleep(0.35)
+
+            # 2) Send one-shot emote to each target UID
+            sent = 0
+            for t_uid in uids:
+                ep = await bot_core.Emote_k(int(t_uid), int(emote_id), key, iv, reg)
+                if ep:
+                    await bot_core.SEndPacKeT(ww, ow, "OnLine", ep)
+                    sent += 1
+                if len(uids) > 1:
+                    await asyncio.sleep(0.05)
+
+            # 3) Exit squad quickly (<1s total)
+            await asyncio.sleep(0.25)
+            ex = await bot_core.ExiT(None, key, iv)
+            if ex:
+                await bot_core.SEndPacKeT(ww, ow, "OnLine", ex)
+
+            return True, f"تم الدخول للسكواد <code>{clean_code}</code>، إرسال الرقصة <code>{emote_id}</code> لـ <b>{sent}/{len(uids)}</b> لاعب، والخروج فوراً."
+        except Exception as e:
+            return False, f"خطأ أثناء تنفيذ الرقصة بالتيم كود: {e}"
+
     async def check_ban(self, target_uid: str) -> tuple[bool, str]:
         try:
             _, bot_core = _lazy_import_ff()
@@ -764,6 +844,7 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
             _mk_btn("أوامر سكواد 5 و 6", style="primary", callback_data="ff:cmds", emoji_key="bolt_blue"),
         ],
         [
+            _mk_btn("صفحة الرقصات (/dnc)", style="primary", callback_data="ff:dnc", emoji_key="sparkle"),
             _mk_btn("تبديل الحساب (1 ↔ 2)", style="primary", callback_data="ff:switch_acc", emoji_key="bolt_blue"),
         ],
         [
@@ -791,6 +872,48 @@ async def cmd_ff_panel(message: Message) -> None:
         await message.answer(f"{_ce('cross')} لوحة تحكم فري فاير خاصة بالمطور فقط.")
         return
     await message.answer(build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+
+
+def _build_dnc_catalog_text() -> str:
+    return (
+        f"{_ce('crown')} <b>صفحة رقصات فري فاير (تلغرام فقط)</b>\n\n"
+        f"<b>طريقة الاستخدام (يدخل بالتيم كود، يرقّص، ويخرج في أقل من ثانية):</b>\n"
+        f"{_ce('dot_lime')} <code>/dnc TEAM_CODE EMOTE UID1 [UID2 ...]</code>\n"
+        f"{_ce('dot_lime')} مثال: <code>/dnc 1234567 0 18991320627 19556735597</code>\n\n"
+        f"<b>نادر / مميز (Rare):</b>\n"
+        f"• <code>0</code> — Level 100 | <code>24</code> — Dragon Fist\n"
+        f"• <code>21</code> — Devils Move | <code>23</code> — Pushup\n\n"
+        f"<b>إيفو / أسطوري (Evo):</b>\n"
+        f"• <code>1</code> — AK | <code>2</code> — SCAR | <code>3</code> — MP40\n"
+        f"• <code>4</code> — Chromasonic | <code>5</code> — Draco\n"
+        f"• <code>7</code> — Born Light | <code>8</code> — Blood Wraith\n"
+        f"• <code>10</code> — M1887 | <code>12</code> — Groza | <code>13</code> — Fireborn\n\n"
+        f"<b>متنوع (Fun):</b>\n"
+        f"• <code>16</code> — Cyclone | <code>17</code> — P90 Surfer\n"
+        f"• <code>19</code> — Howlers Rage | <code>20</code> — Real Tiger\n\n"
+        f"<i>متاح من تلغرام فقط (حتى 6 آيديات في المرة الواحدة، أو اكتب Emote ID مباشرة مثل <code>909042007</code>).</i>"
+    )
+
+
+@ff_router.message(Command("dnc"))
+async def cmd_ff_dnc(message: Message, command: CommandObject) -> None:
+    if not message.from_user or not _is_dev(message.from_user.id):
+        return
+    parts = (command.args or "").strip().split()
+    if len(parts) < 3 or parts[0].lower() in ("list", "rare", "evo", "fun", "help", "page"):
+        await message.answer(_build_dnc_catalog_text())
+        return
+    team_code, emote_tok, raw_uids = parts[0], parts[1], parts[2:]
+    eid, ename = _resolve_tg_dnc_emote(emote_tok)
+    if not eid:
+        await message.answer(
+            f"{_ce('cross')} ما لقيتش رقصة بالاسم/الرقم: <code>{html.escape(emote_tok)}</code>\n"
+            f"اكتب <code>/dnc</code> باش تشوف القائمة."
+        )
+        return
+    ok, msg = await ff_ctrl.join_dance_leave(team_code, eid, raw_uids)
+    icon = _ce("check") if ok else _ce("cross")
+    await message.answer(f"{icon} {msg}\n{_ce('dot_lime')} الرقصة: <b>{html.escape(ename)}</b> (<code>{eid}</code>)")
 
 
 @ff_router.message(Command("ffstart"))
@@ -1036,6 +1159,15 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         await ff_ctrl.restart()
         await asyncio.sleep(0.3)
         await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
+        return
+
+    if data == "ff:dnc":
+        await cb.answer()
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")],
+            [_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")],
+        ])
+        await _edit_or_send(cb.message, _build_dnc_catalog_text(), reply_markup=kb)
         return
 
     if data == "ff:cmds":
