@@ -2374,18 +2374,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         asyncio.create_task(send_welcome(uid_g, key, iv))
                         asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code))
 
-                        try:
-                            p1 = await DEVIL1(uid_g, key, iv)
-                            p2 = await DEVIL(uid_g, key, iv)
-                            if p1 and online_writer:
-                                online_writer.write(p1)
-                                await online_writer.drain()
-                                await asyncio.sleep(0.2)
-                            if p2 and online_writer:
-                                online_writer.write(p2)
-                                await online_writer.drain()
-                        except Exception:
-                            pass
+                        # Removed legacy DEVIL1/DEVIL writes to online_writer (caused channel join error)
                 except Exception:
                     pass
 
