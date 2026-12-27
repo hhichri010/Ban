@@ -571,7 +571,7 @@ class FFBotController:
             # 2) Send one-shot emote to each target UID
             sent = 0
             for t_uid in uids:
-                ep = await bot_core.Emote_k(int(t_uid), int(emote_id), key, iv, reg)
+                ep = await bot_core.Emote_k(int(t_uid), int(emote_id), key, iv, reg, sender_uid=self.bot_uid or None)
                 if ep and not ow.is_closing():
                     ow.write(ep)
                     await ow.drain()

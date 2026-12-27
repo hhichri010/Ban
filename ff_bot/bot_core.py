@@ -181,7 +181,7 @@ async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, 
         if online_writer is not None and not online_writer.is_closing():
             for _t in targets:
                 try:
-                    _pkt = await Emote_k(_t, 909042007, _key, _iv, _region)
+                    _pkt = await Emote_k(_t, 909042007, _key, _iv, _region, sender_uid=_bot_uid)
                     if _pkt and online_writer is not None and not online_writer.is_closing():
                         online_writer.write(_pkt)
                         await online_writer.drain()
@@ -868,10 +868,10 @@ def _build_dox_welcome_banner() -> str:
         f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
         f"[B][C][{c2}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n\n"
         f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"[B][C][{c3}]✦ [{c4}]/info<uid> [FFFFFF]• @FfDataInfo_bot\n\n"
+        f"[B][C][{c3}]✦ [{c4}]@info<uid> [FFFFFF]• @FfDataInfo_bot\n\n"
         f"[B][C][{c3}]✦ [{c2}]دوكس <سؤالك> [FFFFFF]• DOX AI\n\n"
-        f"[B][C][{c3}]✦ [{c4}]/5 [FFFFFF]• [{c2}]/luck [FFFFFF]• [{c3}]/roll [FFFFFF]• [{c4}]/coin\n\n"
-        f"[B][C][{c3}]✦ [{c2}]/help [FFFFFF]• [{c4}]/dev [FFFFFF]• [{c3}]/status\n\n"
+        f"[B][C][{c3}]✦ [{c4}]@5 [FFFFFF]• [{c2}]@luck [FFFFFF]• [{c3}]@roll [FFFFFF]• [{c4}]@coin\n\n"
+        f"[B][C][{c3}]✦ [{c2}]@help [FFFFFF]• [{c4}]@dev [FFFFFF]• [{c3}]@status\n\n"
         f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]• [{c3}]@Wael_dokx\n\n"
         f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━"
     )
@@ -1475,7 +1475,7 @@ async def ban_loop(key, iv, interval=0.5):
         await asyncio.sleep(interval)
 
 
-async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
+async def evo_gun_cycle(uids, evo_ids_list, key, iv, region, sender_uid=None):
     global evo_cycle_running
     cc = 0
     while evo_cycle_running:
@@ -1492,8 +1492,9 @@ async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
                 if not evo_cycle_running or online_writer is None or online_writer.is_closing():
                     break
                 try:
-                    H = await Emote_k(int(uid_str), int(emote_id), key, iv, region)
+                    H = await Emote_k(int(uid_str), int(emote_id), key, iv, region, sender_uid=sender_uid)
                     ok = await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
+                    print(f"[EVO] sent={ok} emote={emote_id} -> {uid_str} (sender={sender_uid}, region={region})")
                     if not ok:
                         evo_cycle_running = False
                         break
@@ -2496,6 +2497,12 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     chat_id = response.Data.Chat_ID
                     XX = response.Data.chat_type
                     inPuTMsG = response.Data.msg.lower()
+                    _raw_cmd = inPuTMsG.strip()
+                    if _raw_cmd.startswith("@"):
+                        inPuTMsG = "/" + _raw_cmd[1:]
+                    elif _raw_cmd.startswith("/"):
+                        # Prefix moved to @ in Free Fire chat
+                        inPuTMsG = ""
                     msg_raw = response.Data.msg
                 except Exception:
                     continue
@@ -2660,89 +2667,89 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 if inPuTMsG.strip() in ("/help", "dev", "bot help", "/lucky"):
                     h1 = """[B][C][00BFFF]━━━ SQUAD ━━━
-[C][B][FFFFFF]✦ /join <code> [00FFFF]» دخول سكواد
-[C][B][FFFFFF]✦ /exit [00FFFF]» خروج
-[C][B][FFFFFF]✦ /5 [00FFFF]» سكواد 5
-[C][B][FFFFFF]✦ /spm <uid> [00FFFF]» سبام طلبات
-[C][B][FFFFFF]✦ /stp <uid> [00FFFF]» إيقاف الطلبات
+[C][B][FFFFFF]✦ @join <code> [00FFFF]» دخول سكواد
+[C][B][FFFFFF]✦ @exit [00FFFF]» خروج
+[C][B][FFFFFF]✦ @5 [00FFFF]» سكواد 5
+[C][B][FFFFFF]✦ @spm <uid> [00FFFF]» سبام طلبات
+[C][B][FFFFFF]✦ @stp <uid> [00FFFF]» إيقاف الطلبات
 [B][C][00BFFF]━━━━━━━━━━━━━━"""
 
                     h2 = """[B][C][1E90FF]━━━ SPAM ━━━
-[C][B][FFFFFF]✦ /gh <uid> [00FFFF]» دخول Ghost
-[C][B][FFFFFF]✦ /ban <uid> [00FFFF]» سبام بان
-[C][B][FFFFFF]✦ /reject <uid> [00FFFF]» سبام رفض
-[C][B][FFFFFF]✦ /reject_stop [00FFFF]» إيقاف
-[C][B][FFFFFF]✦ /s1 - /s5 [00FFFF]» 5 أوضاع سبام
+[C][B][FFFFFF]✦ @gh <uid> [00FFFF]» دخول Ghost
+[C][B][FFFFFF]✦ @ban <uid> [00FFFF]» سبام بان
+[C][B][FFFFFF]✦ @reject <uid> [00FFFF]» سبام رفض
+[C][B][FFFFFF]✦ @reject_stop [00FFFF]» إيقاف
+[C][B][FFFFFF]✦ @s1 - /s5 [00FFFF]» 5 أوضاع سبام
 [B][C][1E90FF]━━━━━━━━━━━━"""
 
                     h3 = """[B][C][FF8C00]━━━ EMOTE ━━━
-[C][B][FFFFFF]✦ /e <uid> <emote> [00FFFF]» إرسال رقصة
-[C][B][FFFFFF]✦ /e <name> [00FFFF]» رقصة بالاسم
-[C][B][FFFFFF]✦ /evo <uid> <1-21> [00FFFF]» رقصة إيفو
-[C][B][FFFFFF]✦ /evos [00FFFF]» تشغيل الإيفو
-[C][B][FFFFFF]✦ /sevos [00FFFF]» إيقاف الإيفو
-[C][B][FFFFFF]✦ /sticker [00FFFF]» ملصق
+[C][B][FFFFFF]✦ @e <uid> <emote> [00FFFF]» إرسال رقصة
+[C][B][FFFFFF]✦ @e <name> [00FFFF]» رقصة بالاسم
+[C][B][FFFFFF]✦ @evo <uid> <1-21> [00FFFF]» رقصة إيفو
+[C][B][FFFFFF]✦ @evos [00FFFF]» تشغيل الإيفو
+[C][B][FFFFFF]✦ @sevos [00FFFF]» إيقاف الإيفو
+[C][B][FFFFFF]✦ @sticker [00FFFF]» ملصق
 [B][C][FF8C00]━━━━━━━━━━━━━"""
 
                     h4 = """[B][C][FFA500]━━━ TITLE ━━━
-[C][B][FFFFFF]✦ /title [00FFFF]» كل الألقاب
-[C][B][FFFFFF]✦ /animation <1-12> [00FFFF]» أنيميشن
-[C][B][FFFFFF]✦ /b <1-13> [00FFFF]» باكج
-[C][B][FFFFFF]✦ /ice <uid> [00FFFF]» رقصة الثلج
-[C][B][FFFFFF]✦ /room <uid> [00FFFF]» رقصة الروم
+[C][B][FFFFFF]✦ @title [00FFFF]» كل الألقاب
+[C][B][FFFFFF]✦ @animation <1-12> [00FFFF]» أنيميشن
+[C][B][FFFFFF]✦ @b <1-13> [00FFFF]» باكج
+[C][B][FFFFFF]✦ @ice <uid> [00FFFF]» رقصة الثلج
+[C][B][FFFFFF]✦ @room <uid> [00FFFF]» رقصة الروم
 [C][B][FFFFFF]✦ 1, 2, 3... [00FFFF]» رقصة بالرقم
 [B][C][FFA500]━━━━━━━━━━━━━"""
 
                     h5 = """[B][C][FF69B4]━━━ CHAT 1 ━━━
-[C][B][FFFFFF]✦ /love <name> [00FFFF]» كلام حلو
-[C][B][FFFFFF]✦ /praisa <name> [00FFFF]» مدح
-[C][B][FFFFFF]✦ /gali <name> [00FFFF]» مزاح
-[C][B][FFFFFF]✦ /rt <name> [00FFFF]» قصف جبهة
-[C][B][FFFFFF]✦ /later <name> [00FFFF]» رسالة حب
-[C][B][FFFFFF]✦ /sadlater <name> [00FFFF]» رسالة حزينة
+[C][B][FFFFFF]✦ @love <name> [00FFFF]» كلام حلو
+[C][B][FFFFFF]✦ @praisa <name> [00FFFF]» مدح
+[C][B][FFFFFF]✦ @gali <name> [00FFFF]» مزاح
+[C][B][FFFFFF]✦ @rt <name> [00FFFF]» قصف جبهة
+[C][B][FFFFFF]✦ @later <name> [00FFFF]» رسالة حب
+[C][B][FFFFFF]✦ @sadlater <name> [00FFFF]» رسالة حزينة
 [B][C][FF69B4]━━━━━━━━━━━━━━"""
 
                     h6 = """[B][C][FF1493]━━━ CHAT 2 ━━━
-[C][B][FFFFFF]✦ /joke [00FFFF]» نكتة
-[C][B][FFFFFF]✦ /dare [00FFFF]» تحدي
-[C][B][FFFFFF]✦ /truth [00FFFF]» صراحة
-[C][B][FFFFFF]✦ /wyr [00FFFF]» لو خيروك
-[C][B][FFFFFF]✦ /quiz [00FFFF]» سؤال وجواب
-[C][B][FFFFFF]✦ /roll [00FFFF]» رمي النرد
-[C][B][FFFFFF]✦ /zodiac [00FFFF]» حظك اليوم
-[C][B][FFFFFF]✦ /weather [00FFFF]» الطقس
-[C][B][FFFFFF]✦ /luck <name> [00FFFF]» الحظ
+[C][B][FFFFFF]✦ @joke [00FFFF]» نكتة
+[C][B][FFFFFF]✦ @dare [00FFFF]» تحدي
+[C][B][FFFFFF]✦ @truth [00FFFF]» صراحة
+[C][B][FFFFFF]✦ @wyr [00FFFF]» لو خيروك
+[C][B][FFFFFF]✦ @quiz [00FFFF]» سؤال وجواب
+[C][B][FFFFFF]✦ @roll [00FFFF]» رمي النرد
+[C][B][FFFFFF]✦ @zodiac [00FFFF]» حظك اليوم
+[C][B][FFFFFF]✦ @weather [00FFFF]» الطقس
+[C][B][FFFFFF]✦ @luck <name> [00FFFF]» الحظ
 [B][C][FF1493]━━━━━━━━━━━━━━"""
 
                     h7 = """[B][C][32CD32]━━━ INFO ━━━
-[C][B][FFFFFF]✦ /yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
+[C][B][FFFFFF]✦ @yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
 [C][B][FFFFFF]✦ يوت <اسم> [00FFFF]» بحث يوتيوب (1-5)
-[C][B][FFFFFF]✦ /info<uid> [00FFFF]» معلومات (@FfDataInfo_bot)
-[C][B][FFFFFF]✦ /check <uid> [00FFFF]» الحالة
-[C][B][FFFFFF]✦ /status [00FFFF]» حالة البوت
-[C][B][FFFFFF]✦ /play <اسم> [00FFFF]» تشغيل في المايك
-[C][B][FFFFFF]✦ /pause /resume /stop [00FFFF]» تحكم
-[C][B][FFFFFF]✦ /say <نص> [00FFFF]» البوت يتكلم
-[C][B][FFFFFF]✦ /music [00FFFF]» قائمة الميوزك
+[C][B][FFFFFF]✦ @info<uid> [00FFFF]» معلومات (@FfDataInfo_bot)
+[C][B][FFFFFF]✦ @check <uid> [00FFFF]» الحالة
+[C][B][FFFFFF]✦ @status [00FFFF]» حالة البوت
+[C][B][FFFFFF]✦ @play <اسم> [00FFFF]» تشغيل في المايك
+[C][B][FFFFFF]✦ @pause /resume /stop [00FFFF]» تحكم
+[C][B][FFFFFF]✦ @say <نص> [00FFFF]» البوت يتكلم
+[C][B][FFFFFF]✦ @music [00FFFF]» قائمة الميوزك
 [C][B][FFFFFF]✦ @sound <0-200> [00FFFF]» الصوت
-[C][B][FFFFFF]✦ /stats [00FFFF]» إحصائيات
-[C][B][FFFFFF]✦ /list [00FFFF]» المؤقتين
-[C][B][FFFFFF]✦ /luck /love /roll [00FFFF]» ترفيه
-[C][B][FFFFFF]✦ /coin /pick /status [00FFFF]» تحديات
-[C][B][FFFFFF]✦ /ping [00FFFF]» فحص البوت
-[C][B][FFFFFF]✦ /id [00FFFF]» آيدي اللاعب
+[C][B][FFFFFF]✦ @stats [00FFFF]» إحصائيات
+[C][B][FFFFFF]✦ @list [00FFFF]» المؤقتين
+[C][B][FFFFFF]✦ @luck /love /roll [00FFFF]» ترفيه
+[C][B][FFFFFF]✦ @coin /pick /status [00FFFF]» تحديات
+[C][B][FFFFFF]✦ @ping [00FFFF]» فحص البوت
+[C][B][FFFFFF]✦ @id [00FFFF]» آيدي اللاعب
 [C][B][FFFFFF]✦ دوكس <سؤالك> [00FFFF]» ذكاء اصطناعي
-[C][B][FFFFFF]✦ /menu [00FFFF]» قائمة الرقصات
-[C][B][FFFFFF]✦ /help [00FFFF]» هذه القائمة
+[C][B][FFFFFF]✦ @menu [00FFFF]» قائمة الرقصات
+[C][B][FFFFFF]✦ @help [00FFFF]» هذه القائمة
 [B][C][32CD32]━━━━━━━━━━━━━"""
 
                     h8 = """[B][C][9370DB]━━ ADMIN ONLY ━━
-[C][B][FFFFFF]✦ /on [00FFFF]» تشغيل البوت
-[C][B][FFFFFF]✦ /off [00FFFF]» إيقاف البوت
-[C][B][FFFFFF]✦ /hi [00FFFF]» معلومات الدخول
-[C][B][FFFFFF]✦ /add <uid> [00FFFF]» طلب صداقة
-[C][B][FFFFFF]✦ /remove <uid> [00FFFF]» حذف صديق
-[C][B][FFFFFF]✦ /mimic_on /off [00FFFF]» تقليد الرقصات
+[C][B][FFFFFF]✦ @on [00FFFF]» تشغيل البوت
+[C][B][FFFFFF]✦ @off [00FFFF]» إيقاف البوت
+[C][B][FFFFFF]✦ @hi [00FFFF]» معلومات الدخول
+[C][B][FFFFFF]✦ @add <uid> [00FFFF]» طلب صداقة
+[C][B][FFFFFF]✦ @remove <uid> [00FFFF]» حذف صديق
+[C][B][FFFFFF]✦ @mimic_on /off [00FFFF]» تقليد الرقصات
 [B][C][9370DB]━━━━━━━━━━━━━━━"""
 
                     h9 = """[B][C][FFD700]━━ DEVELOPERS ━━
@@ -3231,7 +3238,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await asyncio.sleep(0.3)
                     evo_cycle_running = True
                     evo_cycle_task = asyncio.create_task(
-                        evo_gun_cycle(uids, EVO_IDS, key, iv, region)
+                        evo_gun_cycle(uids, EVO_IDS, key, iv, region, sender_uid=bot_uid)
                     )
                     await safe_send_message(
                         XX, "[B][C][FFFFFF]✅ بدأت دورة الإيفو",
