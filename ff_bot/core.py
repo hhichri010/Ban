@@ -9,7 +9,10 @@ import sys
 from datetime import datetime
 
 import httpx
-from google_play_scraper import app as play_scraper
+try:
+    from google_play_scraper import app as play_scraper
+except ImportError:
+    play_scraper = None
 from protobuf_decoder.protobuf_decoder import Parser
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad

@@ -8,7 +8,11 @@ import time
 import sys
 import os
 import json
-from cfonts import render
+try:
+    from cfonts import render
+except ImportError:
+    def render(text, **kwargs):
+        return str(text)
 
 import  core as login_engine
 import random
