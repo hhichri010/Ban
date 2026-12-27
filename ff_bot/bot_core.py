@@ -8,11 +8,7 @@ import time
 import sys
 import os
 import json
-try:
-    from cfonts import render
-except ImportError:
-    def render(text, **kwargs):
-        return str(text)
+from cfonts import render
 
 import  core as login_engine
 import random
@@ -103,121 +99,136 @@ ADMIN_UIDS = {u: g for u, g in ADMIN_LIST if u}
 
 admin_uid = next(iter(ADMIN_UIDS), "2163638507")   # الأدمن الرئيسي
 
-# ── BanShield runtime hooks (managed by ff_panel.py) ──
+
+def is_admin_uid(check_uid):
+    return str(check_uid) in ADMIN_UIDS
+
+
+def admin_honorific(check_uid):
+    gender = ADMIN_UIDS.get(str(check_uid), "male")
+    return "سيدتي" if gender == "female" else "سيدي"
+
+pending_ghost_future = None
+ghost_team_id = None
+ghost_squad_code = None
+
+spm_tasks = {}
+ban_task = None
+ban_running = False
+ban_targets = set()
+evo_cycle_running = False
+evo_cycle_task = None
+freeze_running = False
+freeze_task = None
+fast_spam_running = False
+fast_spam_task = None
+custom_spam_running = False
+custom_spam_task = None
+msg_spam_running = False
+msg_spam_task = None
+mg_spam_task = None
+reject_spam_running = False
+reject_spam_task = None
+emote_hijack = False
+bot_enabled = True
+
+BOT_UID_FOR_HI = None
+BOT_PW_FOR_HI  = None
+
+BLOCK_EMOTE_UID = admin_uid
+CACHE_FILE      = "status_cache.pkl"
+CACHE_TIMEOUT   = 30
+
+_clan_msg_key = None
+_clan_msg_iv = None
+_clan_msg_bot_uid = None
+_clan_msg_clan_id = None
+_clan_message_task = None
+
+BADGE_VALUES = {
+    "s1": 1048576,
+    "s2": 32768,
+    "s3": 2048,
+    "s4": 64,
+    "s5": 262144
+}
+BADGE_REQUESTS = 5
+PACKET_DELAY_ULTRA_FAST = 0.1
+
+EVO_IDS = [
+    909000063, 909000075, 909040010, 909000081, 909039011,
+    909045001, 909038012, 909042008, 909051003, 909035012,
+    909000098, 909033002, 909037011, 909049010, 909041005,
+    909038010, 909033001, 909035007, 909000090, 909000085,
+    909000068, 909056007, 909056011, 909056012, 909056013,
+    909056014, 909056015
+]
+
+
+# ═══════════════════════════════════════════════════════════════
+# EMOTE SYSTEMS
+# ═══════════════════════════════════════════════════════════════
+
+
+# ═══════════════════════════════════════════════════════════════
+# DOX CLEAN ADDITIONS (v164): Stop Flag, Hooks, Neon, Info, AI
+# ═══════════════════════════════════════════════════════════════
 _stop_requested = False
-LIVE_SERVER_URL = ""
-LIVE_RELEASE_VERSION = "OB56"
-_yt_pending = {}        # (uid, chat_id) -> list of {title, duration, url, channel}
-_on_ff_yt_select = None # optional async callback(sender_uid, item_dict)
+_on_ff_info_bridge = None
+_on_ff_list_friends = None
+_on_ff_temp_friend = None
 
+# 6 curated harmonious color themes: (border, title, accent, text)
+_NEON_THEMES = [
+    ("00E5FF", "7DF9FF", "00B8D4", "E0FFFF"),  # Cyber Cyan
+    ("FFD700", "FFF3A0", "FFA500", "FFF8DC"),  # Royal Gold
+    ("00FF9F", "7CFFB2", "00C878", "E6FFF4"),  # Emerald Neon
+    ("FF2E63", "FF7597", "FF9A00", "FFE8EE"),  # Crimson Rose
+    ("B388FF", "E0B0FF", "7C4DFF", "F3E5F5"),  # Amethyst Violet
+    ("00B4D8", "90E0EF", "48CAE4", "CAF0F8"),  # Electric Ocean
+]
+_NEON_COLORS = [c for th in _NEON_THEMES for c in th]
+_NEON_IDX = 0
 
-_on_ff_yt_search = None  # optional async callback(query, limit) -> list[dict]
-_on_ff_temp_friend = None   # optional async callback(target_uid, dur_str) -> str
-_on_ff_list_friends = None  # optional sync callback() -> list[str]
+def _next_theme() -> tuple[str, str, str, str]:
+    global _NEON_IDX
+    th = _NEON_THEMES[_NEON_IDX % len(_NEON_THEMES)]
+    _NEON_IDX += 1
+    return th
 
-_on_ff_info_bridge = None  # optional async callback(uid) -> str (@FfDataInfo_bot)
+def _next_neon() -> str:
+    return _next_theme()[0]
 
-_FF_WL_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ff_whitelist.json")
-_ff_wl_enabled = False
-_ff_wl_uids: set[str] = set()
+def _neon_box(title: str, lines: list[str]) -> str:
+    border, ttl, accent, txt = _next_theme()
+    out = [
+        f"[B][C][{border}]╔═══ ◈ [{ttl}]{title}[{border}] ◈ ═══╗",
+        "",
+    ]
+    for i, ln in enumerate(lines):
+        g = "✦" if i % 2 == 0 else "◈"
+        col = txt if i % 2 == 0 else ttl
+        out.append(f"[B][C][{accent}]{g} [{col}]{ln}")
+        out.append("")
+    out.append(f"[B][C][{border}]╚══════════════════╝")
+    return "\n".join(out)
 
-
-def _load_ff_wl() -> None:
-    global _ff_wl_enabled, _ff_wl_uids
-    try:
-        if os.path.exists(_FF_WL_FILE):
-            with open(_FF_WL_FILE, "r", encoding="utf-8") as _wf:
-                _d = json.load(_wf)
-            _ff_wl_enabled = bool(_d.get("enabled", False))
-            _ff_wl_uids = {str(x).strip() for x in (_d.get("uids") or []) if str(x).strip().isdigit()}
-    except Exception:
-        pass
-
-
-def _save_ff_wl() -> None:
-    try:
-        with open(_FF_WL_FILE, "w", encoding="utf-8") as _wf:
-            json.dump({"enabled": _ff_wl_enabled, "uids": sorted(_ff_wl_uids)}, _wf, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-
-_load_ff_wl()
-
-
-
-_KNOWN_SQUAD_UIDS: set[int] = set()
-_LVL100_DANCED_SQUADS: dict[str, float] = {}
-
-
-async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, _chat_id=None, _extra_uids=None):
-    """On squad join: send Level 100 emote (909042007) cleanly to bot + host & send 904990072 Title card."""
-    try:
-        sq_key = str(_host_uid or _chat_id or "default")
-        now = time.time()
-        last = _LVL100_DANCED_SQUADS.get(sq_key, 0.0)
-        if now - last < 20:
-            return
-        _LVL100_DANCED_SQUADS[sq_key] = now
-        if len(_LVL100_DANCED_SQUADS) > 50:
-            _LVL100_DANCED_SQUADS.clear()
-
-        # Keep strictly real UIDs (bot + host) — no random packet timestamps/IDs
-        targets: list[int] = []
-        for _cand in (_bot_uid, _host_uid):
-            if not _cand:
-                continue
-            try:
-                _ci = int(_cand)
-                if _ci >= 10000 and _ci not in targets:
-                    targets.append(_ci)
-            except Exception:
-                pass
-
-        # Wait for game server to finish registering squad join
-        await asyncio.sleep(1.8)
-
-        # 1) Send Level 100 emote (909042007) directly on online_writer (same path as working mimic)
-        if online_writer is not None and not online_writer.is_closing():
-            for _t in targets:
-                try:
-                    _pkt = await Emote_k(_t, 909042007, _key, _iv, _region, sender_uid=_bot_uid)
-                    if _pkt and online_writer is not None and not online_writer.is_closing():
-                        online_writer.write(_pkt)
-                        await online_writer.drain()
-                        print(f"[AUTO LVL100] sent 909042007 -> {_t}")
-                    await asyncio.sleep(0.25)
-                except Exception as _ee:
-                    print(f"[AUTO LVL100 EMOTE ITEM] {_ee}")
-
-        # 2) Send 10-Year anniversary Title card (904990072 — NOT Akatsuki 905090075)
-        _cid_val = None
-        for _raw_c in (_host_uid, _chat_id):
-            if _raw_c is not None and str(_raw_c).strip().isdigit():
-                _cid_val = int(str(_raw_c).strip())
-                break
-        if _cid_val:
-            await asyncio.sleep(0.6)
-            try:
-                _tp = await convert_kyro_to_your_system(
-                    int(_bot_uid or _cid_val),
-                    _cid_val,
-                    _key,
-                    _iv,
-                    nickname="ᴮᴼᵀＤＯＸ",
-                    title_id=904990072,
-                )
-                if _tp:
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
-            except Exception as _te:
-                print(f"[AUTO JOIN TITLE] {_te}")
-    except Exception as _ae:
-        print(f"[AUTO LVL100 EMOTE] {_ae}")
-
-
+def _build_dox_welcome_banner() -> str:
+    border, ttl, accent, txt = _next_theme()
+    return (
+        f"[B][C][{border}]╔═══ ✦ [{ttl}]DOX BOT[{border}] ✦ ═══╗\n\n"
+        f"[B][C][{ttl}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n\n"
+        f"[B][C][{border}]╠══════════════════╣\n\n"
+        f"[B][C][{accent}]✦ [{txt}]/info<uid> [{border}]• [{ttl}]معلومات اللاعب\n\n"
+        f"[B][C][{accent}]◈ [{txt}]دوكس <سؤالك> [{border}]• [{ttl}]DOX AI\n\n"
+        f"[B][C][{accent}]✦ [{txt}]/dox nob [{border}]• [{ttl}]الألقاب\n\n"
+        f"[B][C][{accent}]◈ [{txt}]/help [{border}]• [{txt}]/dev [{border}]• [{txt}]/status\n\n"
+        f"[B][C][{border}]╠══ ✦ [{ttl}]@h7_08 [{border}]• [{ttl}]@Wael_dokx [{border}]✦ ══╣\n\n"
+        f"[B][C][{border}]╚══════════════════╝"
+    )
 
 def _format_ff_info_boxes(raw_text: str, uid_str: str) -> list[str]:
-    """Clean @FfDataInfo_bot Telegram output and wrap into colorful Free Fire neon boxes."""
+    """Clean DOX INFO Telegram output and wrap into colorful Free Fire neon boxes."""
     import re as _re
     cleaned_lines = []
     for line in (raw_text or "").splitlines():
@@ -313,188 +324,6 @@ def _wrap_neon_reply(title: str, text: str, max_len: int = 36) -> str:
         lines = ["ما قدرتش نجاوبك تو، عاود جرب"]
     return _neon_box(title, lines)
 _ff_sound_level = 100
-_NEON_COLORS = [
-    "00FFFF", "FF1493", "32CD32", "FFD700", "FF69B4",
-    "9370DB", "00FF7F", "FF4500", "1E90FF", "ADFF2F",
-    "FF00FF", "00CED1", "FFA500", "7FFF00", "DC143C",
-]
-_neon_idx = 0
-
-
-def _next_neon() -> str:
-    global _neon_idx
-    c = _NEON_COLORS[_neon_idx % len(_NEON_COLORS)]
-    _neon_idx += 1
-    return c
-
-
-def _neon_box(title: str, lines: list) -> str:
-    c = _next_neon()
-    c2 = _next_neon()
-    c3 = _next_neon()
-    out = [f"[B][C][{c}]━━━ ✦ [{c3}]{title}[{c}] ✦ ━━━", ""]
-    for ln in lines:
-        lc = _next_neon() if len(lines) <= 6 else c2
-        out.append(f"[C][B][{c}]✦ [{lc}]{ln}")
-        out.append("")
-    out.append(f"[B][C][{c}]━━━━━━━━━━━━━━━━━━━━")
-    return "\n".join(out)
-
-
-
-def _ff_api_urls(path: str) -> list:
-    path = "/" + path.lstrip("/")
-    reg = str(region or "ME").upper()
-    bases = []
-    if LIVE_SERVER_URL:
-        bases.append(LIVE_SERVER_URL.rstrip("/"))
-    if reg == "IND":
-        bases.append("https://client.ind.freefiremobile.com")
-    elif reg in ("US", "NA", "BR", "SAC"):
-        bases.append("https://client.us.freefiremobile.com")
-    for b in (
-        "https://clientbp.ppmainecoonghj.com",
-        "https://clientbp.common.ggbluefox.com",
-    ):
-        if b not in bases:
-            bases.append(b)
-    return [b + path for b in bases]
-
-
-def _ff_ob56_headers(token: str) -> dict:
-    return {
-        "Authorization": f"Bearer {token}",
-        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
-        "Connection": "Keep-Alive",
-        "Accept-Encoding": "gzip",
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Expect": "100-continue",
-        "X-Unity-Version": "2018.4.12f1",
-        "X-GA": "v1 1",
-        "X-GA-SV": str(int(time.time())),
-        "ReleaseVersion": str(LIVE_RELEASE_VERSION or "OB56"),
-    }
-
-
-def _ff_aes_candidates(raw_bytes: bytes) -> list:
-    """Return OB56-encrypted payload first, then legacy OB55 fallback."""
-    out = []
-    # OB56 key/iv (from core.py)
-    for kb, ib in (
-        (b"4>!?DMF*4U+:T$.4", b"tru1*eN!tIC.b}j~"),
-        (bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56]),
-         bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])),
-    ):
-        try:
-            out.append(AES.new(kb, AES.MODE_CBC, ib).encrypt(pad(raw_bytes, AES.block_size)))
-        except Exception:
-            pass
-    return out
-
-
-def _yt_search_sync(query: str, limit: int = 5) -> list:
-    try:
-        import yt_dlp
-        opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "extract_flat": True,
-            "skip_download": True,
-        }
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
-        entries = (info or {}).get("entries") or []
-        out = []
-        for e in entries[:limit]:
-            if not e:
-                continue
-            vid = e.get("id") or ""
-            url = e.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
-            if url and not url.startswith("http"):
-                url = f"https://www.youtube.com/watch?v={url}"
-            dur = e.get("duration") or 0
-            m, s = divmod(int(dur), 60) if dur else (0, 0)
-            out.append({
-                "title": str(e.get("title") or "Unknown")[:48],
-                "duration": f"{m}:{s:02d}" if dur else "?",
-                "url": url,
-                "channel": str(e.get("uploader") or e.get("channel") or "")[:24],
-            })
-        return out
-    except Exception as exc:
-        print(f"[YT_SEARCH_ERR] {exc}")
-        return []
-
-
-
-def is_admin_uid(check_uid):
-    return str(check_uid) in ADMIN_UIDS
-
-
-def admin_honorific(check_uid):
-    gender = ADMIN_UIDS.get(str(check_uid), "male")
-    return "سيدتي" if gender == "female" else "سيدي"
-
-pending_ghost_future = None
-ghost_team_id = None
-ghost_squad_code = None
-
-spm_tasks = {}
-ban_task = None
-ban_running = False
-ban_targets = set()
-evo_cycle_running = False
-evo_cycle_task = None
-freeze_running = False
-freeze_task = None
-fast_spam_running = False
-fast_spam_task = None
-custom_spam_running = False
-custom_spam_task = None
-msg_spam_running = False
-msg_spam_task = None
-mg_spam_task = None
-reject_spam_running = False
-reject_spam_task = None
-emote_hijack = False
-bot_enabled = True
-
-BOT_UID_FOR_HI = None
-BOT_PW_FOR_HI  = None
-
-BLOCK_EMOTE_UID = admin_uid
-CACHE_FILE      = "status_cache.pkl"
-CACHE_TIMEOUT   = 30
-
-_clan_msg_key = None
-_clan_msg_iv = None
-_clan_msg_bot_uid = None
-_clan_msg_clan_id = None
-_clan_message_task = None
-
-BADGE_VALUES = {
-    "s1": 1048576,
-    "s2": 32768,
-    "s3": 2048,
-    "s4": 64,
-    "s5": 262144
-}
-BADGE_REQUESTS = 5
-PACKET_DELAY_ULTRA_FAST = 0.1
-
-EVO_IDS = [
-    909000063, 909000075, 909040010, 909000081, 909039011,
-    909045001, 909038012, 909042008, 909051003, 909035012,
-    909000098, 909033002, 909037011, 909049010, 909041005,
-    909038010, 909033001, 909035007, 909000090, 909000085,
-    909000068, 909056007, 909056011, 909056012, 909056013,
-    909056014, 909056015
-]
-
-
-# ═══════════════════════════════════════════════════════════════
-# EMOTE SYSTEMS
-# ═══════════════════════════════════════════════════════════════
 
 GENERAL_EMOTES_MAP = {}
 EMOTE_MAP          = {}
@@ -564,7 +393,7 @@ def get_menu_page(page=1, per_page=5):
     text += f"[C][FFFFFF]────────────────\n"
 
     for num, name in items[start:end]:
-        text += f"[C][FFFFFF]{num} ✦ [FFFF00]{name}\n"
+        text += f"[C][FFFFFF]{num} ⬩➤ [FFFF00]{name}\n"
 
     text += f"[C][FFFFFF]────────────────\n"
     nav = []
@@ -795,20 +624,22 @@ async def SEndMsG(H, message, Uid, chat_id, key, iv):
 async def SEndPacKeT(OnLinE, ChaT, TypE, PacKeT):
     if not PacKeT:
         return False
-    if TypE == 'ChaT' and ChaT:
-        if whisper_writer is None or whisper_writer.is_closing():
-            return False
-        whisper_writer.write(PacKeT)
-        await whisper_writer.drain()
-        return True
-    elif TypE == 'OnLine':
-        if online_writer is None or online_writer.is_closing():
-            return False
-        online_writer.write(PacKeT)
-        await online_writer.drain()
-        return True
+    try:
+        if TypE == 'ChaT' and ChaT:
+            if whisper_writer is None or whisper_writer.is_closing():
+                return False
+            whisper_writer.write(PacKeT)
+            await whisper_writer.drain()
+            return True
+        elif TypE == 'OnLine':
+            if online_writer is None or online_writer.is_closing():
+                return False
+            online_writer.write(PacKeT)
+            await online_writer.drain()
+            return True
+    except Exception:
+        return False
     return False
-
 
 async def safe_send_message(chat_type, message, uid, chat_id, key, iv, max_retries=3):
     for attempt in range(max_retries):
@@ -841,11 +672,11 @@ WELCOME_TEXT = (
     "[B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!\n"
     "\n"
     "[B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮\n"
-    "[B][FFFFFF]  ✦ AI System\n"
-    "[B][FFFFFF]  ✦ Fun Commands\n"
-    "[B][FFFFFF]  ✦ Tools System\n"
-    "[B][FFFFFF]  ✦ Download System\n"
-    "[B][FFFFFF]  ✦ Fast Response\n"
+    "[B][FFFFFF]  ⬩➤ AI System\n"
+    "[B][FFFFFF]  ⬩➤ Fun Commands\n"
+    "[B][FFFFFF]  ⬩➤ Tools System\n"
+    "[B][FFFFFF]  ⬩➤ Download System\n"
+    "[B][FFFFFF]  ⬩➤ Fast Response\n"
     "[B][C][00FFFF]╰───────────────╯\n"
     "\n"
     "[B][C][FFFFFF]Type [ffff00]/help [ffffff]to see all commands\n"
@@ -857,24 +688,6 @@ WELCOME_TEXT = (
     "[B][C][00FF00]━━━━━━━━━━━━━━━━━"
 )
 WELCOMED = {}
-
-
-def _build_dox_welcome_banner() -> str:
-    c1 = _next_neon()
-    c2 = _next_neon()
-    c3 = _next_neon()
-    c4 = _next_neon()
-    return (
-        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"[B][C][{c2}]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ\n\n"
-        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"[B][C][{c3}]✦ [{c4}]@info<uid> [FFFFFF]• @FfDataInfo_bot\n\n"
-        f"[B][C][{c3}]✦ [{c2}]دوكس <سؤالك> [FFFFFF]• DOX AI\n\n"
-        f"[B][C][{c3}]✦ [{c4}]@5 [FFFFFF]• [{c2}]@luck [FFFFFF]• [{c3}]@roll [FFFFFF]• [{c4}]@coin\n\n"
-        f"[B][C][{c3}]✦ [{c2}]@help [FFFFFF]• [{c4}]@dev [FFFFFF]• [{c3}]@status\n\n"
-        f"[B][C][{c1}]Devs: [{c2}]@h7_08 [{c1}]• [{c3}]@Wael_dokx\n\n"
-        f"[B][C][{c1}]━━━━━━━━━━━━━━━━━━━━"
-    )
 
 
 async def send_welcome(chat_code, key, iv, delay=None):
@@ -904,10 +717,10 @@ async def clan_message_loop():
 [B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!
 
 [B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮
-[B][FFFFFF]  ✦ Fun Commands
-[B][FFFFFF]  ✦ Tools System
-[B][FFFFFF]  ✦ Download System
-[B][FFFFFF]  ✦ Fast Response
+[B][FFFFFF]  ⬩➤ Fun Commands
+[B][FFFFFF]  ⬩➤ Tools System
+[B][FFFFFF]  ⬩➤ Download System
+[B][FFFFFF]  ⬩➤ Fast Response
 [B][C][00FFFF]╰───────────────╯
 
 [B][C][FFFFFF]Type [FFFF00]/help [FFFFFF]to see all commands
@@ -931,10 +744,10 @@ async def clan_message_loop():
 [B][C][FFFFFF]Hello, Welcome to SHAKIB-Tᴄᴩ!
 
 [B][C][00FFFF]╭─── ✦ FEATURES ✦ ───╮
-[B][FFFFFF]  ✦ Fun Commands
-[B][FFFFFF]  ✦ Tools System
-[B][FFFFFF]  ✦ Download System
-[B][FFFFFF]  ✦ Fast Response
+[B][FFFFFF]  ⬩➤ Fun Commands
+[B][FFFFFF]  ⬩➤ Tools System
+[B][FFFFFF]  ⬩➤ Download System
+[B][FFFFFF]  ⬩➤ Fast Response
 [B][C][00FFFF]╰───────────────╯
 
 [B][C][FFFFFF]Type [FFFF00]/help [FFFFFF]to see all commands
@@ -1322,7 +1135,7 @@ async def send_sticker_packet(target_uid, chat_id, key, iv, nickname="ᴮᴼᵀ�
                 8: f'{{"StickerStr" : "{sticker_value}", "type":"Sticker"}}',
                 9: {
                     1: f"[C][B][FF0000]{nickname}", 2: get_random_avatar(), 4: 330, 5: 827001007,
-                    8: "DOX TEAM", 10: 1, 11: 66, 12: 66, 13: {1: 2},
+                    8: "SHAKIB-Tᴄᴩ TEAM", 10: 1, 11: 66, 12: 66, 13: {1: 2},
                     14: {1: 1158053040, 2: 8, 3: b"\x10\x15\x08\x0a\x0b\x15\x0c\x0f\x11\x04\x07\x02\x03\x0d\x0e\x12\x01\x05\x06"}
                 },
                 10: "en", 13: {2: 2, 3: 1}, 14: {}
@@ -1425,7 +1238,7 @@ async def convert_kyro_to_your_system(target_uid, chat_id, key, iv, nickname="�
                 8: f'{{"TitleID":{title_id},"type":"Title"}}',
                 9: {
                     1: f"[C][B][FF0000]{nickname}", 2: get_random_avatar(), 4: 330, 5: 827001007,
-                    8: "DOX TEAM", 10: 1, 11: 1, 13: {1: 2},
+                    8: "SHAKIB-Tᴄᴩ TEAM", 10: 1, 11: 1, 13: {1: 2},
                     14: {1: 1158053040, 2: 8, 3: b"\x10\x15\x08\x0a\x0b\x15\x0c\x0f\x11\x04\x07\x02\x03\x0d\x0e\x12\x01\x05\x06"}
                 },
                 10: "en", 13: {2: 2, 3: 1}, 14: {}
@@ -1475,33 +1288,20 @@ async def ban_loop(key, iv, interval=0.5):
         await asyncio.sleep(interval)
 
 
-async def evo_gun_cycle(uids, evo_ids_list, key, iv, region, sender_uid=None):
+async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
     global evo_cycle_running
     cc = 0
     while evo_cycle_running:
-        if online_writer is None or online_writer.is_closing():
-            print("[EVO] Connection dropped - stopping evo cycle.")
-            evo_cycle_running = False
-            break
         cc += 1
         for emote_id in evo_ids_list:
-            if not evo_cycle_running or online_writer is None or online_writer.is_closing():
-                evo_cycle_running = False
+            if not evo_cycle_running:
                 break
             for uid_str in uids:
-                if not evo_cycle_running or online_writer is None or online_writer.is_closing():
-                    break
                 try:
-                    H = await Emote_k(int(uid_str), int(emote_id), key, iv, region, sender_uid=sender_uid)
-                    ok = await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
-                    print(f"[EVO] sent={ok} emote={emote_id} -> {uid_str} (sender={sender_uid}, region={region})")
-                    if not ok:
-                        evo_cycle_running = False
-                        break
+                    H = await Emote_k(int(uid_str), int(emote_id), key, iv, region)
+                    await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
                 except Exception as e:
                     print(f"Emote error: {e}")
-                    evo_cycle_running = False
-                    break
             if evo_cycle_running:
                 for i in range(5):
                     if not evo_cycle_running:
@@ -1647,55 +1447,44 @@ async def freeze_emote_spam(uid, key, iv, region, chat_type, chat_id, sender_uid
 async def send_friend_request(target_uid, token, region):
     try:
         encrypted_id = Encrypt_ID(target_uid)
-        raw_bytes = bytes.fromhex(f"08a7c4839f1e10{encrypted_id}1801")
-        headers = _ff_ob56_headers(token)
-        errs = []
-        timeout = aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            for url in _ff_api_urls("/RequestAddingFriend"):
-                host = url.split("/")[2]
-                for ep in _ff_aes_candidates(raw_bytes):
-                    try:
-                        async with session.post(url, headers=headers, data=ep, ssl=False) as r:
-                            if r.status in (200, 201):
-                                return True, "✅ تم إرسال طلب الصداقة بنجاح"
-                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
-                            if "BR_FRIEND_ALREADY" in body_txt:
-                                return True, "✅ اللاعب صديق أصلاً أو الطلب مُرسل مسبقاً"
-                            errs.append(f"{host}:{r.status} {body_txt}".strip())
-                    except Exception:
-                        errs.append(f"{host}:ERR")
-                        break
-        return False, "❌ تعذر الإرسال (" + " | ".join(errs[:3]) + ")"
+        payload = f"08a7c4839f1e10{encrypted_id}1801"
+        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
+        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
+        cipher = AES.new(kb, AES.MODE_CBC, ib)
+        ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size)).hex()
+        url = "https://clientbp.ggpolarbear.com/RequestAddingFriend"
+        headers = {
+            "Authorization": f"Bearer {token}", "X-Unity-Version": "2018.4.11f1",
+            "X-GA": "v1 1", "ReleaseVersion": "OB55",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)"
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, headers=headers, data=bytes.fromhex(ep), ssl=False) as r:
+                return (True, "✅ تم إرسال طلب الصداقة") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
 
 async def remove_friend(target_uid, token, region):
     try:
-        import RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
+        import  RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
         msg = RemoveFriend_Req_pb2.RemoveFriend()
-        author = bot_uid if str(bot_uid).isdigit() else admin_uid
-        msg.AuthorUid = int(author)
+        msg.AuthorUid = int(admin_uid)
         msg.TargetUid = int(target_uid)
-        raw_bytes = msg.SerializeToString()
-        headers = _ff_ob56_headers(token)
-        errs = []
-        timeout = aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            for url in _ff_api_urls("/RemoveFriend"):
-                host = url.split("/")[2]
-                for eb in _ff_aes_candidates(raw_bytes):
-                    try:
-                        async with session.post(url, data=eb, headers=headers, ssl=False) as r:
-                            if r.status in (200, 201):
-                                return True, "✅ تم حذف الصديق بنجاح"
-                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
-                            errs.append(f"{host}:{r.status} {body_txt}".strip())
-                    except Exception:
-                        errs.append(f"{host}:ERR")
-                        break
-        return False, "❌ تعذر الحذف (" + " | ".join(errs[:3]) + ")"
+        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
+        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
+        cipher = AES.new(kb, AES.MODE_CBC, ib)
+        eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
+        url = "https://clientbp.ggpolarbear.com/RemoveFriend"
+        headers = {
+            'Authorization': f"Bearer {token}", 'User-Agent': "Dalvik/2.1.0 (Linux; Android 9)",
+            'Content-Type': "application/x-www-form-urlencoded", 'X-Unity-Version': "2018.4.11f1",
+            'X-GA': "v1 1", 'ReleaseVersion': "OB55"
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, data=eb, headers=headers, ssl=False) as r:
+                return (True, "✅ تم حذف الصديق") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1708,8 +1497,7 @@ async def check_banned(player_id):
             "referer": "https://ff.garena.com/en/support/",
             "x-requested-with": "B6FksShzIgjfrYImLpTsadjS86sddhFH"
         }
-        timeout = aiohttp.ClientTimeout(total=10)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession() as session:
             async with session.get(url, headers=headers, ssl=False) as r:
                 if r.status == 200:
                     return True, await r.json()
@@ -1719,67 +1507,9 @@ async def check_banned(player_id):
 
 
 async def get_player_info(player_id):
-    # 1) Garena authenticated GetPlayerPersonalShow with OB56 AES + headers
-    if ToKen:
-        try:
-            enc_uid = Encrypt_ID(player_id)
-            raw = bytes.fromhex(f"08{enc_uid}1007")
-            headers = _ff_ob56_headers(ToKen)
-            errs = []
-            timeout = aiohttp.ClientTimeout(total=10)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                for url in _ff_api_urls("/GetPlayerPersonalShow"):
-                    host = url.split("/")[2]
-                    for eb in _ff_aes_candidates(raw):
-                        try:
-                            async with session.post(url, headers=headers, data=eb, ssl=False) as r:
-                                if r.status in (200, 201):
-                                    body = await r.read()
-                                    pkt_hex = body.hex()
-                                    parsed_s = get_available_room(pkt_hex)
-                                    if parsed_s:
-                                        pj = json.loads(parsed_s)
-                                        b1 = (pj.get("1") or {}).get("data") or {}
-                                        c6 = (pj.get("6") or {}).get("data") or {}
-                                        s9 = (pj.get("9") or {}).get("data") or {}
-                                        def _v(d, k, default=""):
-                                            return (d.get(k) or {}).get("data", default)
-                                        return True, {
-                                            "basicInfo": {
-                                                "accountId": _v(b1, "1", str(player_id)),
-                                                "nickname": _v(b1, "3", "Unknown"),
-                                                "region": _v(b1, "5", region or "ME"),
-                                                "level": _v(b1, "6", 0),
-                                                "liked": _v(b1, "21", 0),
-                                            },
-                                            "clanBasicInfo": {
-                                                "clanName": _v(c6, "2", ""),
-                                                "clanId": _v(c6, "1", ""),
-                                                "memberNum": _v(c6, "6", 0),
-                                                "capacity": _v(c6, "5", 0),
-                                            } if c6 else {},
-                                            "socialInfo": {
-                                                "signature": _v(s9, "9", ""),
-                                            },
-                                            "creditScoreInfo": {},
-                                            "petInfo": {},
-                                        }
-                                else:
-                                    body_txt = (await r.text(errors="ignore"))[:40].replace("\n", " ").strip()
-                                    errs.append(f"{host}:{r.status} {body_txt}".strip())
-                        except Exception:
-                            errs.append(f"{host}:ERR")
-                            break
-            if errs:
-                print("[GPS_ERRS]", " | ".join(errs))
-        except Exception as exc:
-            print(f"[GetPlayerPersonalShow] fallback: {exc}")
-
-    # 2) Fallback public endpoint
     try:
-        timeout = aiohttp.ClientTimeout(total=10)
         url = f"https://nirob-x-info.vercel.app/info?uid={player_id}"
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with aiohttp.ClientSession() as session:
             async with session.get(url, ssl=False) as r:
                 if r.status == 200:
                     return True, await r.json()
@@ -2257,8 +1987,8 @@ async def check_ban_auto(uid):
 # 5bot_core.py — SHAKIB-Tᴄᴩ SUPER BOT (Online TCP Handler)
 # ═══════════════════════════════════════════════════════════════
 
-async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
-    global online_writer, whisper_writer, _ff_wl_enabled, _ff_wl_uids, region
+async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
+    global online_writer, whisper_writer, region
     global pending_ghost_future, ghost_team_id, ghost_squad_code
     global emote_hijack, bot_uid
 
@@ -2276,7 +2006,6 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
             while True:
                 data = await reader.read(9999)
                 if not data:
-                    print(f"[ONLINE] EOF/closed by server {ip}:{port} (reconnecting in {reconnect_delay}s)")
                     break
                 hex_data = data.hex()
 
@@ -2373,9 +2102,8 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
-                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code))
 
-                        # Removed legacy DEVIL1/DEVIL writes to online_writer (caused channel join error)
+                        # Clean join (removed legacy DEVIL1/DEVIL writes to online_writer)
                 except Exception:
                     pass
 
@@ -2432,7 +2160,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
     global reject_spam_running, reject_spam_task
     global freeze_running, freeze_task
     global _clan_message_task, _clan_msg_key, _clan_msg_iv
-    global _clan_msg_bot_uid, _clan_msg_clan_id, _ff_sound_level
+    global _clan_msg_bot_uid, _clan_msg_clan_id
 
     print(f"📡 {region} → TCP CHAT connecting...")
 
@@ -2487,12 +2215,6 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     chat_id = response.Data.Chat_ID
                     XX = response.Data.chat_type
                     inPuTMsG = response.Data.msg.lower()
-                    _raw_cmd = inPuTMsG.strip()
-                    if _raw_cmd.startswith("@"):
-                        inPuTMsG = "/" + _raw_cmd[1:]
-                    elif _raw_cmd.startswith("/"):
-                        # Prefix moved to @ in Free Fire chat
-                        inPuTMsG = ""
                     msg_raw = response.Data.msg
                 except Exception:
                     continue
@@ -2551,7 +2273,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                                         if is_admin_uid(sender_uid):
                                             honorific = admin_honorific(sender_uid)
                                             ADMIN_TITLE_REPLIES = [
-                                                f"[B][C][00FF00]Wᴇʟᴄᴏᴍᴇ {honorific} ✦ {nickname} [FFFF00]Aᴩɴᴀʀ Tɪᴛʟᴇ Tᴀ Sᴜɴᴅᴏʀ Hᴏʏᴇᴄʜᴇ! ⭐",
+                                                f"[B][C][00FF00]Wᴇʟᴄᴏᴍᴇ {honorific} ⬩➤ {nickname} [FFFF00]Aᴩɴᴀʀ Tɪᴛʟᴇ Tᴀ Sᴜɴᴅᴏʀ Hᴏʏᴇᴄʜᴇ! ⭐",
                                                 f"[B][C][00FFFF]{honorific} {nickname}, Tɪᴛʟᴇ Tᴀ Dᴀʀᴜɴ Lᴀɢᴄʜᴇ! 👑",
                                                 f"[B][C][FFD700]{honorific} {nickname}! Aᴩɴᴀʀ Sᴛʏʟᴇ Tᴀ Bᴇꜱᴛ! 🔥",
                                                 f"[B][C][FF69B4]Wᴇʟᴄᴏᴍᴇ {honorific} {nickname}, Aᴀᴊ Oᴋᴇ Sᴜɴᴅᴏʀ Lᴀɢᴄʜᴇ Aᴩɴᴀᴋᴇ! ✨",
@@ -2626,6 +2348,43 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /on  /off
                 # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب", "dox bot", "/dox bot", "دوكس بوت", "/دوكس بوت"):
+                    await safe_send_message(XX, "[B][C][FFD700]━━━ ✦ YOU NOB ✦ ━━━", uid, chat_id, key, iv)
+                    await asyncio.sleep(0.35)
+                    for _tid in [904090014, 904090015, 904090024, 904090025, 904090026, 904090027, 904990069, 904990070, 904990071, 904990072]:
+                        try:
+                            _tp = await convert_kyro_to_your_system(uid, chat_id, key, iv, nickname="ᴮᴼᵀＤＯＸ", title_id=_tid)
+                            if _tp:
+                                await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
+                            await asyncio.sleep(0.45)
+                        except Exception:
+                            pass
+
+                elif inPuTMsG.strip().lower().startswith("/info"):
+                    _raw_i = inPuTMsG.strip()[5:].strip()
+                    _tuid = "".join(c for c in _raw_i if c.isdigit())
+                    if len(_tuid) < 5:
+                        _bx = _neon_box("PLAYER INFO", ["اكتب: /info UID"])
+                        await safe_send_message(XX, _bx, uid, chat_id, key, iv)
+                    elif callable(_on_ff_info_bridge):
+                        await safe_send_message(XX, _neon_box("PLAYER INFO", [f"جاري جلب معلومات {_tuid}..."]), uid, chat_id, key, iv)
+                        try:
+                            _res = await _on_ff_info_bridge(_tuid)
+                            for _box in _format_ff_info_boxes(_res or "", _tuid)[:3]:
+                                await safe_send_message(XX, _box, uid, chat_id, key, iv)
+                                await asyncio.sleep(0.35)
+                        except Exception:
+                            await safe_send_message(XX, _neon_box("PLAYER INFO", ["تعذر جلب المعلومات حالياً"]), uid, chat_id, key, iv)
+                    else:
+                        await safe_send_message(XX, _neon_box("PLAYER INFO", ["الخدمة غير متصلة حالياً"]), uid, chat_id, key, iv)
+
+                elif (inPuTMsG.strip().startswith("دوكس ") or inPuTMsG.strip().startswith("دوكس:") or
+                      inPuTMsG.strip().lower().startswith("dox ") or inPuTMsG.strip().lower().startswith("/ai ")):
+                    _q = re.sub(r"^(?:دوكس[:\s]+|dox\s+|/ai\s+)", "", inPuTMsG.strip(), flags=re.IGNORECASE).strip()
+                    if _q:
+                        _ans = await _ask_dox_ai(_q)
+                        await safe_send_message(XX, _wrap_neon_reply("DOX AI", _ans), uid, chat_id, key, iv)
+
                 elif inPuTMsG.strip() == '/on':
                     if not is_admin_uid(uid):
                         await safe_send_message(
@@ -2657,98 +2416,85 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 if inPuTMsG.strip() in ("/help", "dev", "bot help", "/lucky"):
                     h1 = """[B][C][00BFFF]━━━ SQUAD ━━━
-[C][B][FFFFFF]✦ @join <code> [00FFFF]» دخول سكواد
-[C][B][FFFFFF]✦ @exit [00FFFF]» خروج
-[C][B][FFFFFF]✦ @5 [00FFFF]» سكواد 5
-[C][B][FFFFFF]✦ @spm <uid> [00FFFF]» سبام طلبات
-[C][B][FFFFFF]✦ @stp <uid> [00FFFF]» إيقاف الطلبات
+[C][B][FFFFFF]┣ ⬩➤ /join <code> [00FFFF]» دخول سكواد
+[C][B][FFFFFF]┣ ⬩➤ /exit [00FFFF]» خروج
+[C][B][FFFFFF]┣ ⬩➤ /5 [00FFFF]» سكواد 5
+[C][B][FFFFFF]┣ ⬩➤ /spm <uid> [00FFFF]» سبام طلبات
+[C][B][FFFFFF]┣ ⬩➤ /stp <uid> [00FFFF]» إيقاف الطلبات
 [B][C][00BFFF]━━━━━━━━━━━━━━"""
 
                     h2 = """[B][C][1E90FF]━━━ SPAM ━━━
-[C][B][FFFFFF]✦ @gh <uid> [00FFFF]» دخول Ghost
-[C][B][FFFFFF]✦ @ban <uid> [00FFFF]» سبام بان
-[C][B][FFFFFF]✦ @reject <uid> [00FFFF]» سبام رفض
-[C][B][FFFFFF]✦ @reject_stop [00FFFF]» إيقاف
-[C][B][FFFFFF]✦ @s1 - /s5 [00FFFF]» 5 أوضاع سبام
+[C][B][FFFFFF]┣ ⬩➤ /gh <uid> [00FFFF]» دخول Ghost
+[C][B][FFFFFF]┣ ⬩➤ /ban <uid> [00FFFF]» سبام بان
+[C][B][FFFFFF]┣ ⬩➤ /reject <uid> [00FFFF]» سبام رفض
+[C][B][FFFFFF]┣ ⬩➤ /reject_stop [00FFFF]» إيقاف
+[C][B][FFFFFF]┣ ⬩➤ /s1 - /s5 [00FFFF]» 5 أوضاع سبام
 [B][C][1E90FF]━━━━━━━━━━━━"""
 
                     h3 = """[B][C][FF8C00]━━━ EMOTE ━━━
-[C][B][FFFFFF]✦ @e <uid> <emote> [00FFFF]» إرسال رقصة
-[C][B][FFFFFF]✦ @e <name> [00FFFF]» رقصة بالاسم
-[C][B][FFFFFF]✦ @evo <uid> <1-21> [00FFFF]» رقصة إيفو
-[C][B][FFFFFF]✦ @evos [00FFFF]» تشغيل الإيفو
-[C][B][FFFFFF]✦ @sevos [00FFFF]» إيقاف الإيفو
-[C][B][FFFFFF]✦ @sticker [00FFFF]» ملصق
+[C][B][FFFFFF]┣ ⬩➤ /e <uid> <emote> [00FFFF]» إرسال رقصة
+[C][B][FFFFFF]┣ ⬩➤ /e <name> [00FFFF]» رقصة بالاسم
+[C][B][FFFFFF]┣ ⬩➤ /evo <uid> <1-21> [00FFFF]» رقصة إيفو
+[C][B][FFFFFF]┣ ⬩➤ /evos [00FFFF]» تشغيل الإيفو
+[C][B][FFFFFF]┣ ⬩➤ /sevos [00FFFF]» إيقاف الإيفو
+[C][B][FFFFFF]┣ ⬩➤ /sticker [00FFFF]» ملصق
 [B][C][FF8C00]━━━━━━━━━━━━━"""
 
                     h4 = """[B][C][FFA500]━━━ TITLE ━━━
-[C][B][FFFFFF]✦ @title [00FFFF]» كل الألقاب
-[C][B][FFFFFF]✦ @animation <1-12> [00FFFF]» أنيميشن
-[C][B][FFFFFF]✦ @b <1-13> [00FFFF]» باكج
-[C][B][FFFFFF]✦ @ice <uid> [00FFFF]» رقصة الثلج
-[C][B][FFFFFF]✦ @room <uid> [00FFFF]» رقصة الروم
-[C][B][FFFFFF]✦ 1, 2, 3... [00FFFF]» رقصة بالرقم
+[C][B][FFFFFF]┣ ⬩➤ /title [00FFFF]» كل الألقاب
+[C][B][FFFFFF]┣ ⬩➤ /animation <1-12> [00FFFF]» أنيميشن
+[C][B][FFFFFF]┣ ⬩➤ /b <1-13> [00FFFF]» باكج
+[C][B][FFFFFF]┣ ⬩➤ /ice <uid> [00FFFF]» رقصة الثلج
+[C][B][FFFFFF]┣ ⬩➤ /room <uid> [00FFFF]» رقصة الروم
+[C][B][FFFFFF]┣ ⬩➤ 1, 2, 3... [00FFFF]» رقصة بالرقم
 [B][C][FFA500]━━━━━━━━━━━━━"""
 
                     h5 = """[B][C][FF69B4]━━━ CHAT 1 ━━━
-[C][B][FFFFFF]✦ @love <name> [00FFFF]» كلام حلو
-[C][B][FFFFFF]✦ @praisa <name> [00FFFF]» مدح
-[C][B][FFFFFF]✦ @gali <name> [00FFFF]» مزاح
-[C][B][FFFFFF]✦ @rt <name> [00FFFF]» قصف جبهة
-[C][B][FFFFFF]✦ @later <name> [00FFFF]» رسالة حب
-[C][B][FFFFFF]✦ @sadlater <name> [00FFFF]» رسالة حزينة
+[C][B][FFFFFF]┣ ⬩➤ /love <name> [00FFFF]» كلام حلو
+[C][B][FFFFFF]┣ ⬩➤ /praisa <name> [00FFFF]» مدح
+[C][B][FFFFFF]┣ ⬩➤ /gali <name> [00FFFF]» مزاح
+[C][B][FFFFFF]┣ ⬩➤ /rt <name> [00FFFF]» قصف جبهة
+[C][B][FFFFFF]┣ ⬩➤ /later <name> [00FFFF]» رسالة حب
+[C][B][FFFFFF]┣ ⬩➤ /sadlater <name> [00FFFF]» رسالة حزينة
 [B][C][FF69B4]━━━━━━━━━━━━━━"""
 
                     h6 = """[B][C][FF1493]━━━ CHAT 2 ━━━
-[C][B][FFFFFF]✦ @joke [00FFFF]» نكتة
-[C][B][FFFFFF]✦ @dare [00FFFF]» تحدي
-[C][B][FFFFFF]✦ @truth [00FFFF]» صراحة
-[C][B][FFFFFF]✦ @wyr [00FFFF]» لو خيروك
-[C][B][FFFFFF]✦ @quiz [00FFFF]» سؤال وجواب
-[C][B][FFFFFF]✦ @roll [00FFFF]» رمي النرد
-[C][B][FFFFFF]✦ @zodiac [00FFFF]» حظك اليوم
-[C][B][FFFFFF]✦ @weather [00FFFF]» الطقس
-[C][B][FFFFFF]✦ @luck <name> [00FFFF]» الحظ
+[C][B][FFFFFF]┣ ⬩➤ /joke [00FFFF]» نكتة
+[C][B][FFFFFF]┣ ⬩➤ /dare [00FFFF]» تحدي
+[C][B][FFFFFF]┣ ⬩➤ /truth [00FFFF]» صراحة
+[C][B][FFFFFF]┣ ⬩➤ /wyr [00FFFF]» لو خيروك
+[C][B][FFFFFF]┣ ⬩➤ /quiz [00FFFF]» سؤال وجواب
+[C][B][FFFFFF]┣ ⬩➤ /roll [00FFFF]» رمي النرد
+[C][B][FFFFFF]┣ ⬩➤ /zodiac [00FFFF]» حظك اليوم
+[C][B][FFFFFF]┣ ⬩➤ /weather [00FFFF]» الطقس
+[C][B][FFFFFF]┣ ⬩➤ /luck <name> [00FFFF]» الحظ
 [B][C][FF1493]━━━━━━━━━━━━━━"""
 
                     h7 = """[B][C][32CD32]━━━ INFO ━━━
-[C][B][FFFFFF]✦ @yt <اسم> [00FFFF]» بحث يوتيوب (1-5)
-[C][B][FFFFFF]✦ يوت <اسم> [00FFFF]» بحث يوتيوب (1-5)
-[C][B][FFFFFF]✦ @info<uid> [00FFFF]» معلومات (@FfDataInfo_bot)
-[C][B][FFFFFF]✦ @check <uid> [00FFFF]» الحالة
-[C][B][FFFFFF]✦ @status [00FFFF]» حالة البوت
-[C][B][FFFFFF]✦ @play <اسم> [00FFFF]» تشغيل في المايك
-[C][B][FFFFFF]✦ @pause /resume /stop [00FFFF]» تحكم
-[C][B][FFFFFF]✦ @say <نص> [00FFFF]» البوت يتكلم
-[C][B][FFFFFF]✦ @music [00FFFF]» قائمة الميوزك
-[C][B][FFFFFF]✦ @sound <0-200> [00FFFF]» الصوت
-[C][B][FFFFFF]✦ @stats [00FFFF]» إحصائيات
-[C][B][FFFFFF]✦ @list [00FFFF]» المؤقتين
-[C][B][FFFFFF]✦ @luck /love /roll [00FFFF]» ترفيه
-[C][B][FFFFFF]✦ @coin /pick /status [00FFFF]» تحديات
-[C][B][FFFFFF]✦ @ping [00FFFF]» فحص البوت
-[C][B][FFFFFF]✦ @id [00FFFF]» آيدي اللاعب
-[C][B][FFFFFF]✦ دوكس <سؤالك> [00FFFF]» ذكاء اصطناعي
-[C][B][FFFFFF]✦ @menu [00FFFF]» قائمة الرقصات
-[C][B][FFFFFF]✦ @help [00FFFF]» هذه القائمة
+[C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
+[C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
+[C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
+[C][B][FFFFFF]┣ ⬩➤ /ai <text> [00FFFF]» ذكاء اصطناعي
+[C][B][FFFFFF]┣ ⬩➤ /menu [00FFFF]» قائمة الرقصات
+[C][B][FFFFFF]┣ ⬩➤ /help [00FFFF]» هذه القائمة
 [B][C][32CD32]━━━━━━━━━━━━━"""
 
                     h8 = """[B][C][9370DB]━━ ADMIN ONLY ━━
-[C][B][FFFFFF]✦ @on [00FFFF]» تشغيل البوت
-[C][B][FFFFFF]✦ @off [00FFFF]» إيقاف البوت
-[C][B][FFFFFF]✦ @hi [00FFFF]» معلومات الدخول
-[C][B][FFFFFF]✦ @add <uid> [00FFFF]» طلب صداقة
-[C][B][FFFFFF]✦ @remove <uid> [00FFFF]» حذف صديق
-[C][B][FFFFFF]✦ @mimic_on /off [00FFFF]» تقليد الرقصات
+[C][B][FFFFFF]┣ ⬩➤ /on [00FFFF]» تشغيل البوت
+[C][B][FFFFFF]┣ ⬩➤ /off [00FFFF]» إيقاف البوت
+[C][B][FFFFFF]┣ ⬩➤ /hi [00FFFF]» معلومات الدخول
+[C][B][FFFFFF]┣ ⬩➤ /add <uid> [00FFFF]» طلب صداقة
+[C][B][FFFFFF]┣ ⬩➤ /remove <uid> [00FFFF]» حذف صديق
+[C][B][FFFFFF]┣ ⬩➤ /mimic_on /off [00FFFF]» تقليد الرقصات
 [B][C][9370DB]━━━━━━━━━━━━━━━"""
 
-                    h9 = """[B][C][FFD700]━━ DEVELOPERS ━━
-[C][B][FFFFFF]✦ TG: [00FFFF]@h7_08
-[C][B][FFFFFF]✦ TG: [00FFFF]@Wael_dokx
-[C][B][FFFFFF]✦ [00FF00]/dev [FFFFFF]للتواصل
-[B][C][FFD700]━━━━━━━━━━━━━━━"""
+                    h9 = """[B][C][FFD700]════════════════
+[C][B][FFFFFF]★ S A M I  T C P   B O T ★
+[B][C][FFD700]════════════════
+[FF0000][B] LOL
+[B][C][FFD700]════════════════"""
 
-                    for m in (h1, h3, h4, h5, h6, h7, h8, h9):
+                    for m in (h1, h2, h3, h4, h5, h6, h7, h8, h9):
                         try:
                             P = await SEndMsG(XX, m, uid, chat_id, key, iv)
                             if P:
@@ -2756,127 +2502,6 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await asyncio.sleep(HELP_DELAY)
                         except Exception:
                             pass
-
-                # /dev - Developers contact info
-                if uid and str(uid).isdigit():
-                    if len(_KNOWN_SQUAD_UIDS) > 12:
-                        _KNOWN_SQUAD_UIDS.clear()
-                    _KNOWN_SQUAD_UIDS.add(int(uid))
-
-                if inPuTMsG.strip().lower() in ("/dev", "/devs", "/developer", "/developers", "المطور", "المطورين"):
-                    dev_box = _neon_box(
-                        "DEVELOPERS",
-                        [
-                            "✦ [FFFFFF]DOX | BanShield FF Bot",
-                            "✦ [FFFFFF]للتواصل مع المطورين:",
-                            "✦ [00FFFF]Telegram: @h7_08",
-                            "✦ [00FFFF]Telegram: @Wael_dokx",
-                        ],
-                    )
-                    P = await SEndMsG(XX, dev_box, uid, chat_id, key, iv)
-                    if P:
-                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                # Fun commands & Whitelist (v149)
-                elif inPuTMsG.strip().lower() in ("/dox nob", "/dox noob", "dox nob", "دوكس نوب", "/دوكس نوب", "dox bot", "/dox bot", "دوكس بوت", "/دوكس بوت"):
-                    await safe_send_message(XX, "[B][C][FFD700]━━━ ✦ YOU NOB ✦ ━━━", uid, chat_id, key, iv)
-                    await asyncio.sleep(0.4)
-                    # Ordered title cards (10 unique IDs, spaced cleanly)
-                    _ordered_titles = [
-                        904090014, 904090015, 904090024, 904090025, 904090026,
-                        904090027, 904990069, 904990070, 904990071, 904990072,
-                    ]
-                    for _tid in _ordered_titles:
-                        try:
-                            _tp = await convert_kyro_to_your_system(uid, chat_id, key, iv, nickname="ᴮᴼᵀＤＯＸ", title_id=_tid)
-                            if _tp:
-                                await SEndPacKeT(whisper_writer, online_writer, 'ChaT', _tp)
-                            await asyncio.sleep(0.45)
-                        except Exception as _te:
-                            print(f"[DOX NOB TITLE] {_te}")
-
-                elif inPuTMsG.strip().lower() in ("/luck", "حظ"):
-                    import random as _rnd
-                    _pct = _rnd.randint(1, 100)
-                    _lbl = "نارر 🔥" if _pct >= 80 else ("ممتاز" if _pct >= 55 else ("عادي" if _pct >= 30 else "تحتاج شاي 😅"))
-                    _bx = _neon_box("LUCK", [f"نسبة حظك اليوم: {_pct}%", f"التقييم: {_lbl}"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower().startswith("/love "):
-                    import random as _rnd
-                    _parts_lv = inPuTMsG.strip()[6:].strip().split(maxsplit=1)
-                    _a = _parts_lv[0][:14] if _parts_lv else "أنت"
-                    _b = _parts_lv[1][:14] if len(_parts_lv) > 1 else "السكواد"
-                    _pct = _rnd.randint(1, 100)
-                    _bx = _neon_box("LOVE METER", [f"{_a} + {_b}", f"التوافق: {_pct}%"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/roll", "/dice", "نرد"):
-                    import random as _rnd
-                    _bx = _neon_box("DICE ROLL", [f"الرقم: {_rnd.randint(1, 6)}"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/coin", "قرعة"):
-                    import random as _rnd
-                    _res = _rnd.choice(["وجه (HEADS)", "ظهر (TAILS)"])
-                    _bx = _neon_box("COIN FLIP", [f"النتيجة: {_res}"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower().startswith("/pick "):
-                    import random as _rnd
-                    _opts = [o.strip() for o in inPuTMsG.strip()[6:].replace("،", ",").replace(",", "|").split("|") if o.strip()]
-                    if len(_opts) >= 2:
-                        _bx = _neon_box("PICK", [f"الاختيار: {_rnd.choice(_opts)[:34]}"])
-                    else:
-                        _bx = _neon_box("USAGE", ["/pick خيار1 | خيار2"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/status", "/me"):
-                    _bx = _neon_box("STATUS", [
-                        f"Your UID » {uid}",
-                        f"Bot » DOX | {region} ({LIVE_RELEASE_VERSION})",
-                        f"Whitelist » {'ON' if _ff_wl_enabled else 'OFF'} ({len(_ff_wl_uids)})",
-                        "Auto Emote » Lvl 100 ON",
-                    ])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower().startswith("/wladd ") and is_admin_uid(uid):
-                    _t = "".join(c for c in inPuTMsG.strip().split(maxsplit=1)[1] if c.isdigit())
-                    if _t:
-                        _ff_wl_uids.add(_t)
-                        _save_ff_wl()
-                        _bx = _neon_box("WHITELIST", [f"تمت إضافة: {_t}", f"العدد: {len(_ff_wl_uids)}"])
-                    else:
-                        _bx = _neon_box("USAGE", ["/wladd <uid>"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower().startswith("/wlremove ") and is_admin_uid(uid):
-                    _t = "".join(c for c in inPuTMsG.strip().split(maxsplit=1)[1] if c.isdigit())
-                    _ff_wl_uids.discard(_t)
-                    _save_ff_wl()
-                    _bx = _neon_box("WHITELIST", [f"تم حذف: {_t or '-'}", f"العدد: {len(_ff_wl_uids)}"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() == "/wllist" and is_admin_uid(uid):
-                    _items = sorted(_ff_wl_uids)[:5] if _ff_wl_uids else ["القائمة فارغة"]
-                    _bx = _neon_box(f"WHITELIST ({'ON' if _ff_wl_enabled else 'OFF'})", _items)
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/wlenable", "/wldisable") and is_admin_uid(uid):
-                    _ff_wl_enabled = inPuTMsG.strip().lower() == "/wlenable"
-                    _save_ff_wl()
-                    _bx = _neon_box("WHITELIST", [f"الحالة: {'مفعلة' if _ff_wl_enabled else 'معطلة'}"])
-                    P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
                 # /admin
@@ -3228,7 +2853,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await asyncio.sleep(0.3)
                     evo_cycle_running = True
                     evo_cycle_task = asyncio.create_task(
-                        evo_gun_cycle(uids, EVO_IDS, key, iv, region, sender_uid=bot_uid)
+                        evo_gun_cycle(uids, EVO_IDS, key, iv, region)
                     )
                     await safe_send_message(
                         XX, "[B][C][FFFFFF]✅ بدأت دورة الإيفو",
@@ -3791,53 +3416,35 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /info <uid>
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().lower().startswith('/info') and (
-                    inPuTMsG.strip().lower().startswith('/info ')
-                    or (len(inPuTMsG.strip()) > 5 and inPuTMsG.strip()[5:].isdigit())
-                ):
-                    raw_info = inPuTMsG.strip()
-                    info_uid = raw_info[5:].strip() if raw_info[5:6] != " " else raw_info.split()[1].strip()
-                    info_uid = "".join(ch for ch in info_uid if ch.isdigit())
-                    if info_uid:
+                elif inPuTMsG.strip().startswith('/info '):
+                    parts = inPuTMsG.strip().split()
+                    if len(parts) >= 2 and parts[1].isdigit():
                         await safe_send_message(
                             XX,
-                            _neon_box("INFO", [f"جاري جلب معلومات {info_uid}..."]),
+                            f"[B][C][FFFFFF]🔍 {parts[1]} جاري جلب معلومات اللاعب...",
                             uid, chat_id, key, iv
                         )
                         try:
-                            sent_boxes = False
-                            if _on_ff_info_bridge is not None:
-                                raw_tg = await _on_ff_info_bridge(info_uid)
-                                if raw_tg:
-                                    boxes = _format_ff_info_boxes(raw_tg, info_uid)
-                                    for bx in boxes:
-                                        P = await SEndMsG(XX, bx, uid, chat_id, key, iv)
-                                        if P:
-                                            await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-                                        await asyncio.sleep(0.45)
-                                    sent_boxes = bool(boxes)
-                            if not sent_boxes:
-                                ok, data = await get_player_info(info_uid)
-                                if ok:
-                                    m1, m2, m3 = format_player_info(data)
-                                    for m in (m1, m2, m3):
-                                        P = await SEndMsG(XX, m, uid, chat_id, key, iv)
-                                        if P:
-                                            await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-                                        await asyncio.sleep(0.45)
-                                else:
-                                    await safe_send_message(
-                                        XX, _neon_box("ERROR", [str(data)[:40]]),
-                                        uid, chat_id, key, iv
-                                    )
+                            ok, data = await get_player_info(parts[1])
+                            if ok:
+                                m1, m2, m3 = format_player_info(data)
+                                for m in (m1, m2, m3):
+                                    P = await SEndMsG(XX, m, uid, chat_id, key, iv)
+                                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+                                    await asyncio.sleep(0.5)
+                            else:
+                                await safe_send_message(
+                                    XX, f"[B][C][FF0000]❌ {data}",
+                                    uid, chat_id, key, iv
+                                )
                         except Exception as e:
                             await safe_send_message(
-                                XX, _neon_box("ERROR", [f"{str(e)[:40]}"]),
+                                XX, f"[B][C][FF0000]❌ خطأ: {e}",
                                 uid, chat_id, key, iv
                             )
                     else:
                         await safe_send_message(
-                            XX, _neon_box("USAGE", ["/info <uid> أو /info<uid>"]),
+                            XX, "[B][C][FF0000]الاستخدام: /info <uid>",
                             uid, chat_id, key, iv
                         )
 
@@ -3931,37 +3538,33 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /ai <question>
                 # ═══════════════════════════════════════════════
-                elif (
-                    inPuTMsG.strip().startswith('دوكس ')
-                    or inPuTMsG.strip().startswith('دوكس:')
-                    or inPuTMsG.strip().lower().startswith('dox ')
-                    or inPuTMsG.strip().lower().startswith('/ai ')
-                ):
-                    raw_q = inPuTMsG.strip()
-                    if raw_q.startswith('دوكس:'):
-                        question = raw_q[5:].strip()
-                    elif raw_q.startswith('دوكس '):
-                        question = raw_q[5:].strip()
-                    else:
-                        question = raw_q.split(' ', 1)[1].strip() if ' ' in raw_q else ""
+                elif inPuTMsG.strip().startswith('/ai '):
+                    question = inPuTMsG.strip()[4:].strip()
                     if question:
                         await safe_send_message(
-                            XX, _neon_box("DOX AI", ["يفكر..."]),
+                            XX, "[B][C][FFFFFF]🤖 AI يفكر...",
                             uid, chat_id, key, iv
                         )
                         try:
-                            ans = await _ask_dox_ai(question)
-                            msg = _wrap_neon_reply("DOX AI", ans) if ans else _neon_box("DOX AI", ["الخدمة مش متوفرة تو"])
+                            async with aiohttp.ClientSession() as session:
+                                async with session.get(
+                                    f"https://9x-ai.vercel.app/ask?key=SUMON9X&message={question}",
+                                    timeout=aiohttp.ClientTimeout(total=15)
+                                ) as r:
+                                    if r.status == 200:
+                                        answer = (await r.text()).strip()
+                                        msg = f"[B][C][FFFFFF]🤖 AI الإجابة:\n\n[FFFFFF]{answer}"
+                                    else:
+                                        msg = f"[B][C][FF0000]❌ AI خطأ: {r.status}"
                         except Exception as e:
-                            msg = _neon_box("DOX AI ERR", [str(e)[:38]])
+                            msg = f"[B][C][FF0000]❌ خطأ: {e}"
                         P = await SEndMsG(XX, msg, uid, chat_id, key, iv)
-                        if P:
-                            await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
                 # /mth <expr>
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().startswith(('/mth', '/math')):
+                elif inPuTMsG.strip().startswith('/mth'):
                     parts = inPuTMsG.strip().split(maxsplit=1)
                     if len(parts) < 2:
                         await safe_send_message(
@@ -3992,60 +3595,21 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /add <uid>
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().lower() == "/ping":
-                    reply = _neon_box("BOT PING", [
-                        "Status » ONLINE",
-                        f"Region » {region}",
-                        f"Version » {LIVE_RELEASE_VERSION}",
-                        f"Sound » {_ff_sound_level}%",
-                    ])
-                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() == "/id":
-                    reply = _neon_box("YOUR ID", [
-                        f"UID » {uid}",
-                        f"Chat » {chat_id}",
-                    ])
-                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/stats", "/info_bot"):
-                    t_cnt = len(_on_ff_list_friends()) if _on_ff_list_friends else 0
-                    reply = _neon_box("BOT STATS", [
-                        f"Region » {region} ({LIVE_RELEASE_VERSION})",
-                        f"Temp Friends » {t_cnt}",
-                        "Info » @FfDataInfo_bot",
-                        "AI » دوكس + سؤالك",
-                        "Devs » @h7_08 | @Wael_dokx",
-                    ])
-                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower() in ("/list", "/temp") and is_admin_uid(uid):
-                    items = _on_ff_list_friends() if _on_ff_list_friends else []
-                    reply = _neon_box("TEMP FRIENDS", items[:6] if items else ["لا يوجد أصدقاء مؤقتين"])
-                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
-                elif inPuTMsG.strip().lower().startswith(("/sound ", "@sound ")):
-                    val_s = inPuTMsG.strip().split(" ", 1)[1].strip()
-                    if val_s.isdigit():
-                        _ff_sound_level = max(0, min(200, int(val_s)))
-                        reply = _neon_box("VOLUME", [f"Sound set to {_ff_sound_level}%"])
+                elif inPuTMsG.strip().startswith("/add ") and is_admin_uid(uid):
+                    parts = inPuTMsG.strip().split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        try:
+                            ok, msg = await send_friend_request(parts[1], ToKen, region)
+                            reply = f"[B][C]{get_random_color()} {msg}"
+                        except Exception as e:
+                            reply = f"[B][C][FF0000]خطأ: {e}"
                     else:
-                        reply = _neon_box("VOLUME", ["اكتب: @sound 100"])
+                        reply = "[B][C][FF0000]الاستخدام: /add <uid>"
                     P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
-                elif inPuTMsG.strip().lower() in ("/leave", "@leave"):
-                    _yt_pending.pop(str(chat_id), None)
-                    _yt_pending.pop((str(uid), str(chat_id)), None)
-                    _yt_pending.pop("__last__", None)
-                    reply = _neon_box("DONE", ["تم تنظيف قائمة الموسيقى"])
-                    P = await SEndMsG(XX, reply, uid, chat_id, key, iv)
-                    await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-
+                # ═══════════════════════════════════════════════
+                # /remove <uid>
                 # ═══════════════════════════════════════════════
                 elif inPuTMsG.strip().startswith("/remove ") and is_admin_uid(uid):
                     parts = inPuTMsG.strip().split()

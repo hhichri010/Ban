@@ -9,10 +9,7 @@ import sys
 from datetime import datetime
 
 import httpx
-try:
-    from google_play_scraper import app as play_scraper
-except ImportError:
-    play_scraper = None
+from google_play_scraper import app as play_scraper
 from protobuf_decoder.protobuf_decoder import Parser
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
@@ -584,5 +581,4 @@ async def do_login(uid, password, region_pref="BD", client_ip=None):
             "clan_id":      None,
             "clan_data":    None,
             "server_url":   base,
-            "release_version": rel,
         }

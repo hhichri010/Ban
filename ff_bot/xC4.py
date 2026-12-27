@@ -359,10 +359,9 @@ async def FS(K, V, region):
     return await GeneRaTePk((await CrEaTe_ProTo(fields)).hex(), packet, K, V)
 
 
-async def Emote_k(TarGeT, idT, K, V, region, sender_uid=None):
+async def Emote_k(TarGeT, idT, K, V, region):
     """ইমোট প্যাকেট"""
-    _snd = int(sender_uid) if sender_uid else 804266360
-    fields = {1: 21, 2: {1: _snd, 2: 909000001, 5: {1: TarGeT, 3: idT}}}
+    fields = {1: 21, 2: {1: 804266360, 2: 909000001, 5: {1: TarGeT, 3: idT}}}
     if region.lower() == "ind":
         packet = '0514'
     elif region.lower() == "bd":

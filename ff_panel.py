@@ -779,52 +779,58 @@ def is_ff_dev(user_id: Optional[int]) -> bool:
 
 def build_ff_panel_text() -> str:
     st_map = {
-        "online": (f"{_ce('check')}", "متصل (ONLINE)"),
+        "online": (f"{_ce('check')}", "متصل • ONLINE"),
         "connecting": (f"{_ce('bolt_blue')}", "جاري الاتصال…"),
-        "error": (f"{_ce('cross')}", "خطأ"),
-        "stopped": (f"{_ce('shield_silver')}", "متوقف (STOPPED)"),
+        "error": (f"{_ce('cross')}", "خطأ • ERROR"),
+        "stopped": (f"{_ce('shield_silver')}", "متوقف • STOPPED"),
     }
     icon, label = st_map.get(ff_ctrl.status, ("•", ff_ctrl.status))
     cur_uid, _, _ = ff_ctrl.slot_creds(ff_ctrl.active_slot)
     s2_ok = f"{_ce('check')} جاهز" if ff_ctrl.slot_configured(2) else f"{_ce('cross')} غير مضاف"
-    env_ok = f"{_ce('check')} جاهز" if ff_ctrl.env_configured() else f"{_ce('cross')} ناقص (أضف متغيرات الحساب #{ff_ctrl.active_slot})"
+    env_ok = f"{_ce('check')} جاهز" if ff_ctrl.env_configured() else f"{_ce('cross')} ناقص (#{ff_ctrl.active_slot})"
     acc = html.escape(ff_ctrl.account_name or "—")
     uid_disp = html.escape(ff_ctrl.bot_uid or _mask_uid(cur_uid)) if ff_ctrl.bot_uid or cur_uid else "—"
     reg = html.escape(ff_ctrl.region or "ME")
     clan = html.escape(ff_ctrl.clan_id or "—")
     up = _format_uptime(ff_ctrl.started_at)
 
-    lines = [
-        f"{_ce('crown')} <b>لوحة تحكم فري فاير | BanShield FF</b>",
-        "",
-        f"{icon} الحالة: <b>{label}</b>",
-        f"{_ce('dot_lime')} الحساب: <b>{acc}</b>",
-        f"{_ce('dot_lime')} UID البوت: <code>{uid_disp}</code>",
-        f"{_ce('dot_lime')} السيرفر: <b>{reg}</b> | الكلان: <b>{clan}</b>",
-        f"{_ce('dot_lime')} مدة التشغيل: <b>{up}</b>",
-        f"{_ce('dot_lime')} الحساب النشط: <b>#{ff_ctrl.active_slot}</b> (الحساب #2: {s2_ok})",
-        f"{_ce('dot_lime')} إعدادات البيئة: {env_ok}",
+    status_block = [
+        f"╭─── ◈ <b>حالة البوت والاتصال</b> ◈ ───╮",
+        f"│ {icon} الحالة: <b>{label}</b>",
+        f"│ {_ce('dot_lime')} الحساب: <b>{acc}</b>",
+        f"│ {_ce('dot_lime')} UID: <code>{uid_disp}</code>",
+        f"│ {_ce('dot_lime')} السيرفر: <b>{reg}</b>  •  الكلان: <b>{clan}</b>",
+        f"│ {_ce('dot_lime')} التشغيل: <b>{up}</b>",
+        f"│ {_ce('dot_lime')} الحساب النشط: <b>#{ff_ctrl.active_slot}</b>  •  #2: {s2_ok}",
+        f"╰─── {_ce('dot_lime')} البيئة: {env_ok}",
     ]
     if ff_ctrl.online_addr:
-        lines.append(f"{_ce('dot_lime')} Game Server: <code>{html.escape(ff_ctrl.online_addr)}</code>")
+        status_block.append(f"◈ <b>Game:</b> <code>{html.escape(ff_ctrl.online_addr)}</code>")
     if ff_ctrl.chat_addr:
-        lines.append(f"{_ce('dot_lime')} Chat Server: <code>{html.escape(ff_ctrl.chat_addr)}</code>")
+        status_block.append(f"◈ <b>Chat:</b> <code>{html.escape(ff_ctrl.chat_addr)}</code>")
     if ff_ctrl.last_error:
-        lines.append(f"\n{_ce('cross')} <i>{html.escape(ff_ctrl.last_error)}</i>")
+        status_block.append(f"\n{_ce('cross')} <i>{html.escape(ff_ctrl.last_error)}</i>")
 
-    lines.append(
-        "\n<b>الأوامر السريعة:</b>\n"
-        f"{_ce('dot_lime')} <code>/ffadd UID [1d|1h|1m]</code> — إضافة صداقة (مع وقت)\n"
-        f"{_ce('dot_lime')} <code>/ffdel UID</code> — حذف صديق\n"
-        f"{_ce('dot_lime')} <code>/ffinfo UID</code> — معلومات لاعب\n"
-        f"{_ce('dot_lime')} <code>/ffban UID</code> — فحص البان\n"
-        f"{_ce('dot_lime')} داخل الفريق: <code>/info UID</code> (عبر @FfDataInfo_bot) | <code>دوكس سؤالك</code> (AI) | <code>/spm UID</code> | <code>/dev</code>\n\n"
-        f"{_ce('crown')} <b>المطورين والتواصل:</b>\n"
-        f"{_ce('dot_lime')} @h7_08\n"
-        f"{_ce('dot_lime')} @Wael_dokx"
-    )
+    lines = [
+        f"{_ce('crown')} <b>╔══ ✦ ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ ✦ ══╗</b>",
+        "",
+        "<blockquote>" + "\n".join(status_block) + "</blockquote>",
+        "",
+        "<blockquote>"
+        "<b>╭─── ✦ الأوامر السريعة ✦ ───╮</b>\n"
+        f"◈ <code>/5 UID</code>  •  <code>/6 UID</code> — سكواد 5 و 6\n"
+        f"◈ <code>/ffadd UID [1d|1h|1m]</code> — إضافة صديق\n"
+        f"◈ <code>/ffdel UID</code> — حذف صديق\n"
+        f"◈ <code>/ffinfo UID</code> — معلومات اللاعب\n"
+        f"◈ <code>/ffban UID</code> — فحص البان\n"
+        f"◈ <code>/dnc</code> — صفحة رقصات التيم كود\n"
+        f"◈ داخل اللعبة: <code>/info&lt;uid&gt;</code> • <code>دوكس سؤالك</code> • <code>/dox nob</code>\n"
+        "<b>╰────────────────────╯</b>"
+        "</blockquote>",
+        "",
+        f"<b>╚══ ◈ @h7_08  •  @Wael_dokx ◈ ══╝</b>",
+    ]
     return "\n".join(lines)
-
 
 def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
     rows = [
@@ -881,22 +887,26 @@ async def cmd_ff_panel(message: Message) -> None:
 
 def _build_dnc_catalog_text() -> str:
     return (
-        f"{_ce('crown')} <b>صفحة رقصات فري فاير (تلغرام فقط)</b>\n\n"
-        f"<b>طريقة الاستخدام (يدخل بالتيم كود، يرقّص، ويخرج في أقل من ثانية):</b>\n"
-        f"{_ce('dot_lime')} <code>/dnc TEAM_CODE EMOTE UID1 [UID2 ...]</code>\n"
-        f"{_ce('dot_lime')} مثال: <code>/dnc 1234567 0 18991320627 19556735597</code>\n\n"
-        f"<b>نادر / مميز (Rare):</b>\n"
-        f"• <code>0</code> — Level 100 | <code>24</code> — Dragon Fist\n"
-        f"• <code>21</code> — Devils Move | <code>23</code> — Pushup\n\n"
-        f"<b>إيفو / أسطوري (Evo):</b>\n"
-        f"• <code>1</code> — AK | <code>2</code> — SCAR | <code>3</code> — MP40\n"
-        f"• <code>4</code> — Chromasonic | <code>5</code> — Draco\n"
-        f"• <code>7</code> — Born Light | <code>8</code> — Blood Wraith\n"
-        f"• <code>10</code> — M1887 | <code>12</code> — Groza | <code>13</code> — Fireborn\n\n"
-        f"<b>متنوع (Fun):</b>\n"
-        f"• <code>16</code> — Cyclone | <code>17</code> — P90 Surfer\n"
-        f"• <code>19</code> — Howlers Rage | <code>20</code> — Real Tiger\n\n"
-        f"<i>متاح من تلغرام فقط (حتى 6 آيديات في المرة الواحدة، أو اكتب Emote ID مباشرة مثل <code>909042007</code>).</i>"
+        f"{_ce('crown')} <b>╔══ ✦ ᴅᴏx ᴇᴍᴏᴛᴇs • صفحة الرقصات ✦ ══╗</b>\n\n"
+        f"<blockquote>"
+        f"<b>✦ الطريقة (يدخل بالتيم كود، يرقّص، ويخرج):</b>\n"
+        f"◈ <code>/dnc TEAM_CODE EMOTE UID1 [UID2 ...]</code>\n"
+        f"◈ مثال: <code>/dnc 1234567 0 18991320627</code>"
+        f"</blockquote>\n\n"
+        f"<blockquote>"
+        f"<b>✦ نادر / مميز (Rare):</b>\n"
+        f"◈ <code>0</code> — Level 100  •  <code>24</code> — Dragon Fist\n"
+        f"◈ <code>21</code> — Devils Move  •  <code>23</code> — Pushup\n\n"
+        f"<b>✦ إيفو / أسطوري (Evo):</b>\n"
+        f"◈ <code>1</code> — AK  •  <code>2</code> — SCAR  •  <code>3</code> — MP40\n"
+        f"◈ <code>4</code> — Chromasonic  •  <code>5</code> — Draco\n"
+        f"◈ <code>7</code> — Born Light  •  <code>8</code> — Blood Wraith\n"
+        f"◈ <code>10</code> — M1887  •  <code>12</code> — Groza  •  <code>13</code> — Fireborn\n\n"
+        f"<b>✦ متنوع (Fun):</b>\n"
+        f"◈ <code>16</code> — Cyclone  •  <code>17</code> — P90 Surfer\n"
+        f"◈ <code>19</code> — Howlers Rage  •  <code>20</code> — Real Tiger"
+        f"</blockquote>\n\n"
+        f"<i>✦ تلغرام فقط • حتى 6 آيديات دفعة واحدة • يقبل Emote ID مباشرة.</i>"
     )
 
 
