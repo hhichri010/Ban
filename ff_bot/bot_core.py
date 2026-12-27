@@ -174,17 +174,19 @@ async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, 
             except Exception:
                 pass
 
-        # Wait briefly for game server to register squad entry
-        await asyncio.sleep(1.4)
+        # Wait for game server to finish registering squad join
+        await asyncio.sleep(1.8)
 
-        # 1) Send Level 100 emote (909042007) to bot + squad host
+        # 1) Send Level 100 emote (909042007) directly on online_writer (same path as working mimic)
         if online_writer is not None and not online_writer.is_closing():
             for _t in targets:
                 try:
                     _pkt = await Emote_k(_t, 909042007, _key, _iv, _region)
-                    if _pkt:
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
-                    await asyncio.sleep(0.2)
+                    if _pkt and online_writer is not None and not online_writer.is_closing():
+                        online_writer.write(_pkt)
+                        await online_writer.drain()
+                        print(f"[AUTO LVL100] sent 909042007 -> {_t}")
+                    await asyncio.sleep(0.25)
                 except Exception as _ee:
                     print(f"[AUTO LVL100 EMOTE ITEM] {_ee}")
 
