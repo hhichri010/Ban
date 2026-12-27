@@ -764,7 +764,6 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
             _mk_btn("أوامر سكواد 5 و 6", style="primary", callback_data="ff:cmds", emoji_key="bolt_blue"),
         ],
         [
-            _mk_btn("صفحة الرقصات (/dnc)", style="primary", callback_data="ff:dnc", emoji_key="sparkle"),
             _mk_btn("تبديل الحساب (1 ↔ 2)", style="primary", callback_data="ff:switch_acc", emoji_key="bolt_blue"),
         ],
         [
@@ -1037,33 +1036,6 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
         await ff_ctrl.restart()
         await asyncio.sleep(0.3)
         await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
-        return
-
-    if data == "ff:dnc":
-        await cb.answer()
-        dnc_txt = (
-            f"{_ce('crown')} <b>صفحة رقصات فري فاير (/dnc)</b>\n\n"
-            f"<b>طريقة الاستخدام:</b>\n"
-            f"{_ce('dot_lime')} <code>/dnc رقم UID1 UID2</code> (حتى 6 لاعبين)\n"
-            f"{_ce('dot_lime')} مثال: <code>/dnc 0 18991320627 19556735597</code>\n\n"
-            f"<b>نادر / مميز (Rare):</b>\n"
-            f"• <code>0</code> — Level 100 | <code>24</code> — Dragon Fist\n"
-            f"• <code>21</code> — Devils Move | <code>23</code> — Pushup\n\n"
-            f"<b>إيفو / أسطوري (Evo):</b>\n"
-            f"• <code>1</code> — AK | <code>2</code> — SCAR | <code>3</code> — MP40\n"
-            f"• <code>4</code> — Chromasonic | <code>5</code> — Draco\n"
-            f"• <code>7</code> — Born Light | <code>8</code> — Blood Wraith\n"
-            f"• <code>10</code> — M1887 | <code>12</code> — Groza | <code>13</code> — Fireborn\n\n"
-            f"<b>متنوع (Fun):</b>\n"
-            f"• <code>16</code> — Cyclone | <code>17</code> — P90 Surfer\n"
-            f"• <code>19</code> — Howlers Rage | <code>20</code> — Real Tiger\n\n"
-            f"<i>داخل اللعبة اكتب: <code>/dnc</code> أو <code>/dnc rare</code> أو <code>/dnc fun</code></i>"
-        )
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")],
-            [_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")],
-        ])
-        await _edit_or_send(cb.message, dnc_txt, reply_markup=kb)
         return
 
     if data == "ff:cmds":

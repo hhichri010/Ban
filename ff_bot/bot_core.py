@@ -144,87 +144,62 @@ def _save_ff_wl() -> None:
 
 _load_ff_wl()
 
-_DNC_CATALOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "emotes.json")
-_DNC_BY_NUM: dict[str, tuple[int, str]] = {}
-_DNC_BY_NAME: dict[str, int] = {}
-try:
-    if os.path.exists(_DNC_CATALOG_FILE):
-        with open(_DNC_CATALOG_FILE, "r", encoding="utf-8") as _ef:
-            _raw_em = json.load(_ef)
-        if isinstance(_raw_em, dict):
-            for _k, _v in _raw_em.items():
-                if isinstance(_v, dict) and str(_v.get("id", "")).isdigit():
-                    _eid = int(_v["id"])
-                    _ename = str(_v.get("name") or f"emote_{_k}")
-                    _DNC_BY_NUM[str(_k)] = (_eid, _ename)
-                    _DNC_BY_NAME[_ename.lower()] = _eid
-except Exception as _dnc_err:
-    print(f"[DNC CATALOG ERR] {_dnc_err}")
-
-
-def _resolve_dnc_emote(token: str) -> tuple[int, str]:
-    t = (token or "").strip().lower()
-    if t in _DNC_BY_NUM:
-        return _DNC_BY_NUM[t]
-    if t.isdigit() and len(t) >= 7:
-        return int(t), t
-    if t in _DNC_BY_NAME:
-        return _DNC_BY_NAME[t], t
-    # partial name match
-    for _nm, _eid in _DNC_BY_NAME.items():
-        if t and t in _nm:
-            return _eid, _nm
-    return 0, ""
 
 
 _KNOWN_SQUAD_UIDS: set[int] = set()
 _LVL100_DANCED_SQUADS: dict[str, float] = {}
 
 
-async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, _chat_id=None):
-    """On squad join (once per 30m): send Level 100 emote to bot + squad members & send a Title card."""
+async def _auto_join_lvl100_emote(_key, _iv, _region, _bot_uid, _host_uid=None, _chat_id=None, _extra_uids=None):
+    """On squad join: send Level 100 emote (909042007) to bot + squad members & send 10-Year Title card."""
     try:
         sq_key = str(_host_uid or _chat_id or "default")
         now = time.time()
         last = _LVL100_DANCED_SQUADS.get(sq_key, 0.0)
-        if now - last < 1800:
+        if now - last < 25:
             return
         _LVL100_DANCED_SQUADS[sq_key] = now
         if len(_LVL100_DANCED_SQUADS) > 50:
             _LVL100_DANCED_SQUADS.clear()
 
-        if _bot_uid:
+        targets: list[int] = []
+        for _cand in ([_bot_uid] + list(_extra_uids or []) + list(_KNOWN_SQUAD_UIDS)):
+            if not _cand:
+                continue
             try:
-                _KNOWN_SQUAD_UIDS.add(int(_bot_uid))
+                _ci = int(_cand)
+                if _ci > 0 and _ci not in targets:
+                    targets.append(_ci)
             except Exception:
                 pass
-        if _host_uid:
-            try:
-                _KNOWN_SQUAD_UIDS.add(int(_host_uid))
-            except Exception:
-                pass
+        for _ci in targets[:12]:
+            _KNOWN_SQUAD_UIDS.add(_ci)
 
-        await asyncio.sleep(1.8)
-        if online_writer is None or online_writer.is_closing():
-            return
+        await asyncio.sleep(0.9)
 
-        # 1) Send Level 100 emote (909042007) once to bot + tracked squad UIDs
-        for _t in list(_KNOWN_SQUAD_UIDS)[:8]:
-            try:
-                _pkt = await Emote_k(int(_t), 909042007, _key, _iv, _region)
-                if _pkt:
-                    await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
-                await asyncio.sleep(0.15)
-            except Exception:
-                pass
+        # 1) Send Level 100 emote (909042007) once to bot + squad members
+        if online_writer is not None and not online_writer.is_closing():
+            for _t in targets[:8]:
+                try:
+                    _pkt = await Emote_k(int(_t), 909042007, _key, _iv, _region)
+                    if _pkt:
+                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _pkt)
+                    await asyncio.sleep(0.15)
+                except Exception as _ee:
+                    print(f"[AUTO LVL100 EMOTE ITEM] {_ee}")
 
-        # 2) Send 10-Year Title card on squad join if chat_id is available
-        if _chat_id:
-            await asyncio.sleep(0.6)
+        # 2) Send 10-Year Title card (905090075) using squad chat_id (uid_g is the numeric chat_id)
+        _cid_val = None
+        for _raw_c in (_host_uid, _chat_id):
+            if _raw_c is not None and str(_raw_c).strip().isdigit():
+                _cid_val = int(str(_raw_c).strip())
+                break
+        if _cid_val:
+            await asyncio.sleep(0.5)
             try:
                 _tp = await convert_kyro_to_your_system(
-                    int(_bot_uid or _host_uid or 0),
-                    int(_chat_id),
+                    int(_bot_uid or _cid_val),
+                    _cid_val,
                     _key,
                     _iv,
                     nickname="ᴮᴼᵀＤＯＸ",
@@ -2394,7 +2369,22 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
                         INV_JOIN = await AutH_Chat(3, uid_g, chat_code, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'ChaT', INV_JOIN)
                         asyncio.create_task(send_welcome(uid_g, key, iv))
-                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code))
+                        _sq_uids = []
+                        try:
+                            def _walk_uids(obj):
+                                if isinstance(obj, dict):
+                                    for _vv in obj.values():
+                                        _walk_uids(_vv)
+                                elif isinstance(obj, list):
+                                    for _vv in obj:
+                                        _walk_uids(_vv)
+                                elif isinstance(obj, int) and 1000000 <= obj <= 99999999999:
+                                    if obj not in _sq_uids:
+                                        _sq_uids.append(obj)
+                            _walk_uids(packet_json)
+                        except Exception:
+                            pass
+                        asyncio.create_task(_auto_join_lvl100_emote(key, iv, region, bot_uid, uid_g, chat_code, _sq_uids))
 
                         try:
                             p1 = await DEVIL1(uid_g, key, iv)
@@ -2820,60 +2810,6 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await asyncio.sleep(0.45)
                         except Exception as _te:
                             print(f"[DOX NOB TITLE] {_te}")
-
-                elif inPuTMsG.strip().lower() == "/dnc" or inPuTMsG.strip().lower().startswith("/dnc "):
-                    _parts_dnc = inPuTMsG.strip().split()
-                    if len(_parts_dnc) == 1 or _parts_dnc[1].lower() in ("list", "rare", "evo", "fun", "all", "page"):
-                        _cat = _parts_dnc[1].lower() if len(_parts_dnc) >= 2 else "evo"
-                        if _cat == "rare":
-                            _bx = _neon_box("DNC RARE", [
-                                "0 » Level 100 (909042007)",
-                                "24 » Dragon Fist",
-                                "21 » Devils Move",
-                                "23 » Pushup",
-                                "مثال: /dnc 0 UID1 UID2",
-                            ])
-                        elif _cat == "fun":
-                            _bx = _neon_box("DNC FUN", [
-                                "20 » Real Tiger",
-                                "19 » Howlers Rage",
-                                "17 » P90 Surfer",
-                                "16 » Cyclone",
-                                "مثال: /dnc 20 UID1 UID2",
-                            ])
-                        else:
-                            _bx = _neon_box("DNC EVO (1-15)", [
-                                "1 » AK | 2 » SCAR | 3 » MP40",
-                                "4 » Chromasonic | 5 » Draco",
-                                "7 » Born Light | 8 » Blood",
-                                "10 » M1887 | 12 » Groza",
-                                "اكتب: /dnc rare أو /dnc fun",
-                            ])
-                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
-                    else:
-                        _eid, _ename = _resolve_dnc_emote(_parts_dnc[1])
-                        _uids = ["".join(c for c in x if c.isdigit()) for x in _parts_dnc[2:]]
-                        _uids = [x for x in _uids if len(x) >= 5][:6]
-                        if not _uids:
-                            _uids = [str(uid)] if uid else ([str(bot_uid)] if bot_uid else [])
-                        if not _eid:
-                            _bx = _neon_box("DNC ERROR", [f"رقصة غير موجودة: {_parts_dnc[1][:18]}", "جرب: /dnc 0 UID1 UID2"])
-                        elif online_writer is None or online_writer.is_closing():
-                            _bx = _neon_box("DNC ERROR", ["الاتصال غير جاهز حالياً"])
-                        else:
-                            _sent = 0
-                            for _tu in _uids:
-                                try:
-                                    _ep = await Emote_k(int(_tu), int(_eid), key, iv, region)
-                                    if _ep and await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _ep):
-                                        _sent += 1
-                                    await asyncio.sleep(0.18)
-                                except Exception as _de:
-                                    print(f"[DNC ERR] {_de}")
-                            _bx = _neon_box("DNC SENT", [f"الرقصة: {_ename} ({_eid})", f"الأعضاء: {_sent}/{len(_uids)}"])
-                        P = await SEndMsG(XX, _bx, uid, chat_id, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 elif inPuTMsG.strip().lower() in ("/luck", "حظ"):
                     import random as _rnd
