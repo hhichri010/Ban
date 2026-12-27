@@ -2276,6 +2276,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
             while True:
                 data = await reader.read(9999)
                 if not data:
+                    print(f"[ONLINE] EOF/closed by server {ip}:{port} (reconnecting in {reconnect_delay}s)")
                     break
                 hex_data = data.hex()
 
