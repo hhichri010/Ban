@@ -686,7 +686,7 @@ async def safe_send_message(chat_type, message, uid, chat_id, key, iv, max_retri
 # WELCOME (Fixed Boxes)
 # ═══════════════════════════════════════════════════════════════
 
-HELP_DELAY = 0.15
+HELP_DELAY = 1.0
 WELCOME_DELAY = 1
 WELCOME_COOLDOWN = 1800
 
@@ -1479,10 +1479,13 @@ async def send_friend_request(target_uid, token, region):
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
         ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size)).hex()
-        url = "https://clientbp.ggpolarbear.com/RequestAddingFriend"
+        _base = (globals().get("LIVE_SERVER_URL") or "https://loginbp.ppmainecoonghj.com").rstrip("/")
+        if not _base.startswith("http"):
+            _base = "https://" + _base
+        url = f"{_base}/RequestAddingFriend"
         headers = {
             "Authorization": f"Bearer {token}", "X-Unity-Version": "2018.4.11f1",
-            "X-GA": "v1 1", "ReleaseVersion": "OB55",
+            "X-GA": "v1 1", "ReleaseVersion": (globals().get("LIVE_RELEASE_VERSION") or "OB56"),
             "Content-Type": "application/x-www-form-urlencoded",
             "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)"
         }
@@ -1503,11 +1506,14 @@ async def remove_friend(target_uid, token, region):
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
         eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
-        url = "https://clientbp.ggpolarbear.com/RemoveFriend"
+        _base = (globals().get("LIVE_SERVER_URL") or "https://loginbp.ppmainecoonghj.com").rstrip("/")
+        if not _base.startswith("http"):
+            _base = "https://" + _base
+        url = f"{_base}/RemoveFriend"
         headers = {
             'Authorization': f"Bearer {token}", 'User-Agent': "Dalvik/2.1.0 (Linux; Android 9)",
             'Content-Type': "application/x-www-form-urlencoded", 'X-Unity-Version': "2018.4.11f1",
-            'X-GA': "v1 1", 'ReleaseVersion': "OB55"
+            'X-GA': "v1 1", 'ReleaseVersion': (globals().get("LIVE_RELEASE_VERSION") or "OB56")
         }
         async with aiohttp.ClientSession() as session:
             async with session.post(url, data=eb, headers=headers, ssl=False) as r:
@@ -1875,18 +1881,18 @@ async def equip_hi_emote(sender_uid, chat_id, chat_type, key, iv, region_default
     await asyncio.sleep(0.5)
 
     region_server_map = {
-        "BD":  "https://clientbp.ggpolarbear.com",
+        "BD":  "https://loginbp.ppmainecoonghj.com",
         "IND": "https://client.ind.freefiremobile.com",
-        "PK":  "https://clientbp.ggpolarbear.com",
-        "ME":  "https://clientbp.ggpolarbear.com",
-        "VN":  "https://clientbp.ggpolarbear.com",
-        "SG":  "https://clientbp.ggpolarbear.com",
-        "ID":  "https://clientbp.ggpolarbear.com",
-        "TH":  "https://clientbp.ggpolarbear.com",
+        "PK":  "https://loginbp.ppmainecoonghj.com",
+        "ME":  "https://loginbp.ppmainecoonghj.com",
+        "VN":  "https://loginbp.ppmainecoonghj.com",
+        "SG":  "https://loginbp.ppmainecoonghj.com",
+        "ID":  "https://loginbp.ppmainecoonghj.com",
+        "TH":  "https://loginbp.ppmainecoonghj.com",
         "BR":  "https://client.us.freefiremobile.com",
         "NA":  "https://client.us.freefiremobile.com",
         "US":  "https://client.us.freefiremobile.com",
-        "RU":  "https://clientbp.ggpolarbear.com",
+        "RU":  "https://loginbp.ppmainecoonghj.com",
     }
     server_url = region_server_map.get(region.upper())
     if not server_url:

@@ -218,12 +218,6 @@ class FFBotController:
         self._lock = asyncio.Lock()
 
     def slot_creds(self, slot: Optional[int] = None) -> tuple[str, str, str]:
-        s = self.active_slot if slot is None else int(slot)
-        if s == 2:
-            uid = os.getenv("FF_UID_2", "").strip()
-            pw = os.getenv("FF_PW_2", "").strip()
-            reg = (os.getenv("FF_REGION_2", "") or os.getenv("FF_REGION", "ME")).strip().upper() or "ME"
-            return uid, pw, reg
         uid = os.getenv("FF_UID", "").strip()
         pw = os.getenv("FF_PW", "").strip()
         reg = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
@@ -861,7 +855,6 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
         ],
         [
             _mk_btn("صفحة الرقصات (/dnc)", style="primary", callback_data="ff:dnc", emoji_key="sparkle"),
-            _mk_btn("تبديل الحساب (1 ↔ 2)", style="primary", callback_data="ff:switch_acc", emoji_key="bolt_blue"),
         ],
         [
             _mk_btn("الميوزك (تيليجرام)", style="primary", callback_data="ff:music", emoji_key="sparkle"),
@@ -1135,25 +1128,6 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
             await cb.message.delete()
         except Exception:
             pass
-        return
-
-    if data == "ff:switch_acc":
-        target_slot = 2 if ff_ctrl.active_slot == 1 else 1
-        if not ff_ctrl.slot_configured(target_slot):
-            await cb.answer(f"الحساب #{target_slot} غير مضاف في Variables", show_alert=True)
-            return
-        await cb.answer(f"جاري التبديل للحساب #{target_slot}…")
-        was_running = ff_ctrl.is_running()
-        if was_running:
-            await ff_ctrl.stop()
-        ff_ctrl.active_slot = target_slot
-        ff_ctrl.token = ""
-        ff_ctrl.bot_uid = ""
-        ff_ctrl.account_name = ""
-        ff_ctrl.last_error = ""
-        if was_running:
-            await ff_ctrl.start()
-        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
         return
 
     if data in ("ff:panel", "ff:status"):
