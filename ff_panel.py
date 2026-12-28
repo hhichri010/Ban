@@ -278,7 +278,10 @@ class FFBotController:
             result = await core.do_login(uid, pw, region_pref)
             if not result or not result.get("token"):
                 self.status = "error"
-                self.last_error = "فشل تسجيل الدخول (تأكد من FF_UID / FF_PW / FF_REGION)."
+                if getattr(core, "last_login_error", "") == "rate_limited":
+                    self.last_error = "⏳ سيرفر Garena يحدّ الطلبات حالياً (HTTP 429). استنّى 2 إلى 5 دقائق وجرّب مرة واحدة فقط."
+                else:
+                    self.last_error = "فشل تسجيل الدخول (تأكد من FF_UID / FF_PW / FF_REGION)."
                 return
 
             self.bot_uid = str(result.get("bot_uid", ""))
@@ -425,6 +428,8 @@ class FFBotController:
             core, bot_core = _lazy_import_ff()
             result = await core.do_login(uid, pw, region_pref)
             if not result or not result.get("token"):
+                if getattr(core, "last_login_error", "") == "rate_limited":
+                    return False, "⏳ سيرفر Garena يحدّ الطلبات حالياً (HTTP 429). استنّى 2 إلى 5 دقائق وجرّب مرة واحدة فقط."
                 return False, "فشل تسجيل الدخول لـ Garena (تأكد من FF_UID / FF_PW)."
             self.bot_uid = str(result.get("bot_uid", ""))
             self.token = str(result.get("token", ""))
@@ -823,7 +828,7 @@ def build_ff_panel_text() -> str:
         f"◈ <code>/ffdel UID</code> — حذف صديق\n"
         f"◈ <code>/ffinfo UID</code> — معلومات اللاعب\n"
         f"◈ <code>/ffban UID</code> — فحص البان\n"
-        f"◈ <code>/dnc</code> — صفحة رقصات التيم كود\n"
+        f"◈ <code>/dnc</code> — صفحة رقصات التيم كود\n◈ <code>/chars</code> — شخصيات فري فاير\n"
         f"◈ داخل اللعبة: <code>/info&lt;uid&gt;</code> • <code>دوكس سؤالك</code> • <code>/dox nob</code>\n"
         "<b>╰────────────────────╯</b>"
         "</blockquote>",

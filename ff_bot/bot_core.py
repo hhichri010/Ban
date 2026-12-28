@@ -217,6 +217,29 @@ def _neon_box(title: str, lines: list[str]) -> str:
     out.append(f"[B][C][{border}]╚══════════════════╝")
     return "\n".join(out)
 
+
+def _load_ff_characters():
+    try:
+        _cp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "characters.json")
+        with open(_cp, "r", encoding="utf-8") as _f:
+            return json.load(_f)
+    except Exception:
+        return []
+
+FF_CHARACTERS = _load_ff_characters()
+
+_BOT_START_TS = time.time()
+try:
+    from jxe_music import MUSIC_STATE as _MUSIC_STATE, _has_voice_deps as _check_music_deps
+except Exception:
+    try:
+        from ff_bot.jxe_music import MUSIC_STATE as _MUSIC_STATE, _has_voice_deps as _check_music_deps
+    except Exception:
+        _MUSIC_STATE = None
+        _check_music_deps = lambda: (False, "وحدة الميوزك غير متاحة حالياً")
+
+
+
 def _build_dox_welcome_banner() -> str:
     border, ttl, accent, txt = _next_theme()
     return (
@@ -795,7 +818,7 @@ async def DEVIL(client_id, key, iv):
 [B][C][81DACA]P O W E R E D   B Y   A Y A N
 [FFFF00]━━━━━━━━━━━━━━━━━━━━━━━━━━
 [B][C][00FF00]T E L I G R A M  M E   O N   T I K T O K
-[B][C][FFFFFF]@dev_yt_44
+[B][C][FFFFFF]@h7_08 • @Wael_dokx
 [00008B]━━━━━━━━━━━━━━━━━━━━━━━━━━
 [B][C][81DACA]S T A Y   A N D   H A V E   F U N
 [B][C][00FF00]W I T H   T H E   G U I L D
@@ -837,7 +860,7 @@ async def DEVIL1(client_id, key, iv):
 [B][C][81DACA]P O W E R E D   B Y   A Y A N
 [FFFF00]━━━━━━━━━━━━━━━━━━━━━━━━━━
 [B][C][00FF00]T E L I G R A M   M E   O N   T I K T O K
-[B][C][FFFFFF]@dev_yt_44
+[B][C][FFFFFF]@h7_08 • @Wael_dokx
 [00008B]━━━━━━━━━━━━━━━━━━━━━━━━━━
 [B][C][81DACA]S T A Y   A N D   H A V E   F U N
 [B][C][00FF00]W I T H   T H E   G U I L D
@@ -2418,89 +2441,97 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /help
                 # ═══════════════════════════════════════════════
-                if inPuTMsG.strip() in ("/help", "dev", "bot help", "/lucky"):
-                    h1 = """[B][C][00BFFF]━━━ SQUAD ━━━
-[C][B][FFFFFF]┣ ⬩➤ /join <code> [00FFFF]» دخول سكواد
-[C][B][FFFFFF]┣ ⬩➤ /exit [00FFFF]» خروج
-[C][B][FFFFFF]┣ ⬩➤ /5 [00FFFF]» سكواد 5
-[C][B][FFFFFF]┣ ⬩➤ /spm <uid> [00FFFF]» سبام طلبات
-[C][B][FFFFFF]┣ ⬩➤ /stp <uid> [00FFFF]» إيقاف الطلبات
-[B][C][00BFFF]━━━━━━━━━━━━━━"""
+                elif (inPuTMsG.strip().lower().startswith("/help") or
+                      inPuTMsG.strip().lower() in ("help", "dev", "bot help", "/lucky", "الاوامر", "الأوامر", "أوامر", "اوامر")):
+                    _hp = inPuTMsG.strip().split()
+                    _req_pg = int(_hp[1]) if len(_hp) >= 2 and _hp[1].isdigit() else 0
 
-                    h2 = """[B][C][1E90FF]━━━ SPAM ━━━
-[C][B][FFFFFF]┣ ⬩➤ /gh <uid> [00FFFF]» دخول Ghost
-[C][B][FFFFFF]┣ ⬩➤ /ban <uid> [00FFFF]» سبام بان
-[C][B][FFFFFF]┣ ⬩➤ /reject <uid> [00FFFF]» سبام رفض
-[C][B][FFFFFF]┣ ⬩➤ /reject_stop [00FFFF]» إيقاف
-[C][B][FFFFFF]┣ ⬩➤ /s1 - /s5 [00FFFF]» 5 أوضاع سبام
-[B][C][1E90FF]━━━━━━━━━━━━"""
+                    _p1a = """[B][C][FF4DA6]بوت صديق – أساسية (1/4)
+[B][C][FFFF00]/5
+[FFFFFF]إنشاء فريق 5 لاعبين
+[B][C][FFFF00]/3
+[FFFFFF]إنشاء فريق 3 لاعبين
+[B][C][FFFF00]/6
+[FFFFFF]إنشاء فريق 6 لاعبين
+[B][C][00FF7F]/em كود uid رقم
+[FFFFFF]رقصة للاعبين داخل فريق
+[B][C][00FFFF]/evo كود uid رقم
+[FFFFFF]رقصة إيفو للاعبين داخل فريق
+[B][C][00FF7F]/music كود (أغنية)
+[FFFFFF]تشغيل موسيقى"""
 
-                    h3 = """[B][C][FF8C00]━━━ EMOTE ━━━
-[C][B][FFFFFF]┣ ⬩➤ /e <uid> <emote> [00FFFF]» إرسال رقصة
-[C][B][FFFFFF]┣ ⬩➤ /e <name> [00FFFF]» رقصة بالاسم
-[C][B][FFFFFF]┣ ⬩➤ /evo <uid> <1-21> [00FFFF]» رقصة إيفو
-[C][B][FFFFFF]┣ ⬩➤ /evos [00FFFF]» تشغيل الإيفو
-[C][B][FFFFFF]┣ ⬩➤ /sevos [00FFFF]» إيقاف الإيفو
-[C][B][FFFFFF]┣ ⬩➤ /sticker [00FFFF]» ملصق
-[B][C][FF8C00]━━━━━━━━━━━━━"""
+                    _p1b = """[B][C][FF4DA6]/ai كود (كلام)
+[FFFFFF]البوت يدخل ويرد بشات الفريق
+[B][C][00FF7F]/time
+[FFFFFF]كم باقي من وقتك مع البوت
+[B][C][00FF7F]/stop
+[FFFFFF]إيقاف
+[B][C][00FF7F]join كود
+[FFFFFF]دخول فريق (بدون /)
+[B][C][00FF7F]/exit
+[FFFFFF]طلوع من الفريق
+[B][C][00FF7F]/admin
+[FFFFFF]معلومات المطور"""
 
-                    h4 = """[B][C][FFA500]━━━ TITLE ━━━
-[C][B][FFFFFF]┣ ⬩➤ /title [00FFFF]» كل الألقاب
-[C][B][FFFFFF]┣ ⬩➤ /animation <1-12> [00FFFF]» أنيميشن
-[C][B][FFFFFF]┣ ⬩➤ /b <1-13> [00FFFF]» باكج
-[C][B][FFFFFF]┣ ⬩➤ /ice <uid> [00FFFF]» رقصة الثلج
-[C][B][FFFFFF]┣ ⬩➤ /room <uid> [00FFFF]» رقصة الروم
-[C][B][FFFFFF]┣ ⬩➤ 1, 2, 3... [00FFFF]» رقصة بالرقم
-[B][C][FFA500]━━━━━━━━━━━━━"""
+                    _p2a = """[B][C][FF4DA6]بوت صديق – المشاعر (2/4)
+[B][C][FFFF00]/love اسم
+[FFFFFF]رسالة حب عشوائية
+[B][C][FFFF00]/propose اسم
+[FFFFFF]طلب ارتباط
+[B][C][FFFF00]/flirt اسم
+[FFFFFF]مغازلة
+[B][C][FFFF00]/kiss اسم
+[FFFFFF]قبلة
+[B][C][FFFF00]/hug اسم
+[FFFFFF]عناق
+[B][C][FFFF00]/marry اسم
+[FFFFFF]طلب زواج
+[B][C][FFFF00]/bf اسم • /gf اسم
+[FFFFFF]أنت حبيبي / أنت حبيبتي
+[B][C][FFFF00]/crush اسم
+[FFFFFF]نسبة إعجاب عشوائية"""
 
-                    h5 = """[B][C][FF69B4]━━━ CHAT 1 ━━━
-[C][B][FFFFFF]┣ ⬩➤ /love <name> [00FFFF]» كلام حلو
-[C][B][FFFFFF]┣ ⬩➤ /praisa <name> [00FFFF]» مدح
-[C][B][FFFFFF]┣ ⬩➤ /gali <name> [00FFFF]» مزاح
-[C][B][FFFFFF]┣ ⬩➤ /rt <name> [00FFFF]» قصف جبهة
-[C][B][FFFFFF]┣ ⬩➤ /later <name> [00FFFF]» رسالة حب
-[C][B][FFFFFF]┣ ⬩➤ /sadlater <name> [00FFFF]» رسالة حزينة
-[B][C][FF69B4]━━━━━━━━━━━━━━"""
+                    _p2b = """[B][C][FFFF00]/breakup اسم
+[FFFFFF]رسالة انفصال
+[B][C][FFFF00]/later اسم
+[FFFFFF]رسالة شوق
+[B][C][FFFF00]/sadlater اسم
+[FFFFFF]رسالة حزينة
+[B][C][FFFF00]/ship اسم1 اسم2
+[FFFFFF]نسبة توافق عشوائية"""
 
-                    h6 = """[B][C][FF1493]━━━ CHAT 2 ━━━
-[C][B][FFFFFF]┣ ⬩➤ /joke [00FFFF]» نكتة
-[C][B][FFFFFF]┣ ⬩➤ /dare [00FFFF]» تحدي
-[C][B][FFFFFF]┣ ⬩➤ /truth [00FFFF]» صراحة
-[C][B][FFFFFF]┣ ⬩➤ /wyr [00FFFF]» لو خيروك
-[C][B][FFFFFF]┣ ⬩➤ /quiz [00FFFF]» سؤال وجواب
-[C][B][FFFFFF]┣ ⬩➤ /roll [00FFFF]» رمي النرد
-[C][B][FFFFFF]┣ ⬩➤ /zodiac [00FFFF]» حظك اليوم
-[C][B][FFFFFF]┣ ⬩➤ /weather [00FFFF]» الطقس
-[C][B][FFFFFF]┣ ⬩➤ /luck <name> [00FFFF]» الحظ
-[B][C][FF1493]━━━━━━━━━━━━━━"""
+                    _p3 = """[B][C][00BFFF]بوت صديق – ترفيه (3/4)
+[B][C][FFFF00]/joke
+[FFFFFF]نكتة عشوائية
+[B][C][FFFF00]/meme
+[FFFFFF]ميم نصي عشوائي
+[B][C][FFFF00]/sing
+[FFFFFF]البوت يغني
+[B][C][FFFF00]/cry • /laugh
+[FFFFFF]البوت يبكي / يضحك
+[B][C][FFFF00]/scream • /pray
+[FFFFFF]البوت يصرخ / يدعو
+[B][C][FFFF00]/shower • /toilet
+[FFFFFF]البوت يستحم / يروح الحمام"""
 
-                    h7 = """[B][C][32CD32]━━━ INFO ━━━
-[C][B][FFFFFF]┣ ⬩➤ /info <uid> [00FFFF]» معلومات لاعب
-[C][B][FFFFFF]┣ ⬩➤ /check <uid> [00FFFF]» الحالة
-[C][B][FFFFFF]┣ ⬩➤ /status [00FFFF]» حالة البوت
-[C][B][FFFFFF]┣ ⬩➤ /ai <text> [00FFFF]» ذكاء اصطناعي
-[C][B][FFFFFF]┣ ⬩➤ /menu [00FFFF]» قائمة الرقصات
-[C][B][FFFFFF]┣ ⬩➤ /help [00FFFF]» هذه القائمة
-[B][C][32CD32]━━━━━━━━━━━━━"""
+                    _p4 = """[B][C][00BFFF]بوت صديق – ألعاب ومعلومات (4/4)
+[B][C][FFFF00]/quiz
+[FFFFFF]سؤال وجواب عشوائي
+[B][C][FFFF00]/truth • /dare
+[FFFFFF]صراحة / تحدي عشوائي
+[B][C][FFFF00]/wyr
+[FFFFFF]تفضل كذا أو كذا
+[B][C][00FF7F]/bio uid
+[FFFFFF]بايو اللاعب
+[B][C][00FF7F]/info uid • /chars
+[FFFFFF]معلومات لاعب • شخصيات فري فاير
+[B][C][FFD700]/dox nob • @h7_08 • @Wael_dokx"""
 
-                    h8 = """[B][C][9370DB]━━ ADMIN ONLY ━━
-[C][B][FFFFFF]┣ ⬩➤ /on [00FFFF]» تشغيل البوت
-[C][B][FFFFFF]┣ ⬩➤ /off [00FFFF]» إيقاف البوت
-[C][B][FFFFFF]┣ ⬩➤ /hi [00FFFF]» معلومات الدخول
-[C][B][FFFFFF]┣ ⬩➤ /add <uid> [00FFFF]» طلب صداقة
-[C][B][FFFFFF]┣ ⬩➤ /remove <uid> [00FFFF]» حذف صديق
-[C][B][FFFFFF]┣ ⬩➤ /mimic_on /off [00FFFF]» تقليد الرقصات
-[B][C][9370DB]━━━━━━━━━━━━━━━"""
-
-                    h9 = """[B][C][FFD700]════════════════
-[C][B][FFFFFF]★ S A M I  T C P   B O T ★
-[B][C][FFD700]════════════════
-[FF0000][B] LOL
-[B][C][FFD700]════════════════"""
-
-                    for m in (h1, h2, h3, h4, h5, h6, h7, h8, h9):
+                    _pages = {1: [_p1a, _p1b], 2: [_p2a, _p2b], 3: [_p3], 4: [_p4]}
+                    _to_send = _pages.get(_req_pg, [_p1a, _p1b, _p2a, _p2b, _p3, _p4])
+                    for _hb in _to_send:
                         try:
-                            P = await SEndMsG(XX, m, uid, chat_id, key, iv)
+                            P = await SEndMsG(XX, _hb, uid, chat_id, key, iv)
                             if P:
                                 await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
                             await asyncio.sleep(HELP_DELAY)
@@ -2510,18 +2541,13 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /admin
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip() == "/admin":
-                    msg = f"""[b][c]{get_random_color()} ═══ D E V  B O T TCP BOT ═══
-[b][c][FFFFFF]━━━━━━━━━━━━━━━━━━━━━━━
-[b][c][FF00FF]🎯 Aᴠᴀɪʟᴀʙʟᴇ Bᴏᴛꜱ :
-[b][c][FFFFFF]✅ Pʀᴇᴍɪᴜᴍ Bᴏᴛꜱ
-[b][c][FFFFFF]✅ Gʟᴏʀʏ Bᴏᴛ
-[b][c][FFFFFF]✅ Fʀɪᴇɴᴅ Sᴩᴍ Bᴏᴛ
-[b][c][FFFFFF]✅ Cʟᴀɴ Bᴏᴛꜱ
-[b][c][FFFFFF]✅ Tᴄᴩ Oɴʟɪɴᴇ Bᴏᴛꜱ
-[b][c][FFFFFF]━━━━━━━━━━━━━━━━━━━━━━━
-[b][c]{get_random_color()} Bᴏᴛꜱ Kɪɴʟᴇ Dᴍ Kʀᴏ!!"""
-                    P = await SEndMsG(XX, msg, uid, chat_id, key, iv)
+                elif inPuTMsG.strip().lower() == "/admin":
+                    _adm_msg = _neon_box("ᴮᴼᵀＤＯＸ : ADMIN", [
+                        "ＷＡＥＬ , ＤＩＣＴＡＴＯＲ",
+                        "TG: @h7_08 • @Wael_dokx",
+                        "اكتب /help للأوامر كاملة",
+                    ])
+                    P = await SEndMsG(XX, _adm_msg, uid, chat_id, key, iv)
                     await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
@@ -2592,18 +2618,213 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /join
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.startswith('/join '):
+                elif (inPuTMsG.strip().lower().startswith('/join ') or
+                      inPuTMsG.strip().lower().startswith('join ') or
+                      inPuTMsG.strip().startswith('انضمام ')):
                     try:
-                        code = inPuTMsG.split('/join ')[1].strip()
-                        EM = await JoinSq_original(code, key, iv)
+                        code = inPuTMsG.strip().split(None, 1)[1].strip()
+                        code_digits = "".join(ch for ch in code if ch.isdigit()) or code
+                        EM = await JoinSq_original(code_digits, key, iv)
                         await SEndPacKeT(whisper_writer, online_writer, 'OnLine', EM)
                         await safe_send_message(
                             XX,
-                            f"[B][C]{get_random_color()}\n✅ تم الانضمام للسكواد: {code}",
+                            _neon_box("SQUAD JOIN", [f"تم الانضمام للسكواد: {code_digits}"]),
                             uid, chat_id, key, iv
                         )
                     except Exception as e:
                         print(f"Join error: {e}")
+
+                elif (inPuTMsG.strip().lower().startswith('/chars') or
+                      inPuTMsG.strip().lower() == 'chars' or
+                      inPuTMsG.strip().startswith('شخصيات')):
+                    _parts = inPuTMsG.strip().split()
+                    _pg = 1
+                    if len(_parts) >= 2 and _parts[1].isdigit():
+                        _pg = int(_parts[1])
+                    _chars = FF_CHARACTERS or _load_ff_characters()
+                    if not _chars:
+                        await safe_send_message(XX, _neon_box("CHARACTERS", ["قائمة الشخصيات غير متوفرة حالياً"]), uid, chat_id, key, iv)
+                    else:
+                        _per = 6
+                        _tot = max(1, (len(_chars) + _per - 1) // _per)
+                        _pg = max(1, min(_pg, _tot))
+                        _sl = _chars[(_pg - 1) * _per : _pg * _per]
+                        _lines = [f"{c['ar']} ({c['name']}) • {'نشطة' if c['type']=='Active' else 'سلبية'}" for c in _sl]
+                        _lines.append(f"اكتب: /char <name> أو /chars {min(_pg+1, _tot)}")
+                        await safe_send_message(XX, _neon_box(f"CHARACTERS {_pg}/{_tot}", _lines), uid, chat_id, key, iv)
+
+                elif (inPuTMsG.strip().lower().startswith('/char ') or
+                      inPuTMsG.strip().lower().startswith('char ') or
+                      inPuTMsG.strip().startswith('شخصية ')):
+                    _q = inPuTMsG.strip().split(None, 1)[1].strip().lower()
+                    _chars = FF_CHARACTERS or _load_ff_characters()
+                    _hit = [c for c in _chars if _q in c["name"].lower() or _q in c["ar"].lower()]
+                    if not _hit:
+                        await safe_send_message(XX, _neon_box("CHARACTER", [f"ما لقيتش: {_q}"]), uid, chat_id, key, iv)
+                    else:
+                        _c = _hit[0]
+                        _t = "نشطة (Active)" if _c["type"] == "Active" else "سلبية (Passive)"
+                        await safe_send_message(
+                            XX,
+                            _neon_box(f"{_c['ar']} ({_c['name']})", [f"النوع: {_t}", _c["skill"]]),
+                            uid, chat_id, key, iv
+                        )
+
+                # ═══════════════════════════════════════════════
+                # /3  /6  (squad 3 & 6)
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip() in ('/3', '/6'):
+                    _sz = int(inPuTMsG.strip()[1:])
+                    try:
+                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"جاري إنشاء فريق {_sz} لاعبين..."]), uid, chat_id, key, iv)
+                        PAc = await OpEnSq_new(key, iv, region)
+                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', PAc)
+                        await asyncio.sleep(1.2)
+                        _cap = int(bot_uid) if bot_uid else int(uid)
+                        C = await cHSq_new(_sz, _cap, key, iv, region)
+                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', C)
+                        await asyncio.sleep(1.2)
+                        for _att in range(2):
+                            V = await SEnd_InV_new(_sz, uid, key, iv, region)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', V)
+                            await asyncio.sleep(0.8)
+                        await asyncio.sleep(0.8)
+                        E = await ExiT(None, key, iv)
+                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', E)
+                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"تم إنشاء فريق {_sz} لاعبين وإرسال الدعوة!"]), uid, chat_id, key, iv)
+                    except Exception as _e:
+                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # /em <كود> <uid> <رقم>
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/em '):
+                    _ep = inPuTMsG.strip().split()
+                    if len(_ep) < 4:
+                        await safe_send_message(XX, _neon_box("EMOTE", ["اكتب: /em كود uid رقم"]), uid, chat_id, key, iv)
+                    else:
+                        _code, _tuid, _em_num = _ep[1], _ep[2], _ep[3]
+                        _em_id = NUMBER_EMOTES.get(_em_num) or (int(_em_num) if _em_num.isdigit() and len(_em_num) >= 8 else None)
+                        if not _em_id:
+                            await safe_send_message(XX, _neon_box("EMOTE", [f"رقصة غير موجودة: {_em_num}"]), uid, chat_id, key, iv)
+                        else:
+                            try:
+                                _jm = await JoinSq_original(_code, key, iv)
+                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _jm)
+                                await asyncio.sleep(0.9)
+                                _pkt = await Emote_k(int(_tuid), int(_em_id), key, iv, region)
+                                if _pkt and online_writer:
+                                    online_writer.write(_pkt)
+                                    await online_writer.drain()
+                                await asyncio.sleep(0.6)
+                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', await ExiT(None, key, iv))
+                                await safe_send_message(XX, _neon_box("EMOTE", [f"تم إرسال الرقصة {_em_num} إلى {_tuid}"]), uid, chat_id, key, iv)
+                            except Exception as _e:
+                                await safe_send_message(XX, _neon_box("EMOTE", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # /music <كود> <أغنية>  &  /stop
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/music'):
+                    _mp = inPuTMsG.strip().split(maxsplit=2)
+                    if len(_mp) < 2:
+                        _st = _MUSIC_STATE.status_text() if _MUSIC_STATE else "الميوزك غير مفعلة"
+                        await safe_send_message(XX, _neon_box("MUSIC", [_st, "اكتب: /music كود اسم_الأغنية"]), uid, chat_id, key, iv)
+                    else:
+                        _mcode = _mp[1]
+                        _mquery = _mp[2] if len(_mp) >= 3 else "music"
+                        _ok_m, _err_m = _check_music_deps()
+                        if not _ok_m:
+                            await safe_send_message(XX, _neon_box("MUSIC", [_err_m, "استعمل الميوزك داخل تلجرام حالياً"]), uid, chat_id, key, iv)
+                        else:
+                            try:
+                                _jm = await JoinSq_original(_mcode, key, iv)
+                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _jm)
+                                if _MUSIC_STATE:
+                                    _MUSIC_STATE.playing = True
+                                    _MUSIC_STATE.current_query = _mquery
+                                await safe_send_message(XX, _neon_box("MUSIC", [f"دخول سكواد {_mcode}", f"المسار: {_mquery[:28]}", "لإيقافها: /stop"]), uid, chat_id, key, iv)
+                            except Exception as _e:
+                                await safe_send_message(XX, _neon_box("MUSIC", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
+
+                elif inPuTMsG.strip().lower() == '/stop':
+                    if _MUSIC_STATE:
+                        _MUSIC_STATE.stop()
+                    await safe_send_message(XX, _neon_box("STOP", ["تم الإيقاف بنجاح"]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # /time
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower() == '/time':
+                    _up = max(0, int(time.time() - _BOT_START_TS))
+                    _hh, _rem = divmod(_up, 3600)
+                    _mm, _ss = divmod(_rem, 60)
+                    await safe_send_message(
+                        XX,
+                        _neon_box("BOT TIME", [f"مدة التشغيل: {_hh:02d}:{_mm:02d}:{_ss:02d}", "الحالة: متصل وشغال"]),
+                        uid, chat_id, key, iv
+                    )
+
+                # ═══════════════════════════════════════════════
+                # /bio <uid>
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/bio'):
+                    _raw_b = inPuTMsG.strip()[4:].strip()
+                    _buid = "".join(c for c in _raw_b if c.isdigit())
+                    if len(_buid) < 5:
+                        await safe_send_message(XX, _neon_box("PLAYER BIO", ["اكتب: /bio UID"]), uid, chat_id, key, iv)
+                    elif callable(_on_ff_info_bridge):
+                        await safe_send_message(XX, _neon_box("PLAYER BIO", [f"جاري جلب بايو {_buid}..."]), uid, chat_id, key, iv)
+                        try:
+                            _res = await _on_ff_info_bridge(_buid)
+                            _bio_lines = [ln.strip() for ln in (_res or "").splitlines() if ln.strip()][:5] or ["لا يوجد بايو متاح"]
+                            await safe_send_message(XX, _neon_box(f"BIO {_buid}", _bio_lines), uid, chat_id, key, iv)
+                        except Exception:
+                            await safe_send_message(XX, _neon_box("PLAYER BIO", ["تعذر جلب البايو حالياً"]), uid, chat_id, key, iv)
+                    else:
+                        await safe_send_message(XX, _neon_box("PLAYER BIO", ["الخدمة غير متصلة حالياً"]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # Emotions (2/4): /propose /flirt /kiss /hug /marry /bf /gf /crush /breakup /ship
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith(('/propose', '/flirt', '/kiss', '/hug', '/marry', '/bf', '/gf', '/crush', '/breakup', '/ship')):
+                    _ep = inPuTMsG.strip().split()
+                    _cmd = _ep[0].lower()
+                    _n1 = _ep[1] if len(_ep) >= 2 else "يا بطل"
+                    _n2 = _ep[2] if len(_ep) >= 3 else "صديقك"
+                    _pct = random.randint(15, 100)
+                    _emo_map = {
+                        '/propose': ("PROPOSE", f"💍 {_n1}، تقبل ترتبط بيا؟ النسبة: {_pct}%"),
+                        '/flirt':   ("FLIRT",   f"✨ {_n1}، حضورك يخلي السكواد ينوّر"),
+                        '/kiss':    ("KISS",    f"💋 بوسة خفيفة لـ {_n1}"),
+                        '/hug':     ("HUG",     f"🫂 عناق كبير لـ {_n1}"),
+                        '/marry':   ("MARRY",   f"👑 {_n1}، تتزوجني؟ موافقة {_pct}%"),
+                        '/bf':      ("BF",      f"💙 {_n1} أنت حبيبي الرسمي"),
+                        '/gf':      ("GF",      f"💗 {_n1} أنتِ حبيبتي الرسمية"),
+                        '/crush':   ("CRUSH",   f"💘 نسبة الإعجاب بـ {_n1}: {_pct}%"),
+                        '/breakup': ("BREAKUP", f"💔 {_n1}، كل واحد يمشي بطريقه"),
+                        '/ship':    ("SHIP",    f"💞 توافق {_n1} + {_n2}: {_pct}%"),
+                    }
+                    _t, _m = _emo_map.get(_cmd, ("LOVE", f"❤️ {_n1}"))
+                    await safe_send_message(XX, _neon_box(_t, [_m]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # Fun (3/4): /meme /sing /cry /laugh /scream /pray /shower /toilet
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower() in ('/meme', '/sing', '/cry', '/laugh', '/scream', '/pray', '/shower', '/toilet'):
+                    _fc = inPuTMsG.strip().lower()
+                    _fun_map = {
+                        '/meme':   ("MEME",   random.choice(["لما ترمي ثلج بعد ما تموت 😂", "السكواد كامل يطيح وأنا نقول لاغ", "كل واحد يقول أنا اللي شلت الكيل"])),
+                        '/sing':   ("SING",   random.choice(["🎵 يا ليلي ويا ليلة، السكواد اليوم فيلا", "🎤 بويا بويا الليلة علينا", "🎶 هات الهيدشوت وانسى الباقي"])),
+                        '/cry':    ("CRY",    "😭 وااااع، بوت صغير وبكى على الهزيمة"),
+                        '/laugh':  ("LAUGH",  "😂 هههههههه ما قدرتش نمسك روحي"),
+                        '/scream': ("SCREAM", "😱 آآآآآآآه ساعدوني الزون جاي!"),
+                        '/pray':   ("PRAY",   "🤲 ربي يرزقنا بويا سهلة وسيرفر بلا لاغ"),
+                        '/shower': ("SHOWER", "🚿 راجع بعد دقيقتين، البوت ياخذ دوش"),
+                        '/toilet': ("TOILET", "🚽 دقيقة برك، البوت في الحمام لا تبداوش القيم"),
+                    }
+                    _t, _m = _fun_map[_fc]
+                    await safe_send_message(XX, _neon_box(_t, [_m]), uid, chat_id, key, iv)
 
                 # ═══════════════════════════════════════════════
                 # /exit  /leave

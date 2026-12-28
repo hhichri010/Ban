@@ -255,6 +255,9 @@ def aes_decrypt(key, iv, cipher: bytes) -> bytes:
 # SHAKIB — توكن حساب Guest
 # ═══════════════════════════════════════════════════════════════
 
+last_login_error = ""
+
+
 async def get_access_token(client_http, uid, password):
     """SHAKIB — جلب توكن Guest OAuth"""
     url = "https://100067.connect.garena.com/api/v2/oauth/guest/token:grant"
@@ -280,6 +283,10 @@ async def get_access_token(client_http, uid, password):
                     d = j.get("data", {})
                     return d.get("open_id"), d.get("access_token"), 4
             print(f"[SHAKIB OAuth {attempt+1}] HTTP {r.status_code}: {r.text[:200]}")
+            if r.status_code == 429:
+                global last_login_error
+                last_login_error = "rate_limited"
+                return None
         except Exception as e:
             print(f"[SHAKIB OAuth {attempt+1}] مشكلة: {e}")
         await asyncio.sleep(0.8)
@@ -526,6 +533,8 @@ async def version_config(client_http, region="BD"):
 
 async def do_login(uid, password, region_pref="BD", client_ip=None):
     """SHAKIB — عملية تسجيل الدخول الكاملة (OAuth → MajorLogin → GetLoginData)"""
+    global last_login_error
+    last_login_error = ""
     async with httpx.AsyncClient(verify=False, timeout=20.0) as client:
         print("[SHAKIB] جاري جلب إعدادات الإصدار...")
         rel, cver, srv = await version_config(client, region_pref)
@@ -534,6 +543,8 @@ async def do_login(uid, password, region_pref="BD", client_ip=None):
         print("[SHAKIB] جاري جلب توكن OAuth...")
         tg = await get_access_token(client, uid, password)
         if not tg:
+            if not last_login_error:
+                last_login_error = "oauth_failed"
             print("[SHAKIB] ❌ فشل الحصول على توكن OAuth")
             return None
         open_id, access_token, platform = tg
