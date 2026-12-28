@@ -1473,15 +1473,17 @@ async def freeze_emote_spam(uid, key, iv, region, chat_type, chat_id, sender_uid
 
 async def send_friend_request(target_uid, token, region):
     try:
-        encrypted_id = Encrypt_ID(target_uid)
+        _tuid = int(str(target_uid).strip())
+        encrypted_id = Encrypt_ID(_tuid)
         payload = f"08a7c4839f1e10{encrypted_id}1801"
         kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
         ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size)).hex()
-        _base = (globals().get("LIVE_SERVER_URL") or "https://loginbp.ppmainecoonghj.com").rstrip("/")
+        _base = (globals().get("LIVE_SERVER_URL") or "https://clientbp.ppmainecoonghj.com").rstrip("/")
         if not _base.startswith("http"):
             _base = "https://" + _base
+        _base = _base.replace("://loginbp.", "://clientbp.")
         url = f"{_base}/RequestAddingFriend"
         headers = {
             "Authorization": f"Bearer {token}", "X-Unity-Version": "2018.4.11f1",
@@ -1491,7 +1493,9 @@ async def send_friend_request(target_uid, token, region):
         }
         async with aiohttp.ClientSession() as session:
             async with session.post(url, headers=headers, data=bytes.fromhex(ep), ssl=False) as r:
-                return (True, "✅ تم إرسال طلب الصداقة") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
+                _txt = await r.text()
+                print(f"[ADD_FRIEND] url={url} status={r.status} body={_txt[:160]}")
+                return (True, "✅ تم إرسال طلب الصداقة") if r.status == 200 else (False, f"❌ الحالة: {r.status} | {_txt[:60]}")
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
@@ -1500,15 +1504,17 @@ async def remove_friend(target_uid, token, region):
     try:
         import  RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
         msg = RemoveFriend_Req_pb2.RemoveFriend()
-        msg.AuthorUid = int(admin_uid)
-        msg.TargetUid = int(target_uid)
+        _author = globals().get("bot_uid") or admin_uid
+        msg.AuthorUid = int(str(_author).strip())
+        msg.TargetUid = int(str(target_uid).strip())
         kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
         ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
         cipher = AES.new(kb, AES.MODE_CBC, ib)
         eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
-        _base = (globals().get("LIVE_SERVER_URL") or "https://loginbp.ppmainecoonghj.com").rstrip("/")
+        _base = (globals().get("LIVE_SERVER_URL") or "https://clientbp.ppmainecoonghj.com").rstrip("/")
         if not _base.startswith("http"):
             _base = "https://" + _base
+        _base = _base.replace("://loginbp.", "://clientbp.")
         url = f"{_base}/RemoveFriend"
         headers = {
             'Authorization': f"Bearer {token}", 'User-Agent': "Dalvik/2.1.0 (Linux; Android 9)",
@@ -1881,18 +1887,18 @@ async def equip_hi_emote(sender_uid, chat_id, chat_type, key, iv, region_default
     await asyncio.sleep(0.5)
 
     region_server_map = {
-        "BD":  "https://loginbp.ppmainecoonghj.com",
+        "BD":  "https://clientbp.ppmainecoonghj.com",
         "IND": "https://client.ind.freefiremobile.com",
-        "PK":  "https://loginbp.ppmainecoonghj.com",
-        "ME":  "https://loginbp.ppmainecoonghj.com",
-        "VN":  "https://loginbp.ppmainecoonghj.com",
-        "SG":  "https://loginbp.ppmainecoonghj.com",
-        "ID":  "https://loginbp.ppmainecoonghj.com",
-        "TH":  "https://loginbp.ppmainecoonghj.com",
+        "PK":  "https://clientbp.ppmainecoonghj.com",
+        "ME":  "https://clientbp.ppmainecoonghj.com",
+        "VN":  "https://clientbp.ppmainecoonghj.com",
+        "SG":  "https://clientbp.ppmainecoonghj.com",
+        "ID":  "https://clientbp.ppmainecoonghj.com",
+        "TH":  "https://clientbp.ppmainecoonghj.com",
         "BR":  "https://client.us.freefiremobile.com",
         "NA":  "https://client.us.freefiremobile.com",
         "US":  "https://client.us.freefiremobile.com",
-        "RU":  "https://loginbp.ppmainecoonghj.com",
+        "RU":  "https://clientbp.ppmainecoonghj.com",
     }
     server_url = region_server_map.get(region.upper())
     if not server_url:
