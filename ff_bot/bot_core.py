@@ -652,7 +652,7 @@ async def SEndPacKeT(OnLinE, ChaT, TypE, PacKeT):
     if not PacKeT:
         return False
     try:
-        if TypE == 'ChaT' and ChaT:
+        if TypE == 'ChaT':
             if whisper_writer is None or whisper_writer.is_closing():
                 return False
             whisper_writer.write(PacKeT)
@@ -2681,11 +2681,16 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     try:
                         code = inPuTMsG.strip().split(None, 1)[1].strip()
                         code_digits = "".join(ch for ch in code if ch.isdigit()) or code
-                        EM = await JoinSq_original(code_digits, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', EM)
+                        EM = await GenJoinSquadsPacket(code_digits, key, iv)
+                        _ok_j = False
+                        if EM and online_writer and not online_writer.is_closing():
+                            online_writer.write(EM)
+                            await online_writer.drain()
+                            _ok_j = True
+                        print(f"[JOIN] code={code_digits} ok={_ok_j}")
                         await safe_send_message(
                             XX,
-                            _neon_box("SQUAD JOIN", [f"تم الانضمام للسكواد: {code_digits}"]),
+                            _neon_box("SQUAD JOIN", [f"تم الانضمام للسكواد: {code_digits}" if _ok_j else "الاتصال غير جاهز، جرّب إعادة التشغيل"]),
                             uid, chat_id, key, iv
                         )
                     except Exception as e:
@@ -2766,15 +2771,21 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await safe_send_message(XX, _neon_box("EMOTE", [f"رقصة غير موجودة: {_em_num}"]), uid, chat_id, key, iv)
                         else:
                             try:
-                                _jm = await JoinSq_original(_code, key, iv)
-                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _jm)
-                                await asyncio.sleep(0.9)
+                                _jm = await GenJoinSquadsPacket(_code, key, iv)
+                                if _jm and online_writer and not online_writer.is_closing():
+                                    online_writer.write(_jm)
+                                    await online_writer.drain()
+                                await asyncio.sleep(0.85)
                                 _pkt = await Emote_k(int(_tuid), int(_em_id), key, iv, region)
-                                if _pkt and online_writer:
+                                if _pkt and online_writer and not online_writer.is_closing():
                                     online_writer.write(_pkt)
                                     await online_writer.drain()
-                                await asyncio.sleep(0.6)
-                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', await ExiT(None, key, iv))
+                                print(f"[EM] code={_code} uid={_tuid} emote={_em_id}")
+                                await asyncio.sleep(0.55)
+                                _ex = await ExiT(None, key, iv)
+                                if _ex and online_writer and not online_writer.is_closing():
+                                    online_writer.write(_ex)
+                                    await online_writer.drain()
                                 await safe_send_message(XX, _neon_box("EMOTE", [f"تم إرسال الرقصة {_em_num} إلى {_tuid}"]), uid, chat_id, key, iv)
                             except Exception as _e:
                                 await safe_send_message(XX, _neon_box("EMOTE", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
@@ -2795,7 +2806,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             await safe_send_message(XX, _neon_box("MUSIC", [_err_m, "استعمل الميوزك داخل تلجرام حالياً"]), uid, chat_id, key, iv)
                         else:
                             try:
-                                _jm = await JoinSq_original(_mcode, key, iv)
+                                _jm = await GenJoinSquadsPacket(_mcode, key, iv)
                                 await SEndPacKeT(whisper_writer, online_writer, 'OnLine', _jm)
                                 if _MUSIC_STATE:
                                     _MUSIC_STATE.playing = True
@@ -2951,7 +2962,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             pending_ghost_future = asyncio.Future()
                             await SEndPacKeT(
                                 whisper_writer, online_writer, 'OnLine',
-                                await JoinSq_original(teamcode, key, iv)
+                                await GenJoinSquadsPacket(teamcode, key, iv)
                             )
                             try:
                                 await asyncio.wait_for(pending_ghost_future, timeout=8.0)
