@@ -1471,59 +1471,104 @@ async def freeze_emote_spam(uid, key, iv, region, chat_type, chat_id, sender_uid
 # 4bot_core.py — SHAKIB-Tᴄᴩ SUPER BOT (API + Helpers)
 # ═══════════════════════════════════════════════════════════════
 
+def _ff_api_urls(path: str) -> list:
+    path = "/" + path.lstrip("/")
+    reg = str(region or "ME").upper()
+    bases = []
+    if LIVE_SERVER_URL:
+        bases.append(LIVE_SERVER_URL.rstrip("/"))
+    if reg == "IND":
+        bases.append("https://client.ind.freefiremobile.com")
+    elif reg in ("US", "NA", "BR", "SAC"):
+        bases.append("https://client.us.freefiremobile.com")
+    for b in (
+        "https://clientbp.ppmainecoonghj.com",
+        "https://clientbp.common.ggbluefox.com",
+    ):
+        if b not in bases:
+            bases.append(b)
+    return [b + path for b in bases]
+
+def _ff_ob56_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "UnityPlayer/2018.4.12f1 (UnityWebRequest/1.0, libcurl/8.5.0-DEV)",
+        "Connection": "Keep-Alive",
+        "Accept-Encoding": "gzip",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Expect": "100-continue",
+        "X-Unity-Version": "2018.4.12f1",
+        "X-GA": "v1 1",
+        "X-GA-SV": str(int(time.time())),
+        "ReleaseVersion": str(LIVE_RELEASE_VERSION or "OB56"),
+    }
+
+def _ff_aes_candidates(raw_bytes: bytes) -> list:
+    """Return OB56-encrypted payload first, then legacy OB55 fallback."""
+    out = []
+    # OB56 key/iv (from core.py)
+    for kb, ib in (
+        (b"4>!?DMF*4U+:T$.4", b"tru1*eN!tIC.b}j~"),
+        (bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56]),
+         bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])),
+    ):
+        try:
+            out.append(AES.new(kb, AES.MODE_CBC, ib).encrypt(pad(raw_bytes, AES.block_size)))
+        except Exception:
+            pass
+    return out
+
 async def send_friend_request(target_uid, token, region):
     try:
-        _tuid = int(str(target_uid).strip())
-        encrypted_id = Encrypt_ID(_tuid)
-        payload = f"08a7c4839f1e10{encrypted_id}1801"
-        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
-        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
-        cipher = AES.new(kb, AES.MODE_CBC, ib)
-        ep = cipher.encrypt(pad(bytes.fromhex(payload), AES.block_size)).hex()
-        _base = (globals().get("LIVE_SERVER_URL") or "https://clientbp.ppmainecoonghj.com").rstrip("/")
-        if not _base.startswith("http"):
-            _base = "https://" + _base
-        _base = _base.replace("://loginbp.", "://clientbp.")
-        url = f"{_base}/RequestAddingFriend"
-        headers = {
-            "Authorization": f"Bearer {token}", "X-Unity-Version": "2018.4.11f1",
-            "X-GA": "v1 1", "ReleaseVersion": (globals().get("LIVE_RELEASE_VERSION") or "OB56"),
-            "Content-Type": "application/x-www-form-urlencoded",
-            "User-Agent": "Dalvik/2.1.0 (Linux; Android 9)"
-        }
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, headers=headers, data=bytes.fromhex(ep), ssl=False) as r:
-                _txt = await r.text()
-                print(f"[ADD_FRIEND] url={url} status={r.status} body={_txt[:160]}")
-                return (True, "✅ تم إرسال طلب الصداقة") if r.status == 200 else (False, f"❌ الحالة: {r.status} | {_txt[:60]}")
+        encrypted_id = Encrypt_ID(target_uid)
+        raw_bytes = bytes.fromhex(f"08a7c4839f1e10{encrypted_id}1801")
+        headers = _ff_ob56_headers(token)
+        errs = []
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for url in _ff_api_urls("/RequestAddingFriend"):
+                host = url.split("/")[2]
+                for ep in _ff_aes_candidates(raw_bytes):
+                    try:
+                        async with session.post(url, headers=headers, data=ep, ssl=False) as r:
+                            if r.status in (200, 201):
+                                return True, "✅ تم إرسال طلب الصداقة بنجاح"
+                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
+                            if "BR_FRIEND_ALREADY" in body_txt:
+                                return True, "✅ اللاعب صديق أصلاً أو الطلب مُرسل مسبقاً"
+                            errs.append(f"{host}:{r.status} {body_txt}".strip())
+                    except Exception:
+                        errs.append(f"{host}:ERR")
+                        break
+        return False, "❌ تعذر الإرسال (" + " | ".join(errs[:3]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
-
 async def remove_friend(target_uid, token, region):
     try:
-        import  RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
+        import RemoveFriend_Req_pb2 as RemoveFriend_Req_pb2
         msg = RemoveFriend_Req_pb2.RemoveFriend()
-        _author = globals().get("bot_uid") or admin_uid
-        msg.AuthorUid = int(str(_author).strip())
-        msg.TargetUid = int(str(target_uid).strip())
-        kb = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
-        ib = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
-        cipher = AES.new(kb, AES.MODE_CBC, ib)
-        eb = cipher.encrypt(pad(msg.SerializeToString(), AES.block_size))
-        _base = (globals().get("LIVE_SERVER_URL") or "https://clientbp.ppmainecoonghj.com").rstrip("/")
-        if not _base.startswith("http"):
-            _base = "https://" + _base
-        _base = _base.replace("://loginbp.", "://clientbp.")
-        url = f"{_base}/RemoveFriend"
-        headers = {
-            'Authorization': f"Bearer {token}", 'User-Agent': "Dalvik/2.1.0 (Linux; Android 9)",
-            'Content-Type': "application/x-www-form-urlencoded", 'X-Unity-Version': "2018.4.11f1",
-            'X-GA': "v1 1", 'ReleaseVersion': (globals().get("LIVE_RELEASE_VERSION") or "OB56")
-        }
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, data=eb, headers=headers, ssl=False) as r:
-                return (True, "✅ تم حذف الصديق") if r.status == 200 else (False, f"❌ الحالة: {r.status}")
+        author = bot_uid if str(bot_uid).isdigit() else admin_uid
+        msg.AuthorUid = int(author)
+        msg.TargetUid = int(target_uid)
+        raw_bytes = msg.SerializeToString()
+        headers = _ff_ob56_headers(token)
+        errs = []
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for url in _ff_api_urls("/RemoveFriend"):
+                host = url.split("/")[2]
+                for eb in _ff_aes_candidates(raw_bytes):
+                    try:
+                        async with session.post(url, data=eb, headers=headers, ssl=False) as r:
+                            if r.status in (200, 201):
+                                return True, "✅ تم حذف الصديق بنجاح"
+                            body_txt = (await r.text(errors="ignore"))[:60].replace("\n", " ").strip()
+                            errs.append(f"{host}:{r.status} {body_txt}".strip())
+                    except Exception:
+                        errs.append(f"{host}:ERR")
+                        break
+        return False, "❌ تعذر الحذف (" + " | ".join(errs[:3]) + ")"
     except Exception as e:
         return False, f"❌ خطأ: {str(e)}"
 
