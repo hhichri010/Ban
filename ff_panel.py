@@ -294,6 +294,7 @@ class FFBotController:
             bot_core.region = self.region
             bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
             bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
+            bot_core._on_ff_info_bridge = _ff_datainfo_bridge
             bot_core._stop_requested = False
             # music disabled
             bot_core._on_ff_info_bridge = _ff_datainfo_bridge
@@ -434,6 +435,7 @@ class FFBotController:
             bot_core.region = self.region
             bot_core.LIVE_SERVER_URL = str(result.get("server_url") or "")
             bot_core.LIVE_RELEASE_VERSION = str(result.get("release_version") or "OB56")
+            bot_core._on_ff_info_bridge = _ff_datainfo_bridge
             return True, ""
         except Exception as exc:
             return False, f"خطأ أثناء جلب توكن Garena: {exc}"
@@ -822,7 +824,7 @@ def build_ff_panel_text() -> str:
         f"◈ <code>/ffdel UID</code> — حذف صديق\n"
         f"◈ <code>/ffinfo UID</code> — معلومات اللاعب\n"
         f"◈ <code>/ffban UID</code> — فحص البان\n"
-        f"◈ <code>/dnc</code> — صفحة رقصات التيم كود\n◈ <code>/chars</code> — شخصيات فري فاير\n"
+        f"◈ <code>/dnc</code> — صفحة رقصات التيم كود\n◈ <code>/chars</code> — شخصيات فري فاير\n◈ <code>/ffclan ID</code> — ربط الكلان\n"
         f"◈ داخل اللعبة: <code>/info&lt;uid&gt;</code> • <code>دوكس سؤالك</code> • <code>/dox nob</code>\n"
         "<b>╰────────────────────╯</b>"
         "</blockquote>",
@@ -1172,7 +1174,7 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
             f"{_ce('dot_lime')} <code>/6</code> — وضع سكواد 6\n"
             f"{_ce('dot_lime')} <code>/join CODE</code> — دخول سكواد بالكود\n"
             f"{_ce('dot_lime')} <code>/exit</code> — خروج من السكواد\n"
-            f"{_ce('dot_lime')} <code>/info&lt;UID&gt;</code> — معلومات اللاعب عبر @FfDataInfo_bot\n"
+            f"{_ce('dot_lime')} <code>/info&lt;UID&gt;</code> — معلومات اللاعب كاملة\n"
             f"{_ce('dot_lime')} <code>دوكس سؤالك</code> — الذكاء الاصطناعي DOX AI\n"
             f"{_ce('dot_lime')} <code>/add UID [1d|1h|1m]</code> — إضافة صداقة مؤقتة\n"
             f"{_ce('dot_lime')} <code>/remove UID</code> — حذف صديق\n"
@@ -1328,10 +1330,11 @@ async def _ff_datainfo_bridge(uid: str) -> str:
         return ""
     try:
         import vc_player
-        text, err = await vc_player.bridge_text_bot("FfDataInfo_bot", f"/info{uid_clean}", timeout=16.0)
+        text, err = await vc_player.bridge_text_bot("FfDataInfo_bot", f"/info{uid_clean}", timeout=22.0)
         if text:
+            logger.info("[INFO_BRIDGE] uid=%s len=%d", uid_clean, len(text))
             return text
-        logger.debug("FfDataInfo_bot bridge empty (%s)", err)
+        logger.warning("[INFO_BRIDGE] uid=%s empty (%s)", uid_clean, err)
     except Exception as e:
-        logger.debug("FfDataInfo_bot bridge error: %s", e)
+        logger.warning("[INFO_BRIDGE] uid=%s error: %s", uid_clean, e)
     return ""

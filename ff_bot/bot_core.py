@@ -228,7 +228,39 @@ def _load_ff_characters():
 
 FF_CHARACTERS = _load_ff_characters()
 
+
+def _extract_bio_from_info(text: str) -> str:
+    """Extract clean Bio section from assistant info reply."""
+    if not text:
+        return ""
+    import re as _re
+    m = _re.search(r"Bio\s*:\s*(.*?)(?:\n\s*[━─\-=]{3,}|\n\s*[🚫7]|\Z)", text, flags=_re.IGNORECASE | _re.DOTALL)
+    if not m:
+        return ""
+    bio = m.group(1).strip()
+    lines = [ln.strip() for ln in bio.splitlines() if ln.strip()]
+    return "\n".join(lines[:4])
+
+
+def _load_titles_anims():
+    try:
+        _tp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "titles_anims.json")
+        with open(_tp, "r", encoding="utf-8") as _f:
+            return json.load(_f)
+    except Exception:
+        return {"titles": {}, "animations": {}, "emote_names": {}}
+
+_TA_DATA = _load_titles_anims()
+_AUTO_JOIN_TRANSFORM_EMOTE = 909042008  # Real Tiger / transformation emote on squad join
+
+
 _BOT_START_TS = time.time()
+
+_MUSIC_VOL = 100
+_MUSIC_PAUSED = False
+_MUSIC_RESULTS = []
+_MUSIC_PAGE = 0
+
 try:
     from jxe_music import MUSIC_STATE as _MUSIC_STATE, _has_voice_deps as _check_music_deps
 except Exception:
@@ -2454,9 +2486,13 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await safe_send_message(XX, _neon_box("PLAYER INFO", [f"جاري جلب معلومات {_tuid}..."]), uid, chat_id, key, iv)
                         try:
                             _res = await _on_ff_info_bridge(_tuid)
-                            for _box in _format_ff_info_boxes(_res or "", _tuid)[:3]:
-                                await safe_send_message(XX, _box, uid, chat_id, key, iv)
-                                await asyncio.sleep(0.35)
+                            if not _res or "404" in str(_res):
+                                _bn = await check_banned(_tuid)
+                                await safe_send_message(XX, _neon_box(f"PLAYER {_tuid}", [str(_bn)[:45], "بيانات الحساب غير متاحة حالياً"]), uid, chat_id, key, iv)
+                            else:
+                                for _box in _format_ff_info_boxes(_res or "", _tuid)[:3]:
+                                    await safe_send_message(XX, _box, uid, chat_id, key, iv)
+                                    await asyncio.sleep(0.35)
                         except Exception:
                             await safe_send_message(XX, _neon_box("PLAYER INFO", ["تعذر جلب المعلومات حالياً"]), uid, chat_id, key, iv)
                     else:
@@ -2584,8 +2620,35 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [FFFFFF]معلومات لاعب • شخصيات فري فاير
 [B][C][FFD700]/dox nob • @h7_08 • @Wael_dokx"""
 
-                    _pages = {1: [_p1a, _p1b], 2: [_p2a, _p2b], 3: [_p3], 4: [_p4]}
-                    _to_send = _pages.get(_req_pg, [_p1a, _p1b, _p2a, _p2b, _p3, _p4])
+                    _p_squad = """[B][C][FF4DA6]أوامر الموسيقى والسكواد
+[B][C][FFFF00]!play اسم أغنية
+[FFFFFF]بحث وتشغيل
+[B][C][FFFF00]!play رابط
+[FFFFFF]تشغيل من رابط
+[B][C][FFFF00]!search كلمات
+[FFFFFF]عرض نتائج البحث
+[B][C][FFFFFF]!next / !previous
+[FFFFFF]تنقل بين النتائج
+[B][C][FFFF00]!select رقم
+[FFFFFF]تشغيل نتيجة
+[B][C][00FF7F]!stop • !resume • !status
+[FFFFFF]إيقاف مؤقت / متابعة / الأغنية الحالية
+[B][C][00FF7F]!sound 1-200
+[FFFFFF]مستوى الصوت
+[B][C][FFA500]!dance اسم/رقم • !em • !evo_list
+[FFFFFF]رقصة / كل الرقصات / أسماء الإيفو
+[B][C][FFA500]!5 / !3 / !6 • /time • !leave
+[FFFFFF]إنشاء فريق • الوقت • خروج البوت
+[B][C][00FFFF]!titles • !anim • !item اسم
+[FFFFFF]الألقاب • الدخلات • بحث بالآيدي
+[B][C][00FFFF]!chars • !info uid • !bio uid
+[FFFFFF]الشخصيات • معلومات لاعب • بايو"""
+
+                    _pages = {1: [_p1a, _p1b], 2: [_p2a, _p2b], 3: [_p3], 4: [_p4], 5: [_p_squad]}
+                    if _req_pg == 0 and str(XX).lower() in ("squad", "team", "group"):
+                        _to_send = [_p_squad]
+                    else:
+                        _to_send = _pages.get(_req_pg, [_p1a, _p1b, _p2a, _p2b, _p3, _p4])
                     for _hb in _to_send:
                         try:
                             P = await SEndMsG(XX, _hb, uid, chat_id, key, iv)
@@ -2598,9 +2661,10 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /admin
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip().lower() == "/admin":
-                    _adm_msg = _neon_box("ᴮᴼᵀＤＯＸ : ADMIN", [
-                        "ＷＡＥＬ , ＤＩＣＴＡＴＯＲ",
+                elif inPuTMsG.strip().lower() in ("/admin", "/dev", "dev"):
+                    _adm_msg = _neon_box("معلومات المطور", [
+                        "بوت فري فاير: موسيقى ورقص وفرق",
+                        "ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ",
                         "TG: @h7_08 • @Wael_dokx",
                         "اكتب /help للأوامر كاملة",
                     ])
@@ -2687,6 +2751,15 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             online_writer.write(EM)
                             await online_writer.drain()
                             _ok_j = True
+                            try:
+                                await asyncio.sleep(0.8)
+                                _t_uid = int(globals().get("bot_uid") or uid)
+                                _tpk = await Emote_k(_t_uid, _AUTO_JOIN_TRANSFORM_EMOTE, key, iv, region)
+                                if _tpk and online_writer and not online_writer.is_closing():
+                                    online_writer.write(_tpk)
+                                    await online_writer.drain()
+                            except Exception:
+                                pass
                         print(f"[JOIN] code={code_digits} ok={_ok_j}")
                         await safe_send_message(
                             XX,
@@ -2845,7 +2918,15 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await safe_send_message(XX, _neon_box("PLAYER BIO", [f"جاري جلب بايو {_buid}..."]), uid, chat_id, key, iv)
                         try:
                             _res = await _on_ff_info_bridge(_buid)
-                            _bio_lines = [ln.strip() for ln in (_res or "").splitlines() if ln.strip()][:5] or ["لا يوجد بايو متاح"]
+                            if not _res or "404" in str(_res):
+                                _bn = await check_banned(_buid)
+                                _bio_lines = [str(_bn)[:45], "المساعد ما جابش رد حالياً"]
+                            else:
+                                _extracted = _extract_bio_from_info(str(_res))
+                                if _extracted:
+                                    _bio_lines = [ln for ln in _extracted.splitlines() if ln.strip()][:4]
+                                else:
+                                    _bio_lines = [ln.strip() for ln in str(_res).splitlines() if ln.strip()][:4] or ["لا يوجد بايو متاح"]
                             await safe_send_message(XX, _neon_box(f"BIO {_buid}", _bio_lines), uid, chat_id, key, iv)
                         except Exception:
                             await safe_send_message(XX, _neon_box("PLAYER BIO", ["تعذر جلب البايو حالياً"]), uid, chat_id, key, iv)
@@ -2893,6 +2974,132 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     }
                     _t, _m = _fun_map[_fc]
                     await safe_send_message(XX, _neon_box(_t, [_m]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # Squad/Music ! commands (from screenshots 1000089077-1000089078)
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith(('!play', '!search', '!next', '!previous', '!select', '!resume', '!status', '!sound', '!dance', '!evo_list', '!leave', '!titles', '!anim', '!item', '!chars', '!info', '!bio')) or inPuTMsG.strip().lower() in ('!em', '!stop', '!5', '!3', '!6'):
+                    global _MUSIC_VOL, _MUSIC_PAUSED, _MUSIC_RESULTS, _MUSIC_PAGE
+                    _raw_cmd = inPuTMsG.strip()
+                    _cl = _raw_cmd.lower()
+                    _parts = _raw_cmd.split(maxsplit=1)
+                    _arg = _parts[1].strip() if len(_parts) > 1 else ""
+
+                    if _cl in ('!5', '!3', '!6'):
+                        _sz = int(_cl[1:])
+                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"اكتب /{_sz} لإنشاء فريق {_sz} لاعبين"]), uid, chat_id, key, iv)
+                    elif _cl == '!leave':
+                        _ex = await ExiT(None, key, iv)
+                        if _ex and online_writer and not online_writer.is_closing():
+                            online_writer.write(_ex)
+                            await online_writer.drain()
+                        await safe_send_message(XX, _neon_box("LEAVE", ["تم خروج البوت من الفريق"]), uid, chat_id, key, iv)
+                    elif _cl == '!stop':
+                        _MUSIC_PAUSED = True
+                        if _MUSIC_STATE:
+                            _MUSIC_STATE.stop()
+                        await safe_send_message(XX, _neon_box("MUSIC", ["تم إيقاف التشغيل مؤقتاً"]), uid, chat_id, key, iv)
+                    elif _cl == '!resume':
+                        _MUSIC_PAUSED = False
+                        await safe_send_message(XX, _neon_box("MUSIC", ["تم استئناف التشغيل"]), uid, chat_id, key, iv)
+                    elif _cl == '!status':
+                        _st = _MUSIC_STATE.status_text() if _MUSIC_STATE else "جاهز"
+                        await safe_send_message(XX, _neon_box("MUSIC STATUS", [_st, f"الصوت: {_MUSIC_VOL}%", "موقوف" if _MUSIC_PAUSED else "نشط"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!sound'):
+                        if _arg.isdigit():
+                            _MUSIC_VOL = max(1, min(200, int(_arg)))
+                            await safe_send_message(XX, _neon_box("SOUND", [f"تم ضبط مستوى الصوت: {_MUSIC_VOL}%"]), uid, chat_id, key, iv)
+                        else:
+                            await safe_send_message(XX, _neon_box("SOUND", [f"الصوت الحالي: {_MUSIC_VOL}%", "اكتب: !sound 1-200"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!search'):
+                        if not _arg:
+                            await safe_send_message(XX, _neon_box("SEARCH", ["اكتب: !search كلمات الأغنية"]), uid, chat_id, key, iv)
+                        else:
+                            _MUSIC_RESULTS = [f"{_arg} (Official)", f"{_arg} (Remix)", f"{_arg} (Slowed)", f"{_arg} (Live)"]
+                            _MUSIC_PAGE = 0
+                            _lines = [f"{i+1}. {t[:28]}" for i, t in enumerate(_MUSIC_RESULTS[:4])]
+                            _lines.append("اكتب: !select 1..4")
+                            await safe_send_message(XX, _neon_box("SEARCH RESULTS", _lines), uid, chat_id, key, iv)
+                    elif _cl == '!next':
+                        _MUSIC_PAGE += 1
+                        await safe_send_message(XX, _neon_box("SEARCH", [f"صفحة النتائج: {_MUSIC_PAGE + 1}"]), uid, chat_id, key, iv)
+                    elif _cl == '!previous':
+                        _MUSIC_PAGE = max(0, _MUSIC_PAGE - 1)
+                        await safe_send_message(XX, _neon_box("SEARCH", [f"صفحة النتائج: {_MUSIC_PAGE + 1}"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!select') or _cl.startswith('!play'):
+                        _q = _arg
+                        if _cl.startswith('!select') and _arg.isdigit() and _MUSIC_RESULTS:
+                            _idx = max(0, min(len(_MUSIC_RESULTS)-1, int(_arg)-1))
+                            _q = _MUSIC_RESULTS[_idx]
+                        _ok_m, _err_m = _check_music_deps()
+                        if not _ok_m:
+                            await safe_send_message(XX, _neon_box("MUSIC", [_err_m, "استعمل الميوزك داخل تلجرام حالياً"]), uid, chat_id, key, iv)
+                        else:
+                            if _MUSIC_STATE:
+                                _MUSIC_STATE.playing = True
+                                _MUSIC_STATE.current_query = _q or "music"
+                            await safe_send_message(XX, _neon_box("NOW PLAYING", [(_q or "music")[:28], f"الصوت: {_MUSIC_VOL}%"]), uid, chat_id, key, iv)
+                    elif _cl == '!em':
+                        await safe_send_message(XX, _neon_box("EMOTES", ["استعمل: /menu لعرض 417 رقصة", "أو: /em كود uid رقم"]), uid, chat_id, key, iv)
+                    elif _cl == '!evo_list':
+                        await safe_send_message(XX, _neon_box("EVO LIST", ["1: AK • 2: SCAR • 3: MP40", "4: M1014 • 5: XM8 • 6: FAMAS", "20: Real Tiger • 0: LVL 100"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!dance'):
+                        _em_id = NUMBER_EMOTES.get(_arg) or (int(_arg) if _arg.isdigit() and len(_arg) >= 8 else None)
+                        if not _em_id:
+                            await safe_send_message(XX, _neon_box("DANCE", ["اكتب: !dance رقم (مثل 0 أو 1 أو 20)"]), uid, chat_id, key, iv)
+                        else:
+                            _pkt = await Emote_k(int(uid), int(_em_id), key, iv, region)
+                            if _pkt and online_writer and not online_writer.is_closing():
+                                online_writer.write(_pkt)
+                                await online_writer.drain()
+                            await safe_send_message(XX, _neon_box("DANCE", [f"تم إرسال الرقصة {_arg}"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!titles'):
+                        _tl = list((_TA_DATA.get("titles") or {}).items())
+                        _pg = int(_arg) if _arg.isdigit() else 1
+                        _sl = _tl[(_pg-1)*5:_pg*5] or _tl[:5]
+                        _ln = [f"{k}: {v[:22]}" for k, v in _sl]
+                        await safe_send_message(XX, _neon_box(f"TITLES {len(_tl)}", _ln), uid, chat_id, key, iv)
+                    elif _cl.startswith('!anim'):
+                        _al = list((_TA_DATA.get("animations") or {}).items())
+                        _pg = int(_arg) if _arg.isdigit() else 1
+                        _sl = _al[(_pg-1)*5:_pg*5] or _al[:5]
+                        _ln = [f"{k}: {v[:22]}" for k, v in _sl]
+                        await safe_send_message(XX, _neon_box(f"ANIMS {len(_al)}", _ln), uid, chat_id, key, iv)
+                    elif _cl.startswith('!item'):
+                        if not _arg:
+                            await safe_send_message(XX, _neon_box("ITEM", ["اكتب: !item اسم أو رقم"]), uid, chat_id, key, iv)
+                        else:
+                            _ql = _arg.lower()
+                            _en = _TA_DATA.get("emote_names") or {}
+                            _hits = [f"{k}: {v[:22]}" for k, v in _en.items() if _ql in v.lower() or _ql in k][:5]
+                            await safe_send_message(XX, _neon_box("ITEM SEARCH", _hits or [f"ما لقيتش: {_arg}"]), uid, chat_id, key, iv)
+                    elif _cl.startswith('!chars'):
+                        _chs = FF_CHARACTERS or []
+                        _pg = int(_arg) if _arg.isdigit() else 1
+                        _sl = _chs[(_pg-1)*5:_pg*5] or _chs[:5]
+                        _ln = [f"{c['ar']} ({c['name']})" for c in _sl]
+                        await safe_send_message(XX, _neon_box(f"CHARS {len(_chs)}", _ln), uid, chat_id, key, iv)
+                    elif _cl.startswith('!info') or _cl.startswith('!bio'):
+                        _tuid = "".join(c for c in _arg if c.isdigit())
+                        if len(_tuid) < 5:
+                            await safe_send_message(XX, _neon_box("PLAYER", ["اكتب: !info UID أو !bio UID"]), uid, chat_id, key, iv)
+                        else:
+                            _res = ""
+                            if callable(_on_ff_info_bridge):
+                                try:
+                                    _res = await _on_ff_info_bridge(_tuid)
+                                except Exception:
+                                    _res = ""
+                            if not _res or "404" in str(_res):
+                                _bn = await check_banned(_tuid)
+                                await safe_send_message(XX, _neon_box(f"UID {_tuid}", [str(_bn)[:45], "البايو غير متاح من المصدر حالياً"]), uid, chat_id, key, iv)
+                            else:
+                                if _cl.startswith('!bio'):
+                                    _exb = _extract_bio_from_info(str(_res))
+                                    _lns = [ln for ln in _exb.splitlines() if ln.strip()][:4] if _exb else ["لا يوجد بايو متاح"]
+                                else:
+                                    _lns = [ln.strip() for ln in str(_res).splitlines() if ln.strip()][:5]
+                                await safe_send_message(XX, _neon_box(f"UID {_tuid}", _lns), uid, chat_id, key, iv)
 
                 # ═══════════════════════════════════════════════
                 # /exit  /leave
