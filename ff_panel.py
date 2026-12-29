@@ -910,6 +910,84 @@ def _build_dnc_catalog_text() -> str:
     )
 
 
+@ff_router.message(Command("ffclan", "clan"))
+async def cmd_ff_clan(message: Message) -> None:
+    if not _is_dev(message.from_user.id if message.from_user else 0):
+        return
+    parts = (message.text or "").strip().split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        cur = ff_ctrl.clan_id or "غير محدد"
+        await message.answer(
+            f"<blockquote>╭─── ◈ <b>إعدادات الكلان</b> ◈ ───╮\n"
+            f"◈ الكلان الحالي: <code>{cur}</code>\n"
+            f"◈ لربط كلان: <code>/ffclan CLAN_ID</code>\n"
+            f"◈ داخل الكلان اكتب: <code>/help</code> أو <code>/dev</code>\n"
+            f"╰────────────────────────╯</blockquote>",
+            parse_mode="HTML",
+        )
+        return
+    cid = parts[1].strip()
+    ff_ctrl.clan_id = cid
+    try:
+        _, bot_core = _lazy_import_ff()
+        bot_core.clan_id = cid
+    except Exception:
+        pass
+    await message.answer(
+        f"<blockquote>╭─── ◈ <b>تم ربط الكلان بنجاح</b> ◈ ───╮\n"
+        f"◈ Clan ID: <code>{cid}</code>\n"
+        f"◈ أرسل <code>/ffrestart</code> لو تحب يعيد فتح شات الكلان.\n"
+        f"╰────────────────────────╯</blockquote>",
+        parse_mode="HTML",
+    )
+
+
+@ff_router.message(Command("chars"))
+async def cmd_ff_chars(message: Message) -> None:
+    if not _is_dev(message.from_user.id if message.from_user else 0):
+        return
+    try:
+        cpath = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ff_bot", "characters.json")
+        with open(cpath, "r", encoding="utf-8") as _f:
+            chars = json.load(_f)
+    except Exception as exc:
+        await message.answer(f"تعذر قراءة قائمة الشخصيات: {exc}")
+        return
+    parts = (message.text or "").strip().split(maxsplit=1)
+    q = parts[1].strip() if len(parts) > 1 else ""
+    if q and not q.isdigit():
+        ql = q.lower()
+        matches = [c for c in chars if ql in c["name"].lower() or ql in c["ar"].lower()]
+        if not matches:
+            await message.answer(f"ما لقيتش شخصية بالاسم: <code>{html.escape(q)}</code>", parse_mode="HTML")
+            return
+        lines = [
+            f"╭─── ◈ <b>{html.escape(c['ar'])} ({html.escape(c['name'])})</b> ◈ ───╮\n"
+            f"◈ النوع: <b>{'نشطة (Active)' if c['type']=='Active' else 'سلبية (Passive)'}</b>\n"
+            f"◈ المهارة: {html.escape(c['skill'])}\n╰─────────────────────╯"
+            for c in matches[:5]
+        ]
+        await message.answer("\n\n".join(lines), parse_mode="HTML")
+        return
+    page = int(q) if q.isdigit() else 1
+    per_page = 12
+    total_pages = max(1, (len(chars) + per_page - 1) // per_page)
+    page = max(1, min(page, total_pages))
+    slice_c = chars[(page - 1) * per_page : page * per_page]
+    body = "\n".join(
+        f"◈ <b>{html.escape(c['ar'])}</b> ({html.escape(c['name'])}) — <i>{'Active' if c['type']=='Active' else 'Passive'}</i>"
+        for c in slice_c
+    )
+    text = (
+        f"╭─── ◈ <b>شخصيات فري فاير ({page}/{total_pages})</b> ◈ ───╮\n"
+        f"{body}\n"
+        f"╰────────────────────────────────╯\n"
+        f"✦ عرض صفحة: <code>/chars {min(page + 1, total_pages)}</code>\n"
+        f"✦ بحث عن مهارة: <code>/chars Alok</code>"
+    )
+    await message.answer(f"<blockquote>{text}</blockquote>", parse_mode="HTML")
+
+
 @ff_router.message(Command("dnc"))
 async def cmd_ff_dnc(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
@@ -975,7 +1053,7 @@ async def cmd_ff_add(message: Message, command: CommandObject) -> None:
     await message.answer(f"{icon} {html.escape(msg)}{extra}")
 
 
-@ff_router.message(Command("fflist"))
+@ff_router.message(Command("fflist", "list"))
 async def cmd_ff_list(message: Message) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return

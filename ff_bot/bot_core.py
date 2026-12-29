@@ -251,7 +251,28 @@ def _load_titles_anims():
         return {"titles": {}, "animations": {}, "emote_names": {}}
 
 _TA_DATA = _load_titles_anims()
-_AUTO_JOIN_TRANSFORM_EMOTE = 909042008  # Real Tiger / transformation emote on squad join
+_AUTO_JOIN_TRANSFORMS = [
+    909042008,  # Real Tiger
+    909042007,  # LVL 100
+    909000063,  # AK
+    909000068,  # SCAR
+    909000075,  # MP40
+    909000081,  # Draco's Soul
+    909000090,  # Blood Wraith
+    909000098,  # Chosen Victor
+    909035012,  # Howler's Rage
+    909041001,  # Thunder Flash
+    909039012,  # Fire Beast Tamer
+    909000072,  # Cobra
+]
+_LAST_TRANSFORM_EMOTE = None
+
+def _pick_next_transform_emote() -> int:
+    global _LAST_TRANSFORM_EMOTE
+    pool = [e for e in _AUTO_JOIN_TRANSFORMS if e != _LAST_TRANSFORM_EMOTE]
+    choice = random.choice(pool or _AUTO_JOIN_TRANSFORMS)
+    _LAST_TRANSFORM_EMOTE = choice
+    return choice
 
 
 _BOT_START_TS = time.time()
@@ -2754,7 +2775,7 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             try:
                                 await asyncio.sleep(0.8)
                                 _t_uid = int(globals().get("bot_uid") or uid)
-                                _tpk = await Emote_k(_t_uid, _AUTO_JOIN_TRANSFORM_EMOTE, key, iv, region)
+                                _tpk = await Emote_k(_t_uid, _pick_next_transform_emote(), key, iv, region)
                                 if _tpk and online_writer and not online_writer.is_closing():
                                     online_writer.write(_tpk)
                                     await online_writer.drain()
@@ -2829,6 +2850,46 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                         await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"تم إنشاء فريق {_sz} لاعبين وإرسال الدعوة!"]), uid, chat_id, key, iv)
                     except Exception as _e:
                         await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
+
+                # ═══════════════════════════════════════════════
+                # /dnc <كود> <رقم_أو_id_الرقصة> <uid> [uid2...]
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/dnc '):
+                    _dp = inPuTMsG.strip().split()
+                    if len(_dp) < 4:
+                        await safe_send_message(XX, _neon_box("DNC", ["اكتب: /dnc كود رقم_الرقصة uid"]), uid, chat_id, key, iv)
+                    else:
+                        _code = "".join(c for c in _dp[1] if c.isdigit())
+                        _ek = _dp[2]
+                        _em_id = NUMBER_EMOTES.get(_ek) or (int(_ek) if _ek.isdigit() and len(_ek) >= 8 else None)
+                        _tuids = [int("".join(c for c in u if c.isdigit())) for u in _dp[3:9] if "".join(c for c in u if c.isdigit())]
+                        if not _code or not _em_id or not _tuids:
+                            await safe_send_message(XX, _neon_box("DNC", ["تحقق من الكود / رقم الرقصة / الـ UID"]), uid, chat_id, key, iv)
+                        else:
+                            try:
+                                _jm = await GenJoinSquadsPacket(_code, key, iv)
+                                if _jm and online_writer and not online_writer.is_closing():
+                                    online_writer.write(_jm)
+                                    await online_writer.drain()
+                                await asyncio.sleep(0.85)
+                                _sent = 0
+                                for _tu in _tuids:
+                                    _pkt = await Emote_k(int(_tu), int(_em_id), key, iv, region)
+                                    if _pkt and online_writer and not online_writer.is_closing():
+                                        online_writer.write(_pkt)
+                                        await online_writer.drain()
+                                        _sent += 1
+                                    if len(_tuids) > 1:
+                                        await asyncio.sleep(0.08)
+                                await asyncio.sleep(0.55)
+                                _ex = await ExiT(None, key, iv)
+                                if _ex and online_writer and not online_writer.is_closing():
+                                    online_writer.write(_ex)
+                                    await online_writer.drain()
+                                print(f"[FF DNC] code={_code} emote={_em_id} sent={_sent}/{len(_tuids)}")
+                                await safe_send_message(XX, _neon_box("DNC DONE", [f"تم إرسال الرقصة {_ek} ({_sent}/{len(_tuids)})"]), uid, chat_id, key, iv)
+                            except Exception as _e:
+                                await safe_send_message(XX, _neon_box("DNC", [f"خطأ: {str(_e)[:45]}"]), uid, chat_id, key, iv)
 
                 # ═══════════════════════════════════════════════
                 # /em <كود> <uid> <رقم>
