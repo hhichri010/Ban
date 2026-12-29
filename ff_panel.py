@@ -928,15 +928,22 @@ async def cmd_ff_clan(message: Message) -> None:
         return
     cid = parts[1].strip()
     ff_ctrl.clan_id = cid
+    join_status = "⏳ لم يُرسل طلب (جارٍ التحقق من التوكن)"
     try:
         _, bot_core = _lazy_import_ff()
         bot_core.clan_id = cid
-    except Exception:
-        pass
+        ok_t, err_t = await ff_ctrl.ensure_token()
+        if ok_t and ff_ctrl.token:
+            _, join_status = await bot_core.request_join_clan(cid, ff_ctrl.token, ff_ctrl.region or "ME")
+        else:
+            join_status = f"❌ {err_t}"
+    except Exception as exc:
+        join_status = f"❌ {exc}"
     await message.answer(
-        f"<blockquote>╭─── ◈ <b>تم ربط الكلان بنجاح</b> ◈ ───╮\n"
+        f"<blockquote>╭─── ◈ <b>طلب الانضمام للكلان</b> ◈ ───╮\n"
         f"◈ Clan ID: <code>{cid}</code>\n"
-        f"◈ أرسل <code>/ffrestart</code> لو تحب يعيد فتح شات الكلان.\n"
+        f"◈ النتيجة: {html.escape(str(join_status))}\n"
+        f"◈ بعد قبول الطلب أرسل <code>/ffrestart</code>.\n"
         f"╰────────────────────────╯</blockquote>",
         parse_mode="HTML",
     )

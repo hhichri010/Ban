@@ -1626,6 +1626,45 @@ async def remove_friend(target_uid, token, region):
         return False, f"❌ خطأ: {str(e)}"
 
 
+
+async def request_join_clan(clan_id, token, region="ME"):
+    """Attempt to send an OB56 clan join request for clan_id via HTTP API."""
+    try:
+        cid_int = int(str(clan_id).strip())
+        # Protobuf field 1 (varint) = clan_id
+        def _varint(n: int) -> bytes:
+            out = bytearray()
+            while n >= 0x80:
+                out.append((n & 0x7F) | 0x80)
+                n >>= 7
+            out.append(n)
+            return bytes(out)
+
+        raw_bytes = b"\x08" + _varint(cid_int)
+        headers = _ff_ob56_headers(token)
+        timeout = aiohttp.ClientTimeout(total=10)
+        errs = []
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            for endpoint in ("/RequestJoinClan", "/JoinClan"):
+                for url in _ff_api_urls(endpoint):
+                    host = url.split("/")[2]
+                    for ep in _ff_aes_candidates(raw_bytes):
+                        try:
+                            async with session.post(url, headers=headers, data=ep, ssl=False) as r:
+                                txt = (await r.text(errors="ignore"))[:80].replace("\n", " ").strip()
+                                print(f"[JOIN_CLAN] {url} status={r.status} body={txt}")
+                                if r.status in (200, 201):
+                                    return True, f"✅ تم إرسال طلب الانضمام للكلان {cid_int} بنجاح"
+                                if "ALREADY" in txt.upper():
+                                    return True, f"✅ البوت عضو أو طلب الانضمام مرسل بالفعل للكلان {cid_int}"
+                                errs.append(f"{host}{endpoint}:{r.status}")
+                        except Exception as ex:
+                            errs.append(f"{host}:{type(ex).__name__}")
+        return False, f"❌ تعذر إرسال طلب الانضمام للكلان ({', '.join(errs[:3])})"
+    except Exception as e:
+        return False, f"❌ خطأ: {e}"
+
+
 async def check_banned(player_id):
     try:
         url = f"https://ff.garena.com/api/antihack/check_banned?lang=en&uid={player_id}"
