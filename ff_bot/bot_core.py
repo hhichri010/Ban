@@ -2163,7 +2163,7 @@ async def check_ban_auto(uid):
 # 5bot_core.py — SHAKIB-Tᴄᴩ SUPER BOT (Online TCP Handler)
 # ═══════════════════════════════════════════════════════════════
 
-async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
+async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=4.0):
     global online_writer, whisper_writer, region
     global pending_ghost_future, ghost_team_id, ghost_squad_code
     global emote_hijack, bot_uid
@@ -2182,6 +2182,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
             while True:
                 data = await reader.read(9999)
                 if not data:
+                    print(f"[ONLINE] EOF/closed by {ip}:{port}")
                     break
                 hex_data = data.hex()
 
@@ -2326,7 +2327,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
 # ═══════════════════════════════════════════════════════════════
 
 async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
-                  clan_id=None, clan_data=None, reconnect_delay=0.5):
+                  clan_id=None, clan_data=None, reconnect_delay=4.0):
     global whisper_writer, online_writer, spm_tasks, ToKen, bot_uid
     global bot_enabled, emote_hijack, spam_targets
     global evo_cycle_running, evo_cycle_task, ban_task, ban_running, ban_targets
