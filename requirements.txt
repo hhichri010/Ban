@@ -13,3 +13,4 @@ protobuf-decoder>=0.2
 pytz>=2024.1
 psutil>=5.9
 urllib3>=2.0
+opuslib>=3.0.1

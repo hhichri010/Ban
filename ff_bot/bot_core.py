@@ -42,6 +42,38 @@ from Pb2 import DEcwHisPErMsG_pb2, sQ_pb2
 import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# ── Garena Anti-Ban Guard (حماية من البلاك ليست) ───────────────
+try:
+    from guard import GUARD as ff_guard
+except Exception:  # pragma: no cover — guard.py مفقود؟ نشتغل من غير حماية
+    class _NullGuard:
+        enabled = False
+        strong = False
+        sent_total = 0
+
+        def on_login(self):
+            pass
+
+        def reset(self):
+            pass
+
+        async def wait(self, kind="send"):
+            return None
+
+        async def jitter_sleep(self, base):
+            await asyncio.sleep(float(base))
+
+        def note_error(self, reason=""):
+            return 0.0
+
+        def status_lines(self):
+            return ["الحماية: متوقفة"]
+
+        def status_text(self):
+            return "guard off"
+
+    ff_guard = _NullGuard()
+
 
 def get_random_color():
     return random.choice([
@@ -82,6 +114,19 @@ h4_color = get_random_color()
 # ═══════════════════════════════════════════════════════════════
 
 SPAM_TARGETS_FILE = "spam_targets.json"
+
+
+def _env_limit(name: str, default: int) -> int:
+    """0 = بلا حدود. بيتعدل من متغيرات البيئة."""
+    try:
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            return int(default)
+        return max(0, int(float(raw)))
+    except Exception:
+        return int(default)
+
+
 online_writer = None
 whisper_writer = None
 spam_running = False
@@ -705,6 +750,8 @@ async def SEndPacKeT(OnLinE, ChaT, TypE, PacKeT):
     if not PacKeT:
         return False
     try:
+        # حماية Garena: كل پاكت بيعدّي من بوابة السرعة/التبريد الأول
+        await ff_guard.wait(TypE)
         if TypE == 'ChaT':
             if whisper_writer is None or whisper_writer.is_closing():
                 return False
@@ -718,6 +765,11 @@ async def SEndPacKeT(OnLinE, ChaT, TypE, PacKeT):
             await online_writer.drain()
             return True
     except Exception:
+        # لو السيرفر رمى الاتصال أو ضغط علينا: نهدي شوية بدل ما نجيب بان
+        try:
+            ff_guard.note_error("send")
+        except Exception:
+            pass
         return False
     return False
 
@@ -1046,7 +1098,10 @@ async def handle_badge_command(cmd, inPuTMsG, uid, chat_id, key, iv, region, cha
 async def Room_Spam(Uid, Rm, Nm, K, V):
     badge_sequence = [1048576, 32768, 2048, 64, 262144]
     badge_index = 0
-    for i in range(3000):
+    limit = _env_limit("FF_ROOM_SPAM_LIMIT", 0 if ff_guard.strong else 3000)
+    i = 0
+    while limit == 0 or i < limit:
+        i += 1
         try:
             current_badge_value = badge_sequence[badge_index % 5]
             fields = {
@@ -1064,7 +1119,7 @@ async def Room_Spam(Uid, Rm, Nm, K, V):
             spam_packet = await GeneRaTePk((await CrEaTe_ProTo(fields)).hex(), '0e15', K, V)
             await SEndPacKeT(whisper_writer, online_writer, 'OnLine', spam_packet)
             badge_index += 1
-            await asyncio.sleep(PACKET_DELAY_ULTRA_FAST)
+            await ff_guard.jitter_sleep(PACKET_DELAY_ULTRA_FAST)
         except Exception:
             await asyncio.sleep(0.1)
     return True
@@ -1351,7 +1406,7 @@ async def spm_loop(uid, key, iv, interval=0.5):
             break
         except Exception as e:
             print(f"spm_loop error for {uid}: {e}")
-        await asyncio.sleep(interval)
+        await ff_guard.jitter_sleep(interval)
 
 
 async def ban_loop(key, iv, interval=0.5):
@@ -1365,7 +1420,7 @@ async def ban_loop(key, iv, interval=0.5):
                     await SEndPacKeT(whisper_writer, online_writer, 'OnLine', ban_pkt)
                 except Exception as e:
                     print(f"Ban error: {e}")
-        await asyncio.sleep(interval)
+        await ff_guard.jitter_sleep(interval)
 
 
 async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
@@ -1394,7 +1449,8 @@ async def evo_gun_cycle(uids, evo_ids_list, key, iv, region):
 async def fast_emote_spam(uids, emote_id, key, iv, region):
     global fast_spam_running
     count = 0
-    while fast_spam_running and count < 25:
+    limit = _env_limit("FF_FAST_LIMIT", 0 if ff_guard.strong else 25)
+    while fast_spam_running and (limit == 0 or count < limit):
         for uid in uids:
             try:
                 H = await Emote_k(int(uid), int(emote_id), key, iv, region)
@@ -1402,18 +1458,19 @@ async def fast_emote_spam(uids, emote_id, key, iv, region):
             except Exception:
                 pass
         count += 1
-        await asyncio.sleep(0.1)
+        await ff_guard.jitter_sleep(0.08)
 
 
 async def custom_emote_spam(uid, emote_id, times, key, iv, region):
     global custom_spam_running
     count = 0
-    while custom_spam_running and count < times:
+    limit = times if (times and times > 0) else (0 if ff_guard.strong else 0)
+    while custom_spam_running and (limit == 0 or count < limit):
         try:
             H = await Emote_k(int(uid), int(emote_id), key, iv, region)
             await SEndPacKeT(whisper_writer, online_writer, 'OnLine', H)
             count += 1
-            await asyncio.sleep(0.1)
+            await ff_guard.jitter_sleep(0.08)
         except Exception:
             break
 
@@ -1421,15 +1478,16 @@ async def custom_emote_spam(uid, emote_id, times, key, iv, region):
 async def reject_spam_loop(target_uid, key, iv):
     global reject_spam_running
     count = 0
-    while reject_spam_running and count < 150:
+    limit = _env_limit("FF_REJECT_LIMIT", 0 if ff_guard.strong else 150)
+    while reject_spam_running and (limit == 0 or count < limit):
         try:
             p1 = await banecipher1(target_uid, key, iv)
             p2 = await banecipher(target_uid, key, iv)
             await SEndPacKeT(whisper_writer, online_writer, 'OnLine', p1)
-            await asyncio.sleep(0.1)
+            await ff_guard.jitter_sleep(0.08)
             await SEndPacKeT(whisper_writer, online_writer, 'OnLine', p2)
             count += 1
-            await asyncio.sleep(0.2)
+            await ff_guard.jitter_sleep(0.16)
         except Exception as e:
             print(f"Reject error: {e}")
             break
@@ -1439,14 +1497,15 @@ async def reject_spam_loop(target_uid, key, iv):
 async def msg_spam_loop(message_text, times, chat_id, key, iv, region):
     global msg_spam_running
     count = 0
-    while msg_spam_running and count < times:
+    limit = times if (times and times > 0) else 0
+    while msg_spam_running and (limit == 0 or count < limit):
         try:
             colorful = await get_colorful_message(message_text, count + 1)
             msg_packet = await xSEndMsgsQQ(colorful, int(chat_id), key, iv)
             if msg_packet and whisper_writer:
                 await SEndPacKeT(whisper_writer, online_writer, 'ChaT', msg_packet)
                 count += 1
-                await asyncio.sleep(0.1)
+                await ff_guard.jitter_sleep(0.08)
         except Exception as e:
             print(f"Msg error: {e}")
             break
@@ -1505,7 +1564,8 @@ async def freeze_emote_spam(uid, key, iv, region, chat_type, chat_id, sender_uid
     global freeze_running
     FREEZE_EMOTES = [909052010, 909052010, 909052010]
     cycles = 0
-    while freeze_running and cycles < 10:
+    limit = _env_limit("FF_FREEZE_LIMIT", 10)
+    while freeze_running and (limit == 0 or cycles < limit):
         for emote_id in FREEZE_EMOTES:
             if not freeze_running:
                 break
@@ -2359,6 +2419,25 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                     whisper_writer.write(pK)
                     await whisper_writer.drain()
                     print(f"✅ AuthClan sent for clan {clan_id}")
+                    try:
+                        _now_ts = time.time()
+                        _last_ts = getattr(TcPChaT, "_last_clan_active_notice_ts", 0.0)
+                        if _now_ts - _last_ts >= 900:
+                            TcPChaT._last_clan_active_notice_ts = _now_ts
+                            _active_msg = (
+                                "[B][C][00FFFF]╔══ ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ ══╗\n"
+                                "[B][C][00FF00]● [FFFFFF]الحالة : [00FF00]شغّال ومتصل الآن\n"
+                                "[B][C][FFD700]✦ [FFFFFF]المطور : [00FFFF]@h7_08 [FFFFFF]| [00FFFF]@Wael_dokx\n"
+                                "[B][C][00FFFF]╚══ اكتب /help لعرض الأوامر ══╝"
+                            )
+                            await asyncio.sleep(1.2)
+                            _pk_status = await NewClanChatPacket(_active_msg, key, iv, int(clan_id))
+                            if _pk_status and whisper_writer and not whisper_writer.is_closing():
+                                whisper_writer.write(_pk_status)
+                                await whisper_writer.drain()
+                                print(f"[CLAN_STATUS] ACTIVE notice sent to clan {clan_id}")
+                    except Exception as _se:
+                        print(f"[CLAN_STATUS] skip: {_se}")
                 except Exception as e:
                     print(f"❌ AuthClan failed: {e}")
             else:
@@ -2705,11 +2784,22 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
 [B][C][00FFFF]!chars • !info uid • !bio uid
 [FFFFFF]الشخصيات • معلومات لاعب • بايو"""
 
-                    _pages = {1: [_p1a, _p1b], 2: [_p2a, _p2b], 3: [_p3], 4: [_p4], 5: [_p_squad]}
-                    if _req_pg == 0 and str(XX).lower() in ("squad", "team", "group"):
+                    _p_compact = """[B][C][00FFFF]ᴮᴼᵀＤＯＸ : ＷＡＥＬ , ＤＩＣＴＡＴＯＲ
+[B][C][FFFF00]/5 • /6 • /3 [FFFFFF](uid اختياري) — إنشاء فريق
+[B][C][00FF7F]join كود • /exit [FFFFFF]— دخول / خروج
+[B][C][00FF7F]/em كود uid رقم [FFFFFF]— رقصة في فريق
+[B][C][00FFFF]/evo كود uid رقم • /dnc [FFFFFF]— رقصات إيفو
+[B][C][00FF7F]/info uid • /bio uid • /chars [FFFFFF]— معلومات
+[B][C][00FF7F]/music كود أغنية • /time • /dev [FFFFFF]— موسيقى/مطور
+[B][C][FFFF00]/strong • /guard [FFFFFF]— قوة السبام / حماية البان
+[B][C][FFD700]TG: @h7_08 • @Wael_dokx"""
+                    _pages = {1: [_p_compact], 2: [_p_squad], 3: [_p3], 4: [_p4], 5: [_p_squad]}
+                    if _req_pg == 0 and (XX == 0 or str(XX).lower() in ("squad", "team", "group")):
                         _to_send = [_p_squad]
+                    elif _req_pg == 0:
+                        _to_send = [_p_compact]
                     else:
-                        _to_send = _pages.get(_req_pg, [_p1a, _p1b, _p2a, _p2b, _p3, _p4])
+                        _to_send = _pages.get(_req_pg, [_p_compact])
                     for _hb in _to_send:
                         try:
                             P = await SEndMsG(XX, _hb, uid, chat_id, key, iv)
@@ -2751,51 +2841,38 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 elif inPuTMsG.strip().startswith('/5') and not inPuTMsG.strip().startswith('/50'):
                     try:
-                        await safe_send_message(
-                            XX,
-                            f"[B][C]{get_random_color()}\n\n5 Pʟᴀʏᴇʀꜱ Gʀᴩ Cʀᴇᴀᴛᴇɪɴɢ...\n",
-                            uid, chat_id, key, iv
-                        )
+                        if online_writer is None or online_writer.is_closing():
+                            await safe_send_message(XX, _neon_box("SQUAD 5", ["اتصال السكواد غير جاهز حالياً"]), uid, chat_id, key, iv)
+                        else:
+                            _parts5 = inPuTMsG.strip().split()
+                            _target5 = int("".join(c for c in _parts5[1] if c.isdigit())) if len(_parts5) >= 2 and any(c.isdigit() for c in _parts5[1]) else int(uid)
+                            await safe_send_message(XX, _neon_box("SQUAD 5", ["جاري فتح فريق 5 لاعبين وإرسال الدعوة..."]), uid, chat_id, key, iv)
 
-                        # Step 1: Bot opens squad (bot = captain)
-                        PAc = await OpEnSq_new(key, iv, region)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', PAc)
-                        await asyncio.sleep(1.5)
+                            PAc = await OpEnSq_new(key, iv, region)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', PAc)
+                            await asyncio.sleep(1.2)
 
-                        # Step 2: Upgrade squad to 5 slots
-                        # ⭐ FIX: captain = bot_uid (تم التصحيح لاستخدام bot_uid)
-                        captain = int(bot_uid) if bot_uid else int(uid)
-                        C = await cHSq_new(5, captain, key, iv, region)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', C)
-                        print(f"[TEAM5] Upgrade packet sent with captain={captain}")
-                        await asyncio.sleep(1.5)
+                            captain = int(bot_uid) if bot_uid else int(uid)
+                            C = await cHSq_new(5, captain, key, iv, region)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', C)
+                            print(f"[TEAM5] Upgraded to 5 slots (captain={captain})")
+                            await asyncio.sleep(1.2)
 
-                        # Step 3: Invite the admin (3 retries for packet loss)
-                        for attempt in range(3):
-                            V = await SEnd_InV_new(5, uid, key, iv, region)
-                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', V)
-                            print(f"[TEAM5] Invite attempt {attempt+1} → uid={uid} (region={region})")
-                            await asyncio.sleep(1.0)
+                            for attempt in range(3):
+                                V = await SEnd_InV_new(5, _target5, key, iv, region)
+                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', V)
+                                print(f"[TEAM5] Invite {attempt+1}/3 → uid={_target5} (region={region})")
+                                await asyncio.sleep(0.9)
 
-                        await asyncio.sleep(1.0)
+                            await safe_send_message(XX, _neon_box("SQUAD 5", ["تم إرسال الدعوة! اقبلها الآن (معك 8 ثوانٍ)"]), uid, chat_id, key, iv)
+                            await asyncio.sleep(8.0)
 
-                        # Step 4: Bot exits → admin becomes new captain
-                        E = await ExiT(None, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', E)
-
-                        await safe_send_message(
-                            XX,
-                            "[B][C][00FF00]✅ 5 Pʟᴀʏᴇʀ ɢʀᴩ ᴄʀᴇᴀᴛᴇ Sᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ!\n"
-                            "[B][C][FFFF00]📩 Iɴᴠɪᴛᴇ Sᴇɴᴅ Sᴜᴄᴄᴇꜱꜱꜰᴜʟʟʏ ",
-                            uid, chat_id, key, iv
-                        )
+                            E = await ExiT(None, key, iv)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', E)
+                            print(f"[TEAM5] Exited after 8s grace window")
                     except Exception as e:
                         print(f"Team5 error: {e}")
-                        await safe_send_message(
-                            XX,
-                            f"[B][C][FF0000]❌ Team5 error: {str(e)[:80]}",
-                            uid, chat_id, key, iv
-                        )
+                        await safe_send_message(XX, _neon_box("SQUAD 5", [f"خطأ: {str(e)[:60]}"]), uid, chat_id, key, iv)
 
                 # ═══════════════════════════════════════════════
                 # /join
@@ -2869,27 +2946,36 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                 # ═══════════════════════════════════════════════
                 # /3  /6  (squad 3 & 6)
                 # ═══════════════════════════════════════════════
-                elif inPuTMsG.strip() in ('/3', '/6'):
-                    _sz = int(inPuTMsG.strip()[1:])
+                elif inPuTMsG.strip().startswith(('/3', '/6')) and (len(inPuTMsG.strip()) == 2 or inPuTMsG.strip()[2] == ' '):
+                    _p36 = inPuTMsG.strip().split()
+                    _sz = int(_p36[0][1:])
                     try:
-                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"جاري إنشاء فريق {_sz} لاعبين..."]), uid, chat_id, key, iv)
-                        PAc = await OpEnSq_new(key, iv, region)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', PAc)
-                        await asyncio.sleep(1.2)
-                        _cap = int(bot_uid) if bot_uid else int(uid)
-                        C = await cHSq_new(_sz, _cap, key, iv, region)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', C)
-                        await asyncio.sleep(1.2)
-                        for _att in range(2):
-                            V = await SEnd_InV_new(_sz, uid, key, iv, region)
-                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', V)
-                            await asyncio.sleep(0.8)
-                        await asyncio.sleep(0.8)
-                        E = await ExiT(None, key, iv)
-                        await SEndPacKeT(whisper_writer, online_writer, 'OnLine', E)
-                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"تم إنشاء فريق {_sz} لاعبين وإرسال الدعوة!"]), uid, chat_id, key, iv)
+                        if online_writer is None or online_writer.is_closing():
+                            await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", ["اتصال السكواد غير جاهز حالياً"]), uid, chat_id, key, iv)
+                        else:
+                            _target36 = int("".join(c for c in _p36[1] if c.isdigit())) if len(_p36) >= 2 and any(c.isdigit() for c in _p36[1]) else int(uid)
+                            await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"جاري فتح فريق {_sz} لاعبين وإرسال الدعوة..."]), uid, chat_id, key, iv)
+                            PAc = await OpEnSq_new(key, iv, region)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', PAc)
+                            await asyncio.sleep(1.2)
+                            _cap = int(bot_uid) if bot_uid else int(uid)
+                            C = await cHSq_new(_sz, _cap, key, iv, region)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', C)
+                            print(f"[TEAM{_sz}] Upgraded to {_sz} slots (captain={_cap})")
+                            await asyncio.sleep(1.2)
+                            for _att in range(3):
+                                V = await SEnd_InV_new(_sz, _target36, key, iv, region)
+                                await SEndPacKeT(whisper_writer, online_writer, 'OnLine', V)
+                                print(f"[TEAM{_sz}] Invite {_att+1}/3 → uid={_target36} (region={region})")
+                                await asyncio.sleep(0.9)
+                            await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", ["تم إرسال الدعوة! اقبلها الآن (معك 8 ثوانٍ)"]), uid, chat_id, key, iv)
+                            await asyncio.sleep(8.0)
+                            E = await ExiT(None, key, iv)
+                            await SEndPacKeT(whisper_writer, online_writer, 'OnLine', E)
+                            print(f"[TEAM{_sz}] Exited after 8s grace window")
                     except Exception as _e:
-                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"خطأ: {str(_e)[:50]}"]), uid, chat_id, key, iv)
+                        print(f"Team{_sz} error: {_e}")
+                        await safe_send_message(XX, _neon_box(f"SQUAD {_sz}", [f"خطأ: {str(_e)[:60]}"]), uid, chat_id, key, iv)
 
                 # ═══════════════════════════════════════════════
                 # /dnc <كود> <رقم_أو_id_الرقصة> <uid> [uid2...]
@@ -4067,6 +4153,41 @@ async def TcPChaT(ip, port, AutHToKen, key, iv, ready_event, region,
                             XX, "[B][C][FF0000]الاستخدام: /check <uid>",
                             uid, chat_id, key, iv
                         )
+
+                # ═══════════════════════════════════════════════
+                # /strong — وضع السبام القوي
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/strong') or inPuTMsG.strip() in ('قوي', 'سبام قوي'):
+                    _a = inPuTMsG.strip().lower().split()
+                    if len(_a) >= 2 and _a[1] in ('on', '1', 'تشغيل', 'شغل'):
+                        ff_guard.strong = True
+                    elif len(_a) >= 2 and _a[1] in ('off', '0', 'ايقاف', 'إيقاف', 'اقف'):
+                        ff_guard.strong = False
+                    else:
+                        ff_guard.strong = not ff_guard.strong
+                    _st = ("[B][C][FF4500]🔥 وضع القوة: شغّال — بدون سقف (الحماية شغالة)"
+                           if ff_guard.strong else
+                           "[B][C][00FF7F]✅ وضع القوة: متوقف — سقف عادي")
+                    P = await SEndMsG(XX, _st, uid, chat_id, key, iv)
+                    if P:
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
+
+                # ═══════════════════════════════════════════════
+                # /guard — حالة حماية Garena من البلاك ليست
+                # ═══════════════════════════════════════════════
+                elif inPuTMsG.strip().lower().startswith('/guard'):
+                    _g = inPuTMsG.strip().lower().split()
+                    if len(_g) >= 2 and _g[1] in ('on', '1', 'تشغيل'):
+                        ff_guard.enabled = True
+                    elif len(_g) >= 2 and _g[1] in ('off', '0', 'ايقاف', 'إيقاف'):
+                        ff_guard.enabled = False
+                    _lines = ff_guard.status_lines()
+                    _txt = "[B][C][FFFF00]🛡️ GARENA GUARD\n" + "\n".join(
+                        f"[B][C][FFFFFF]• {ln}" for ln in _lines
+                    )
+                    P = await SEndMsG(XX, _txt, uid, chat_id, key, iv)
+                    if P:
+                        await SEndPacKeT(whisper_writer, online_writer, 'ChaT', P)
 
                 # ═══════════════════════════════════════════════
                 # /status <uid>
