@@ -197,88 +197,6 @@ def _format_uptime(started_at: Optional[float]) -> str:
     return f"{s}s"
 
 
-# ---------------------------------------------------------------------------
-# Multi-account slots (حتى 3 حسابات + حسابات إضافية من extra_accounts.json)
-# ---------------------------------------------------------------------------
-
-_EXTRA_ACCOUNTS_FILE = FF_DIR / "extra_accounts.json"
-
-
-def _load_extra_accounts() -> list[dict]:
-    """يقرأ حسابات إضافية من ff_bot/extra_accounts.json.
-
-    المقبول: [{"uid":"123","pw":"pass","region":"ME"}, ...]
-    أو:      [["123","pass","ME"], ...]
-    """
-    items: list[dict] = []
-    try:
-        if not _EXTRA_ACCOUNTS_FILE.is_file():
-            return items
-        raw = json.loads(_EXTRA_ACCOUNTS_FILE.read_text(encoding="utf-8") or "[]")
-    except Exception as exc:
-        logger.warning("extra_accounts.json unreadable: %s", exc)
-        return items
-
-    if isinstance(raw, dict):
-        raw = [raw]
-    if not isinstance(raw, list):
-        return items
-
-    for entry in raw:
-        uid = pw = ""
-        reg = "ME"
-        if isinstance(entry, dict):
-            uid = str(entry.get("uid") or entry.get("UID") or "").strip()
-            pw = str(entry.get("pw") or entry.get("password") or entry.get("PW") or "").strip()
-            reg = str(entry.get("region") or entry.get("REGION") or "ME").strip().upper() or "ME"
-        elif isinstance(entry, (list, tuple)) and len(entry) >= 2:
-            uid = str(entry[0]).strip()
-            pw = str(entry[1]).strip()
-            if len(entry) >= 3:
-                reg = str(entry[2]).strip().upper() or "ME"
-        if uid and pw:
-            items.append({"uid": uid, "pw": pw, "region": reg})
-    return items
-
-
-def _env_account_slots() -> list[dict]:
-    base_region = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
-    specs = [
-        (1, "FF_UID", "FF_PW", "FF_REGION"),
-        (2, "FF_UID2", "FF_PW2", "FF_REGION2"),
-        (3, "FF_UID3", "FF_PW3", "FF_REGION3"),
-    ]
-    out: list[dict] = []
-    for num, uid_key, pw_key, reg_key in specs:
-        reg = (os.getenv(reg_key, "") or base_region).strip().upper() or base_region
-        out.append({
-            "slot": num,
-            "uid": os.getenv(uid_key, "").strip(),
-            "pw": os.getenv(pw_key, "").strip(),
-            "region": reg,
-        })
-    return out
-
-
-def _build_account_slots() -> list[dict]:
-    """Slots 1..3 = env، والباقي من extra_accounts.json (بيملّي الفراغ الأول)."""
-    slots = _env_account_slots()
-    extras = _load_extra_accounts()
-    ei = 0
-    for s in slots:
-        if not (s["uid"] and s["pw"]) and ei < len(extras):
-            ex = extras[ei]
-            ei += 1
-            s["uid"], s["pw"], s["region"] = ex["uid"], ex["pw"], ex["region"]
-    num = 4
-    while ei < len(extras):
-        ex = extras[ei]
-        ei += 1
-        slots.append({"slot": num, "uid": ex["uid"], "pw": ex["pw"], "region": ex["region"]})
-        num += 1
-    return slots
-
-
 class FFBotController:
     """Manages the Free Fire TCP bot lifecycle inside the Telegram bot event loop."""
 
@@ -297,24 +215,13 @@ class FFBotController:
         self._runner_task: Optional[asyncio.Task] = None
         self._chat_task: Optional[asyncio.Task] = None
         self._online_task: Optional[asyncio.Task] = None
-        self._watch_task: Optional[asyncio.Task] = None
-        self._failing_over: bool = False
-        self.banned_slots: set[int] = set()
         self._lock = asyncio.Lock()
 
-    def all_slots(self) -> list[dict]:
-        """كل الحسابات المتاحة (1..3 من env + إضافات extra_accounts.json)."""
-        return _build_account_slots()
-
-    def configured_slots(self) -> list[dict]:
-        return [s for s in self.all_slots() if s["uid"] and s["pw"]]
-
     def slot_creds(self, slot: Optional[int] = None) -> tuple[str, str, str]:
-        want = int(slot if slot is not None else self.active_slot)
-        for s in self.all_slots():
-            if s["slot"] == want:
-                return s["uid"], s["pw"], s["region"]
-        return "", "", (os.getenv("FF_REGION", "ME").strip().upper() or "ME")
+        uid = os.getenv("FF_UID", "").strip()
+        pw = os.getenv("FF_PW", "").strip()
+        reg = os.getenv("FF_REGION", "ME").strip().upper() or "ME"
+        return uid, pw, reg
 
     def slot_configured(self, slot: int) -> bool:
         uid, pw, _ = self.slot_creds(slot)
@@ -332,11 +239,6 @@ class FFBotController:
                 return False, "بوت فري فاير يخدم أصلاً."
 
             uid, pw, region_pref = self.slot_creds(self.active_slot)
-            if not uid or not pw:
-                _alt = self.configured_slots()
-                if _alt:
-                    self.active_slot = _alt[0]["slot"]
-                    uid, pw, region_pref = _alt[0]["uid"], _alt[0]["pw"], _alt[0]["region"]
             if not uid or not pw:
                 self.status = "error"
                 self.last_error = "FF_UID أو FF_PW ناقصين في متغيرات البيئة (Environment Variables)."
@@ -400,12 +302,6 @@ class FFBotController:
             bot_core._on_ff_list_friends = _list_temp_friend_lines
             _ensure_expiry_watcher()
 
-            # حماية Garena: نبدأ فترة إحماء جديدة بعد كل تسجيل دخول
-            try:
-                bot_core.ff_guard.on_login()
-            except Exception:
-                pass
-
             key = result["key"]
             iv = result["iv"]
             self._key = key
@@ -444,7 +340,6 @@ class FFBotController:
             self.status = "online"
             self.last_error = ""
             logger.info("FF TCP bot online: %s (%s)", self.account_name, self.region)
-            self._watch_task = asyncio.create_task(self._self_ban_watch(), name="ff_self_ban_watch")
             await asyncio.gather(self._chat_task, self._online_task)
 
         except asyncio.CancelledError:
@@ -462,9 +357,6 @@ class FFBotController:
                         await t
                     except (asyncio.CancelledError, Exception):
                         pass
-            _w = self._watch_task
-            if _w and _w is not asyncio.current_task() and not _w.done():
-                _w.cancel()
             self._chat_task = None
             self._online_task = None
             if self.status != "error":
@@ -473,79 +365,8 @@ class FFBotController:
                 self.chat_addr = ""
             self.started_at = None
 
-    async def _self_ban_watch(self) -> None:
-        """يفحص حساب البوت كل شوية — لو دخل البلاك ليست يبدّل لحساب تاني تلقائياً."""
-        try:
-            _, _bc = _lazy_import_ff()
-            _g = getattr(_bc, "ff_guard", None)
-            interval = float(getattr(_g, "self_check_every", 300.0) or 300.0)
-        except Exception:
-            interval = 300.0
-        while self.status == "online":
-            await asyncio.sleep(max(20.0, interval))
-            if self.status != "online":
-                break
-            uid = self.bot_uid
-            if not uid:
-                continue
-            try:
-                _, bot_core = _lazy_import_ff()
-                ok, data = await bot_core.check_banned(uid)
-                if ok and isinstance(data, dict):
-                    info = data.get("data") or {}
-                    if int(info.get("is_banned") or 0) == 1:
-                        period = info.get("period") or "?"
-                        self.last_error = f"الحساب {uid} دخل البلاك ليست (بان {period} يوم) — جاري التحويل لحساب تاني."
-                        await self._failover("banned")
-                        return
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("self ban check failed: %s", exc)
-
-    async def _failover(self, reason: str = "") -> None:
-        """تبديل تلقائي للحساب التالي لو الحساب الحالي اتبان."""
-        if self._failing_over:
-            return
-        self._failing_over = True
-        try:
-            slots = self.configured_slots()
-            if len(slots) <= 1:
-                self._watch_task = None
-                await self.stop()
-                self.status = "error"
-                self.last_error = (
-                    "الحساب دخل البلاك ليست ومفيش حساب بديل — ضيف FF_UID2/FF_PW2 و FF_UID3/FF_PW3 "
-                    "أو املأ ff_bot/extra_accounts.json"
-                )
-                return
-            cur = self.active_slot
-            self.banned_slots.add(cur)
-            nxt = next((s for s in slots if s["slot"] not in self.banned_slots), None)
-            if nxt is None:
-                self.banned_slots = {cur}
-                nxt = next((s for s in slots if s["slot"] != cur), slots[0])
-            self.active_slot = nxt["slot"]
-            self._watch_task = None
-            await self.stop()
-            await asyncio.sleep(2.0)
-            await self.start()
-        except Exception as exc:
-            logger.exception("failover failed: %s", exc)
-        finally:
-            self._failing_over = False
-
     async def stop(self) -> tuple[bool, str]:
         async with self._lock:
-            _cur = asyncio.current_task()
-            _w = self._watch_task
-            if _w and _w is not _cur and not _w.done():
-                _w.cancel()
-                try:
-                    await asyncio.wait_for(_w, timeout=1.0)
-                except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
-                    pass
-            self._watch_task = None
             try:
                 _, _bc = _lazy_import_ff()
                 _bc._stop_requested = True
@@ -682,8 +503,7 @@ class FFBotController:
         """Create a 5- or 6-player squad, invite target_uid, then exit so they become captain."""
         if self.status != "online":
             return False, "البوت متوقف — شغّله الأول من /ffstart أو زر تشغيل البوت."
-        if size not in (5, 6):
-            size = 5
+        size = 5
         key = getattr(self, "_key", None)
         iv = getattr(self, "_iv", None)
         if not key or not iv:
@@ -711,7 +531,7 @@ class FFBotController:
                 await bot_core.SEndPacKeT(ww, ow, "OnLine", inv)
                 await asyncio.sleep(0.9)
 
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(8.0)
             ex = await bot_core.ExiT(None, key, iv)
             await bot_core.SEndPacKeT(ww, ow, "OnLine", ex)
             return True, f"تم إنشاء سكواد {size} وإرسال الدعوة للآيدي {t_uid} بنجاح."
@@ -974,24 +794,6 @@ def build_ff_panel_text() -> str:
     clan = html.escape(ff_ctrl.clan_id or "—")
     up = _format_uptime(ff_ctrl.started_at)
 
-    _slots = ff_ctrl.all_slots()
-    _ready = [s for s in _slots if s["uid"] and s["pw"]]
-    slots_disp = " ".join(
-        f"#{s['slot']}{'✅' if (s['uid'] and s['pw']) else '❌'}" for s in _slots[:3]
-    ) or "—"
-    if len(_ready) > 3:
-        slots_disp += f" +{len(_ready) - 3}"
-    guard_disp = "—"
-    try:
-        _, _bc = _lazy_import_ff()
-        _g = getattr(_bc, "ff_guard", None)
-        if _g is not None:
-            guard_disp = "شغالة 🛡️" if _g.enabled else "متوقفة"
-            if getattr(_g, "strong", False):
-                guard_disp += " • وضع قوي 🔥"
-    except Exception:
-        pass
-
     status_block = [
         f"╭─── ◈ <b>حالة البوت والاتصال</b> ◈ ───╮",
         f"│ {icon} الحالة: <b>{label}</b>",
@@ -999,8 +801,7 @@ def build_ff_panel_text() -> str:
         f"│ {_ce('dot_lime')} UID: <code>{uid_disp}</code>",
         f"│ {_ce('dot_lime')} السيرفر: <b>{reg}</b>  •  الكلان: <b>{clan}</b>",
         f"│ {_ce('dot_lime')} التشغيل: <b>{up}</b>",
-        f"│ {_ce('dot_lime')} الحساب النشط: <b>#{ff_ctrl.active_slot}</b> • الحسابات: {slots_disp}",
-        f"│ {_ce('shield_silver')} حماية البان: <b>{guard_disp}</b>",
+        f"│ {_ce('dot_lime')} الحساب النشط: <b>#{ff_ctrl.active_slot}</b>  •  #2: {s2_ok}",
         f"╰─── {_ce('dot_lime')} البيئة: {env_ok}",
     ]
     if ff_ctrl.online_addr:
@@ -1052,14 +853,6 @@ def build_ff_panel_keyboard() -> InlineKeyboardMarkup:
         [
             _mk_btn("الأصدقاء المؤقتين", style="primary", callback_data="ff:list", emoji_key="crown"),
             _mk_btn("أوامر سكواد 5 و 6", style="primary", callback_data="ff:cmds", emoji_key="bolt_blue"),
-        ],
-        [
-            _mk_btn("الحسابات (3)", style="primary", callback_data="ff:accs", emoji_key="admin"),
-            _mk_btn("حماية البان", style="primary", callback_data="ff:guard", emoji_key="shield_silver"),
-        ],
-        [
-            _mk_btn("السبام القوي 🔥", style="success", callback_data="ff:strong", emoji_key="bolt_blue"),
-            _mk_btn("فحص حساب البوت", style="primary", callback_data="ff:selfcheck", emoji_key="shield_silver"),
         ],
         [
             _mk_btn("صفحة الرقصات (/dnc)", style="primary", callback_data="ff:dnc", emoji_key="sparkle"),
@@ -1116,7 +909,6 @@ def _build_dnc_catalog_text() -> str:
     )
 
 
-@ff_router.message(Command("ffclan", "clan"))
 async def cmd_ff_clan(message: Message) -> None:
     if not _is_dev(message.from_user.id if message.from_user else 0):
         return
@@ -1155,7 +947,6 @@ async def cmd_ff_clan(message: Message) -> None:
     )
 
 
-@ff_router.message(Command("chars"))
 async def cmd_ff_chars(message: Message) -> None:
     if not _is_dev(message.from_user.id if message.from_user else 0):
         return
@@ -1201,7 +992,6 @@ async def cmd_ff_chars(message: Message) -> None:
     await message.answer(f"<blockquote>{text}</blockquote>", parse_mode="HTML")
 
 
-@ff_router.message(Command("dnc"))
 async def cmd_ff_dnc(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
@@ -1246,7 +1036,6 @@ async def cmd_ff_restart(message: Message) -> None:
     await message.answer(f"{msg}\n\n{build_ff_panel_text()}", reply_markup=build_ff_panel_keyboard())
 
 
-@ff_router.message(Command("ffadd"))
 async def cmd_ff_add(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
@@ -1266,7 +1055,6 @@ async def cmd_ff_add(message: Message, command: CommandObject) -> None:
     await message.answer(f"{icon} {html.escape(msg)}{extra}")
 
 
-@ff_router.message(Command("fflist", "list"))
 async def cmd_ff_list(message: Message) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
@@ -1280,7 +1068,6 @@ async def cmd_ff_list(message: Message) -> None:
     await message.answer(txt, reply_markup=build_ff_panel_keyboard())
 
 
-@ff_router.message(Command("ffdel"))
 async def cmd_ff_del(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
@@ -1294,7 +1081,6 @@ async def cmd_ff_del(message: Message, command: CommandObject) -> None:
     await message.answer(f"{icon} {html.escape(msg)}")
 
 
-@ff_router.message(Command("ffinfo"))
 async def cmd_ff_info(message: Message, command: CommandObject) -> None:
     uid = (command.args or "").strip()
     if not _UID_RE.match(uid):
@@ -1304,7 +1090,6 @@ async def cmd_ff_info(message: Message, command: CommandObject) -> None:
     await message.answer(text)
 
 
-@ff_router.message(Command("ffban"))
 async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
     uid = (command.args or "").strip()
     if not _UID_RE.match(uid):
@@ -1314,7 +1099,6 @@ async def cmd_ff_ban(message: Message, command: CommandObject) -> None:
     await message.answer(text)
 
 
-@ff_router.message(Command("dox", ignore_case=True))
 async def cmd_dox_nob(message: Message, command: CommandObject) -> None:
     arg = (command.args or "").strip().lower()
     if arg in ("nob", "noob", ""):
@@ -1340,14 +1124,13 @@ async def cmd_ff_squad5(message: Message, command: CommandObject) -> None:
         return
     uid = (command.args or "").strip()
     if not _UID_RE.match(uid):
-        await message.answer(f"{_ce('info')} اكتب الأمر مع الآيدي: <code>/5 123456789</code>")
+        await message.answer("اكتب الأمر مع الآيدي: <code>/5 123456789</code>")
         return
-    status_msg = await message.answer(f"{_ce('bolt_blue')} جاري إنشاء <b>سكواد 5</b> وإرسال الدعوة لـ <code>{html.escape(uid)}</code>…")
+    status_msg = await message.answer(f"جاري إرسال سكواد 5 إلى <code>{html.escape(uid)}</code>...")
     ok, msg = await ff_ctrl.create_squad_invite(uid, size=5)
-    await status_msg.edit_text(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}")
+    await status_msg.edit_text(html.escape(msg))
 
 
-@ff_router.message(Command("6"))
 async def cmd_ff_squad6(message: Message, command: CommandObject) -> None:
     if not message.from_user or not _is_dev(message.from_user.id):
         return
@@ -1357,7 +1140,7 @@ async def cmd_ff_squad6(message: Message, command: CommandObject) -> None:
         return
     status_msg = await message.answer(f"{_ce('bolt_blue')} جاري إنشاء <b>سكواد 6</b> وإرسال الدعوة لـ <code>{html.escape(uid)}</code>…")
     ok, msg = await ff_ctrl.create_squad_invite(uid, size=6)
-    await status_msg.edit_text(f"{_ce('check') if ok else _ce('cross')} {html.escape(msg)}")
+    await status_msg.edit_text(html.escape(msg))
 
 
 # Only intercept bare numeric UID messages when the dev explicitly clicked an action button
@@ -1426,104 +1209,6 @@ async def on_ff_callback(cb: CallbackQuery) -> None:
     if data in ("ff:panel", "ff:status"):
         await cb.answer("تم التحديث")
         await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
-        return
-
-    if data == "ff:accs":
-        await cb.answer()
-        lines = []
-        for s in ff_ctrl.all_slots():
-            ok_icon = "✅" if (s["uid"] and s["pw"]) else "❌"
-            cur = " ← <b>النشط</b>" if s["slot"] == ff_ctrl.active_slot else ""
-            banned = " 🚫" if s["slot"] in ff_ctrl.banned_slots else ""
-            uid_disp = html.escape(_mask_uid(s["uid"])) if s["uid"] else "—"
-            lines.append(
-                f"{ok_icon} <b>#{s['slot']}</b> — <code>{uid_disp}</code> • {html.escape(s['region'] or 'ME')}{cur}{banned}"
-            )
-        txt = (
-            f"{_ce('crown')} <b>الحسابات المتاحة ({len(ff_ctrl.configured_slots())} جاهز)</b>\n\n"
-            + "\n".join(lines)
-            + "\n\n<b>إزاي تضيف حساب:</b>\n"
-            "◈ متغيرات البيئة: <code>FF_UID / FF_PW</code> ثم <code>FF_UID2 / FF_PW2</code> ثم <code>FF_UID3 / FF_PW3</code>\n"
-            "◈ أو املأ <code>ff_bot/extra_accounts.json</code>:\n"
-            "<code>[{\"uid\":\"123456789\",\"pw\":\"pass\",\"region\":\"ME\"}]</code>\n\n"
-            "لو الحساب دخل البلاك ليست البوت بيبدّل لحساب تاني لوحده."
-        )
-        rows = []
-        for s in ff_ctrl.all_slots():
-            if s["uid"] and s["pw"]:
-                rows.append([
-                    _mk_btn(
-                        f"تشغيل على الحساب #{s['slot']}",
-                        style="primary" if s["slot"] == ff_ctrl.active_slot else "success",
-                        callback_data=f"ff:slot:{s['slot']}",
-                        emoji_key="check",
-                    )
-                ])
-        rows.append([_mk_btn("الرجوع للوحة فري فاير", style="primary", callback_data="ff:panel", emoji_key="shield_silver")])
-        rows.append([_mk_btn("إغلاق اللوحة", style="danger", callback_data="ff:close", emoji_key="cross")])
-        await _edit_or_send(cb.message, txt, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
-        return
-
-    if data.startswith("ff:slot:"):
-        try:
-            num = int(data.split(":")[-1])
-        except Exception:
-            num = 1
-        if not ff_ctrl.slot_configured(num):
-            await cb.answer("الحساب ده مش مضاف.", show_alert=True)
-            return
-        was_running = ff_ctrl.is_running()
-        ff_ctrl.active_slot = num
-        ff_ctrl.banned_slots.discard(num)
-        if was_running:
-            await ff_ctrl.restart()
-        await cb.answer(f"تم اختيار الحساب #{num}")
-        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
-        return
-
-    if data == "ff:guard":
-        try:
-            _, _bc = _lazy_import_ff()
-            _g = _bc.ff_guard
-            _g.enabled = not _g.enabled
-            await cb.answer("حماية البان: شغالة 🛡️" if _g.enabled else "حماية البان: متوقفة")
-        except Exception as exc:
-            await cb.answer(f"خطأ: {exc}"[:180], show_alert=True)
-            return
-        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
-        return
-
-    if data == "ff:strong":
-        try:
-            _, _bc = _lazy_import_ff()
-            _g = _bc.ff_guard
-            _g.strong = not _g.strong
-            await cb.answer("وضع السبام القوي: شغّال 🔥" if _g.strong else "وضع السبام القوي: متوقف")
-        except Exception as exc:
-            await cb.answer(f"خطأ: {exc}"[:180], show_alert=True)
-            return
-        await _edit_or_send(cb.message, build_ff_panel_text(), reply_markup=build_ff_panel_keyboard())
-        return
-
-    if data == "ff:selfcheck":
-        uid = ff_ctrl.bot_uid
-        if not uid:
-            await cb.answer("البوت مش داخل بحساب حالياً.", show_alert=True)
-            return
-        try:
-            _, _bc = _lazy_import_ff()
-            ok, info = await _bc.check_banned(uid)
-            if ok and isinstance(info, dict):
-                d = info.get("data") or {}
-                banned = int(d.get("is_banned") or 0) == 1
-                if banned:
-                    await cb.answer(f"الحساب {uid} محظور (period={d.get('period')})", show_alert=True)
-                else:
-                    await cb.answer(f"الحساب {uid} سليم ✅ مش في البلاك ليست")
-            else:
-                await cb.answer("تعذر الفحص حالياً", show_alert=True)
-        except Exception as exc:
-            await cb.answer(f"خطأ: {exc}"[:180], show_alert=True)
         return
 
     if data == "ff:start":
